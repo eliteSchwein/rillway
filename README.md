@@ -1,6 +1,6 @@
 # Rillway
 
-Rillway is a Wayland desktop shell in Rust and Slint. Its cyberpunk top bar floats at the screen edge as slanted segments and shows the local clock, date, and live CPU, memory and graphics card usage, Wi-Fi, Bluetooth, and audio status.
+Rillway is a Wayland desktop shell in Rust and Slint. Its cyberpunk top bar hangs from the screen edge in three groups without a background in between and shows the local clock, date, and live CPU, memory and graphics card usage, Wi-Fi, Bluetooth, and audio status.
 
 Each part of a usage line is a fifth. Lines turn yellow at 85%. Every graphics card gets its own line, starting with the one used for booting:
 

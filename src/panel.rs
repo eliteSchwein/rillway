@@ -1030,23 +1030,7 @@ mod tests {
     }
 
     #[test]
-    fn bar_fades_into_the_wallpaper() -> Result<(), Box<dyn Error>> {
-        let ui = Ui::new()?;
-        for width in [400, 960, 1600] {
-            let pixels = render(&ui.bar_window.window, width, BAR_HEIGHT);
-            // Next to the logo, where nothing else is drawn.
-            let column: Vec<u8> = (0..BAR_HEIGHT)
-                .map(|y| pixels[(y * width + 200) as usize].alpha)
-                .collect();
-            assert!(column[0] < 255, "width={width}");
-            assert!(column.is_sorted_by(|a, b| a >= b), "{column:?}");
-            assert!(column[BAR_HEIGHT as usize - 1] < 16, "{column:?}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn sections_are_separate_segments_and_highlighted_when_open() -> Result<(), Box<dyn Error>> {
+    fn bar_has_three_groups_and_highlights_the_open_section() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         tray_ui::show_items(&ui.bar, &tray_items(2), 1);
         let row = || {
@@ -1054,14 +1038,17 @@ mod tests {
             render(&ui.bar_window.window, 1600, BAR_HEIGHT)[start..start + 1600].to_vec()
         };
         let closed = row();
-        // Clock, tray, usage and status are opaque, with gaps in between.
-        let right = &closed[660..];
-        let gaps = right
+        let is_solid = |pixel: &PremultipliedRgbaColor| pixel.alpha == 255;
+        assert!(is_solid(&closed[0]) && is_solid(&closed[1599]));
+        // The second edge belongs to the stripe that ends the logo.
+        let edges = closed
             .windows(2)
-            .filter(|pair| pair[0].alpha == 255 && pair[1].alpha < 255)
+            .filter(|pair| is_solid(&pair[0]) && !is_solid(&pair[1]))
             .count();
-        assert_eq!(gaps, 3);
-        assert_eq!(closed[1599].alpha, 255);
+        assert_eq!(edges, 3);
+        for x in [200, 1000] {
+            assert_eq!(closed[x].alpha, 0, "gap at x={x}");
+        }
 
         for (title, x) in [(CALENDAR, 700), (SYSTEM, 1290), (CONTROL_CENTER, 1590)] {
             ui.bar.set_open_overlay(title.into());
