@@ -58,7 +58,7 @@ use wayland_client::{
 use crate::{
     Cursor, Overlay, TopBar, TrayMenu, controls,
     status::Status,
-    system,
+    system::{self, Action, Snapshot},
     tray::{self, Request, Update},
     tray_ui::{self, MENU_WIDTH, MenuView},
 };
@@ -76,11 +76,15 @@ const ANIMATION_STEP: Duration = Duration::from_millis(16);
 /// From linux/input-event-codes.h, which `wl_keyboard` key codes follow.
 const KEY_ESC: u32 = 1;
 
+/// Identifies the bar of one output.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BarId(u32);
+
 /// Requests that need the panel, which is not reachable from within a Slint callback.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum UiEvent {
-    /// Contains the title.
-    ToggleOverlay(&'static str),
+    /// Contains the bar that was clicked and the title.
+    ToggleOverlay(BarId, &'static str),
     SelectMenuRow(usize),
     MenuBack,
 }
@@ -186,9 +190,27 @@ impl UiWindow {
     }
 }
 
-struct Ui {
+/// The contents of one bar.
+struct BarUi {
     bar: TopBar,
-    bar_window: UiWindow,
+    window: UiWindow,
+}
+
+impl BarUi {
+    fn connect(&self, id: BarId, events: &Sender<UiEvent>) {
+        let toggle = |title| {
+            let events = events.clone();
+            move || emit(&events, UiEvent::ToggleOverlay(id, title))
+        };
+        self.bar.on_toggle_control_center(toggle(CONTROL_CENTER));
+        self.bar.on_toggle_system(toggle(SYSTEM));
+        self.bar.on_toggle_calendar(toggle(CALENDAR));
+    }
+}
+
+/// The popups, which all bars share.
+struct Ui {
+    windows: Windows,
     overlay: Overlay,
     overlay_window: UiWindow,
     menu: TrayMenu,
@@ -199,15 +221,12 @@ impl Ui {
     fn new() -> Result<Self, Box<dyn Error>> {
         let windows = Windows::default();
         set_platform(Box::new(SlintPlatform(windows.clone())))?;
-        let bar = TopBar::new()?;
-        let bar_window = UiWindow::new(&bar, &windows)?;
         let overlay = Overlay::new()?;
         let overlay_window = UiWindow::new(&overlay, &windows)?;
         let menu = TrayMenu::new()?;
         let menu_window = UiWindow::new(&menu, &windows)?;
         Ok(Self {
-            bar,
-            bar_window,
+            windows,
             overlay,
             overlay_window,
             menu,
@@ -215,35 +234,31 @@ impl Ui {
         })
     }
 
-    fn connect(&self) -> Receiver<UiEvent> {
-        let (sender, events) = mpsc::channel();
-        let emit = move |event| {
-            // The panel keeps the receiver for as long as these callbacks exist.
-            let _ = sender.send(event);
-        };
-        self.bar.on_toggle_control_center({
-            let emit = emit.clone();
-            move || emit(UiEvent::ToggleOverlay(CONTROL_CENTER))
-        });
-        self.bar.on_toggle_system({
-            let emit = emit.clone();
-            move || emit(UiEvent::ToggleOverlay(SYSTEM))
-        });
-        self.bar.on_toggle_calendar({
-            let emit = emit.clone();
-            move || emit(UiEvent::ToggleOverlay(CALENDAR))
-        });
+    fn new_bar(&self) -> Result<BarUi, Box<dyn Error>> {
+        let bar = TopBar::new()?;
+        let window = UiWindow::new(&bar, &self.windows)?;
+        Ok(BarUi { bar, window })
+    }
+
+    fn connect(&self, events: &Sender<UiEvent>) {
         self.menu.on_back({
-            let emit = emit.clone();
-            move || emit(UiEvent::MenuBack)
+            let events = events.clone();
+            move || emit(&events, UiEvent::MenuBack)
         });
-        self.menu.on_selected(move |row| {
-            if let Ok(row) = usize::try_from(row) {
-                emit(UiEvent::SelectMenuRow(row));
+        self.menu.on_selected({
+            let events = events.clone();
+            move |row| {
+                if let Ok(row) = usize::try_from(row) {
+                    emit(&events, UiEvent::SelectMenuRow(row));
+                }
             }
         });
-        events
     }
+}
+
+fn emit(events: &Sender<UiEvent>, event: UiEvent) {
+    // The panel keeps the receiver for as long as the callbacks exist.
+    let _ = events.send(event);
 }
 
 pub(crate) fn run() -> Result<(), Box<dyn Error>> {
@@ -256,27 +271,17 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     })?;
     let shm = Shm::bind(&globals, &qh)?;
 
-    let surface = compositor.create_surface(&qh);
-    let layer = layer_shell.create_layer_surface(&qh, surface, Layer::Top, Some("rillway"), None);
-    layer.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
-    layer.set_size(0, BAR_HEIGHT);
-    layer.set_exclusive_zone(BAR_HEIGHT as i32);
-    layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-    layer.commit();
-
     let ui = Ui::new()?;
     let mut status = Status::default();
-    status.update(&ui.bar);
+    status.read();
 
     let mut event_loop = EventLoop::try_new()?;
     let (snapshots, snapshot_source) = channel::channel();
     let actions = system::start(move |snapshot| snapshots.send(snapshot).is_ok())?;
-    controls::connect(&ui.bar, actions);
-    let ui_events = ui.connect();
+    let (ui_event_sender, ui_events) = mpsc::channel();
+    ui.connect(&ui_event_sender);
     let (tray_updates, tray_source) = channel::channel();
     let tray = tray::start(move |update| tray_updates.send(update).is_ok())?;
-    let menu_anchor = Rc::new(Cell::new(0.0));
-    tray_ui::connect(&ui.bar, &tray, &menu_anchor);
 
     let mut panel = Panel {
         registry: RegistryState::new(&globals),
@@ -292,29 +297,37 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         cursor_shapes: CursorShapeManager::bind(&globals, &qh).ok(),
         pointer: None,
         keyboard: None,
-        bar_output: None,
-        bar: SlintSurface::new(layer, ui.bar_window.clone()),
+        // Filled as soon as the event loop reports the outputs.
+        bars: Vec::new(),
+        next_bar_id: 0,
         popup: None,
+        popup_bar: None,
         closing: None,
         reveal: Reveal::default(),
-        click_catcher: None,
+        click_catchers: Vec::new(),
         ui,
+        ui_event_sender,
         ui_events,
+        actions,
+        status,
+        snapshot: Snapshot::default(),
         tray,
         tray_items: Vec::new(),
         menu: None,
         overlay: None,
-        menu_anchor,
-        closed: false,
+        menu_anchor: Rc::default(),
     };
 
     event_loop
         .handle()
         .insert_source(snapshot_source, |event, _, panel: &mut Panel| {
             if let ChannelEvent::Msg(snapshot) = event {
-                controls::show(&panel.ui.bar, &snapshot);
-                // The number of graphics cards can change the layout.
-                panel.update_input_region();
+                for bar in &panel.bars {
+                    controls::show(&bar.ui, &snapshot);
+                    // The number of graphics cards can change the layout.
+                    bar.update_input_region(&panel.compositor);
+                }
+                panel.snapshot = snapshot;
             }
         })
         .map_err(|error| error.error)?;
@@ -331,26 +344,25 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         .map_err(|error| error.error)?;
 
     let mut next_update = Instant::now() + Duration::from_secs(1);
-    while !panel.closed {
+    loop {
         let mut timeout = next_update.saturating_duration_since(Instant::now());
         if panel.needs_animation_step() {
             timeout = timeout.min(ANIMATION_STEP);
         }
         event_loop.dispatch(timeout, &mut panel)?;
-        if panel.closed {
-            break;
-        }
         update_timers_and_animations();
         panel.handle_ui_events();
         let now = Instant::now();
         if now >= next_update {
-            status.update(&panel.ui.bar);
+            panel.status.read();
+            for bar in &panel.bars {
+                panel.status.show(&bar.ui);
+            }
             next_update = now + Duration::from_secs(1);
         }
         panel.advance_popup(now);
         panel.draw()?;
     }
-    Ok(())
 }
 
 /// A layer surface showing the contents of one Slint window.
@@ -507,7 +519,43 @@ impl SlintSurface {
     }
 }
 
-/// An invisible surface over the free part of the output that notices clicks outside the control center.
+/// The bar of one output.
+struct Bar {
+    id: BarId,
+    output: wl_output::WlOutput,
+    ui: TopBar,
+    surface: SlintSurface,
+}
+
+impl Bar {
+    fn show_tray(&self, items: &[tray::Item], compositor: &CompositorState) {
+        tray_ui::show_items(&self.ui, items, self.surface.scale);
+        // The plate grows and shrinks with the number of icons.
+        self.update_input_region(compositor);
+    }
+
+    fn update_input_region(&self, compositor: &CompositorState) {
+        let Some((width, height)) = self.surface.logical_size else {
+            return;
+        };
+        match Region::new(compositor) {
+            Ok(region) => {
+                let (clock_x, clock_width) = (self.ui.get_clock_x(), self.ui.get_clock_width());
+                region.add(clock_x as i32, 0, clock_width as i32, height as i32);
+                let left = self.ui.get_interactive_x().max(0.0) as i32;
+                region.add(left, 0, width as i32 - left, height as i32);
+                // Applied by the commit of the redraw that follows any layout change.
+                self.surface
+                    .layer
+                    .wl_surface()
+                    .set_input_region(Some(region.wl_region()));
+            }
+            Err(error) => eprintln!("rillway: could not set the input region: {error}"),
+        }
+    }
+}
+
+/// An invisible surface over the free part of an output that notices clicks outside the popup.
 struct ClickCatcher {
     layer: LayerSurface,
     viewport: WpViewport,
@@ -556,31 +604,95 @@ struct Panel {
     cursor_shapes: Option<CursorShapeManager>,
     pointer: Option<Pointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
-    bar_output: Option<wl_output::WlOutput>,
-    bar: SlintSurface,
+    bars: Vec<Bar>,
+    next_bar_id: u32,
     /// The control center or a tray menu; only one is open at a time.
     popup: Option<SlintSurface>,
+    /// The bar that `popup` was opened from.
+    popup_bar: Option<BarId>,
     /// The previous popup while it folds up.
     closing: Option<SlintSurface>,
     /// Belongs to `popup`, or else to `closing`.
     reveal: Reveal,
-    click_catcher: Option<ClickCatcher>,
+    /// One for each output while a popup is open.
+    click_catchers: Vec<ClickCatcher>,
     ui: Ui,
+    ui_event_sender: Sender<UiEvent>,
     ui_events: Receiver<UiEvent>,
+    actions: Sender<Action>,
+    status: Status,
+    snapshot: Snapshot,
     tray: Sender<Request>,
     tray_items: Vec<tray::Item>,
     menu: Option<MenuView>,
     /// The title of the open overlay.
     overlay: Option<&'static str>,
-    menu_anchor: Rc<Cell<f32>>,
-    closed: bool,
+    /// The bar and position of the tray icon that was used last.
+    menu_anchor: Rc<Cell<Option<(BarId, f32)>>>,
 }
 
 impl Panel {
+    fn add_bar(&mut self, output: wl_output::WlOutput) -> Result<(), Box<dyn Error>> {
+        let id = BarId(self.next_bar_id);
+        self.next_bar_id += 1;
+        let contents = self.ui.new_bar()?;
+        contents.connect(id, &self.ui_event_sender);
+        controls::connect(&contents.bar, self.actions.clone());
+        let anchor = self.menu_anchor.clone();
+        tray_ui::connect(&contents.bar, &self.tray, move |middle| {
+            anchor.set(Some((id, middle)));
+        });
+        self.status.show(&contents.bar);
+        controls::show(&contents.bar, &self.snapshot);
+
+        let surface = self.compositor.create_surface(&self.qh);
+        let layer = self.layer_shell.create_layer_surface(
+            &self.qh,
+            surface,
+            Layer::Top,
+            Some("rillway"),
+            Some(&output),
+        );
+        layer.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
+        layer.set_size(0, BAR_HEIGHT);
+        layer.set_exclusive_zone(BAR_HEIGHT as i32);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        layer.commit();
+        let bar = Bar {
+            id,
+            output,
+            ui: contents.bar,
+            surface: SlintSurface::new(layer, contents.window),
+        };
+        bar.show_tray(&self.tray_items, &self.compositor);
+        self.bars.push(bar);
+        Ok(())
+    }
+
+    /// Removes the bar of an output that is gone, together with its popup.
+    fn remove_bar(&mut self, is_gone: impl Fn(&Bar) -> bool) {
+        let Some(index) = self.bars.iter().position(is_gone) else {
+            return;
+        };
+        let bar = self.bars.remove(index);
+        if self.popup_bar == Some(bar.id) {
+            self.close_popup();
+            self.closing = None;
+        }
+        // Slint keeps shown components alive.
+        if let Err(error) = bar.ui.hide() {
+            eprintln!("rillway: could not release a bar: {error}");
+        }
+    }
+
+    fn bar(&self, id: BarId) -> Option<&Bar> {
+        self.bars.iter().find(|bar| bar.id == id)
+    }
+
     fn draw(&mut self) -> Result<(), Box<dyn Error>> {
-        self.bar.draw(&mut self.pool, &self.qh)?;
-        for popup in self.popup.iter_mut().chain(&mut self.closing) {
-            popup.draw(&mut self.pool, &self.qh)?;
+        let bars = self.bars.iter_mut().map(|bar| &mut bar.surface);
+        for surface in bars.chain(&mut self.popup).chain(&mut self.closing) {
+            surface.draw(&mut self.pool, &self.qh)?;
         }
         Ok(())
     }
@@ -593,7 +705,10 @@ impl Panel {
         popup
             .clone()
             .any(|popup| is_waiting(popup) && self.reveal.is_moving())
-            || std::iter::once(&self.bar)
+            || self
+                .bars
+                .iter()
+                .map(|bar| &bar.surface)
                 .chain(popup)
                 .any(|surface| is_waiting(surface) && surface.ui.window.has_active_animations())
     }
@@ -624,11 +739,11 @@ impl Panel {
     fn handle_ui_events(&mut self) {
         while let Ok(event) = self.ui_events.try_recv() {
             match event {
-                UiEvent::ToggleOverlay(title) => {
-                    let was_open = self.overlay == Some(title);
+                UiEvent::ToggleOverlay(bar, title) => {
+                    let was_open = self.popup_bar == Some(bar) && self.overlay == Some(title);
                     self.close_popup();
                     if !was_open {
-                        self.open_overlay(title);
+                        self.open_overlay(bar, title);
                     }
                 }
                 UiEvent::SelectMenuRow(row) => {
@@ -654,16 +769,20 @@ impl Panel {
         }
     }
 
-    fn open_overlay(&mut self, title: &'static str) {
+    fn open_overlay(&mut self, id: BarId, title: &'static str) {
+        let Some(bar) = self.bar(id) else {
+            return;
+        };
         let placement = match title {
             CALENDAR => Placement::Center,
-            SYSTEM => Placement::Right(self.ui.bar.get_usage_margin() as i32),
+            SYSTEM => Placement::Right(bar.ui.get_usage_margin() as i32),
             _ => Placement::Right(0),
         };
+        bar.ui.set_open_overlay(title.into());
         self.ui.overlay.set_overlay_title(title.into());
         self.overlay = Some(title);
-        self.ui.bar.set_open_overlay(title.into());
         self.open_popup(
+            id,
             self.ui.overlay_window.clone(),
             OVERLAY_SIZE,
             placement,
@@ -675,26 +794,36 @@ impl Panel {
         match update {
             Update::Items(items) => {
                 self.tray_items = items;
-                self.show_tray_items();
+                for bar in &self.bars {
+                    bar.show_tray(&self.tray_items, &self.compositor);
+                }
             }
             Update::Menu(menu) => {
-                let was_open = self
-                    .menu
-                    .as_ref()
-                    .is_some_and(|open| open.address() == menu.address);
+                let Some((id, middle)) = self.menu_anchor.get() else {
+                    return;
+                };
+                let was_open = self.popup_bar == Some(id)
+                    && self
+                        .menu
+                        .as_ref()
+                        .is_some_and(|open| open.address() == menu.address);
                 self.close_popup();
                 if was_open {
                     return;
                 }
+                let Some(bar) = self.bar(id) else {
+                    return;
+                };
                 let menu = MenuView::new(menu);
                 menu.show(&self.ui.menu);
                 let size = (MENU_WIDTH, menu.height());
-                let bar_width = self.bar.logical_size.map_or(0, |size| size.0) as i32;
+                let bar_width = bar.surface.logical_size.map_or(0, |size| size.0) as i32;
                 let menu_width = MENU_WIDTH as i32;
-                let right = bar_width - self.menu_anchor.get() as i32 - menu_width / 2;
+                let right = bar_width - middle as i32 - menu_width / 2;
                 let right = right.clamp(0, (bar_width - menu_width).max(0));
                 self.menu = Some(menu);
                 self.open_popup(
+                    id,
                     self.ui.menu_window.clone(),
                     size,
                     Placement::Right(right),
@@ -702,12 +831,6 @@ impl Panel {
                 );
             }
         }
-    }
-
-    fn show_tray_items(&self) {
-        tray_ui::show_items(&self.ui.bar, &self.tray_items, self.bar.scale);
-        // The plate grows and shrinks with the number of icons.
-        self.update_input_region();
     }
 
     /// Shows another level of the open menu, which usually has a different height.
@@ -721,12 +844,21 @@ impl Panel {
 
     fn open_popup(
         &mut self,
+        id: BarId,
         window: UiWindow,
         size: (u32, u32),
         placement: Placement,
         namespace: &'static str,
     ) {
-        self.click_catcher = self.create_click_catcher();
+        let Some(bar) = self.bar(id) else {
+            return;
+        };
+        let (output, scale) = (bar.output.clone(), bar.surface.scale);
+        self.click_catchers = self
+            .bars
+            .iter()
+            .filter_map(|bar| self.create_click_catcher(&bar.output))
+            .collect();
         // Both may share a window, which can only be shown once.
         self.closing = None;
         self.reveal = Reveal::open();
@@ -739,7 +871,7 @@ impl Panel {
             surface,
             Layer::Overlay,
             Some(namespace),
-            self.bar_output.as_ref(),
+            Some(&output),
         );
         let (anchor, right) = match placement {
             // The compositor centers surfaces along edges they are not anchored to.
@@ -753,11 +885,12 @@ impl Panel {
         layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer.commit();
         let mut popup = SlintSurface::new(layer, window);
-        popup.scale = self.bar.scale;
+        popup.scale = scale;
         self.popup = Some(popup);
+        self.popup_bar = Some(id);
     }
 
-    fn create_click_catcher(&self) -> Option<ClickCatcher> {
+    fn create_click_catcher(&self, output: &wl_output::WlOutput) -> Option<ClickCatcher> {
         let viewporter = self.viewporter.as_ref()?;
         let surface = self.compositor.create_surface(&self.qh);
         let viewport = viewporter.get_viewport(&surface, &self.qh, ());
@@ -766,7 +899,7 @@ impl Panel {
             surface,
             Layer::Top,
             Some("rillway-click-catcher"),
-            self.bar_output.as_ref(),
+            Some(output),
         );
         layer.set_anchor(Anchor::all());
         // Leaves out the bar, so that its plates can switch directly to another popup.
@@ -781,10 +914,12 @@ impl Panel {
     }
 
     fn close_popup(&mut self) {
-        self.click_catcher = None;
+        self.click_catchers.clear();
         self.menu = None;
         self.overlay = None;
-        self.ui.bar.set_open_overlay("".into());
+        if let Some(bar) = self.popup_bar.take().and_then(|id| self.bar(id)) {
+            bar.ui.set_open_overlay("".into());
+        }
         if let Some(popup) = self.popup.take() {
             popup.ui.window.dispatch_event(WindowEvent::PointerExited);
             // Returns the keyboard right away instead of after the animation.
@@ -797,31 +932,16 @@ impl Panel {
         }
     }
 
-    fn update_input_region(&self) {
-        let Some((width, height)) = self.bar.logical_size else {
-            return;
+    /// Returns whether the surface belongs to a click catcher.
+    fn configure_click_catcher(
+        &mut self,
+        surface: &wl_surface::WlSurface,
+        (width, height): (u32, u32),
+    ) -> bool {
+        let Some(index) = self.click_catcher(surface) else {
+            return false;
         };
-        match Region::new(&self.compositor) {
-            Ok(region) => {
-                let bar = &self.ui.bar;
-                let (clock_x, clock_width) = (bar.get_clock_x(), bar.get_clock_width());
-                region.add(clock_x as i32, 0, clock_width as i32, height as i32);
-                let left = bar.get_interactive_x().max(0.0) as i32;
-                region.add(left, 0, width as i32 - left, height as i32);
-                // Applied by the commit of the redraw that follows any layout change.
-                self.bar
-                    .layer
-                    .wl_surface()
-                    .set_input_region(Some(region.wl_region()));
-            }
-            Err(error) => eprintln!("rillway: could not set the input region: {error}"),
-        }
-    }
-
-    fn configure_click_catcher(&mut self, (width, height): (u32, u32)) {
-        let Some(catcher) = &mut self.click_catcher else {
-            return;
-        };
+        let catcher = &mut self.click_catchers[index];
         let buffer = self
             .pool
             .create_buffer(1, 1, 4, wl_shm::Format::Argb8888)
@@ -841,21 +961,30 @@ impl Panel {
             }
             Err(error) => {
                 eprintln!("rillway: closing on outside clicks is unavailable: {error}");
-                self.click_catcher = None;
+                self.click_catchers.remove(index);
             }
         }
+        true
     }
 
     fn slint_surface(&mut self, surface: &wl_surface::WlSurface) -> Option<&mut SlintSurface> {
-        std::iter::once(&mut self.bar)
+        self.bars
+            .iter_mut()
+            .map(|bar| &mut bar.surface)
             .chain(&mut self.popup)
             .find(|candidate| candidate.layer.wl_surface() == surface)
     }
 
-    fn is_click_catcher(&self, surface: &wl_surface::WlSurface) -> bool {
-        self.click_catcher
-            .as_ref()
-            .is_some_and(|catcher| catcher.layer.wl_surface() == surface)
+    fn click_catcher(&self, surface: &wl_surface::WlSurface) -> Option<usize> {
+        self.click_catchers
+            .iter()
+            .position(|catcher| catcher.layer.wl_surface() == surface)
+    }
+
+    fn bar_of(&self, surface: &wl_surface::WlSurface) -> Option<&Bar> {
+        self.bars
+            .iter()
+            .find(|bar| bar.surface.layer.wl_surface() == surface)
     }
 }
 
@@ -875,8 +1004,8 @@ impl CompositorHandler for Panel {
         if let Some(surface) = self.slint_surface(surface) {
             surface.set_scale(factor.max(1) as u32);
         }
-        if self.bar.layer.wl_surface() == surface {
-            self.show_tray_items();
+        if let Some(bar) = self.bar_of(surface) {
+            bar.show_tray(&self.tray_items, &self.compositor);
         }
     }
 
@@ -895,7 +1024,10 @@ impl CompositorHandler for Panel {
         surface: &wl_surface::WlSurface,
         _: u32,
     ) {
-        let surface = std::iter::once(&mut self.bar)
+        let surface = self
+            .bars
+            .iter_mut()
+            .map(|bar| &mut bar.surface)
             .chain(&mut self.popup)
             .chain(&mut self.closing)
             .find(|candidate| candidate.layer.wl_surface() == surface);
@@ -907,23 +1039,17 @@ impl CompositorHandler for Panel {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        surface: &wl_surface::WlSurface,
-        output: &wl_output::WlOutput,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
     ) {
-        if self.bar.layer.wl_surface() == surface {
-            self.bar_output = Some(output.clone());
-        }
     }
     fn surface_leave(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        surface: &wl_surface::WlSurface,
-        output: &wl_output::WlOutput,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
     ) {
-        if self.bar.layer.wl_surface() == surface && self.bar_output.as_ref() == Some(output) {
-            self.bar_output = None;
-        }
     }
 }
 
@@ -932,23 +1058,38 @@ impl OutputHandler for Panel {
         &mut self.outputs
     }
 
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        if let Err(error) = self.add_bar(output) {
+            eprintln!("rillway: could not add a bar: {error}");
+        }
+    }
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        self.remove_bar(|bar| bar.output == output);
+    }
 }
 
 impl LayerShellHandler for Panel {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
-        if layer.wl_surface() == self.bar.layer.wl_surface() {
-            self.closed = true;
-        } else {
-            let is_closing = self
-                .closing
+        let surface = layer.wl_surface();
+        let is_shown = |candidate: &Option<SlintSurface>| {
+            candidate
                 .as_ref()
-                .is_some_and(|closing| closing.layer.wl_surface() == layer.wl_surface());
-            if !is_closing {
-                self.close_popup();
-            }
+                .is_some_and(|candidate| candidate.layer.wl_surface() == surface)
+        };
+        if self.bar_of(surface).is_some() {
+            self.remove_bar(|bar| bar.surface.layer.wl_surface() == surface);
+        } else if let Some(index) = self.click_catcher(surface) {
+            self.click_catchers.remove(index);
+        } else if is_shown(&self.popup) {
+            self.close_popup();
+            self.closing = None;
+        } else if is_shown(&self.closing) {
             self.closing = None;
         }
     }
@@ -962,11 +1103,9 @@ impl LayerShellHandler for Panel {
         _: u32,
     ) {
         let surface = layer.wl_surface();
-        if self.is_click_catcher(surface) {
-            self.configure_click_catcher(configure.new_size);
+        if self.configure_click_catcher(surface, configure.new_size) {
             return;
         }
-        let is_bar = surface == self.bar.layer.wl_surface();
         let Some(target) = self.slint_surface(surface) else {
             return;
         };
@@ -975,8 +1114,8 @@ impl LayerShellHandler for Panel {
         let or_current = |size, current| if size == 0 { current } else { size };
         let (width, height) = configure.new_size;
         target.configure((or_current(width, current.0), or_current(height, current.1)));
-        if is_bar {
-            self.update_input_region();
+        if let Some(bar) = self.bar_of(surface) {
+            bar.update_input_region(&self.compositor);
         }
     }
 }
@@ -1057,7 +1196,7 @@ impl PointerHandler for Panel {
     ) {
         for event in events {
             let is_enter = matches!(event.kind, PointerEventKind::Enter { .. });
-            let shape = if self.is_click_catcher(&event.surface) {
+            let shape = if self.click_catcher(&event.surface).is_some() {
                 if matches!(event.kind, PointerEventKind::Press { .. }) {
                     self.close_popup();
                 }
@@ -1128,7 +1267,9 @@ delegate_noop!(Panel: WpViewport);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system::{Action, Snapshot, Wifi};
+
+    const BAR: BarId = BarId(7);
+    use crate::system::Wifi;
 
     #[test]
     fn argb8888_keeps_alpha_in_the_high_byte() {
@@ -1224,13 +1365,14 @@ mod tests {
     #[test]
     fn hovering_fades_in_a_highlight() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
+        let bar = ui.new_bar()?;
         // On the line below the two meters.
         let red = || {
-            let pixels = render(&ui.bar_window.window, 1600, BAR_HEIGHT);
+            let pixels = render(&bar.window.window, 1600, BAR_HEIGHT);
             pixels[32 * 1600 + 1284].red
         };
         let idle = red();
-        let window = &ui.bar_window.window;
+        let window = &bar.window.window;
         let position = LogicalPosition::new(1284.0, 17.0);
         window.dispatch_event(WindowEvent::PointerMoved { position });
         red();
@@ -1246,7 +1388,8 @@ mod tests {
     #[test]
     fn highlight_spreads_from_the_pointer() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
-        let window = &ui.bar_window.window;
+        let bar = ui.new_bar()?;
+        let window = &bar.window.window;
         // Which part of the line along the bottom of the bar is lit, right of the clock.
         let lit = || {
             update_timers_and_animations();
@@ -1279,14 +1422,15 @@ mod tests {
     #[test]
     fn bar_has_three_groups_and_highlights_the_open_section() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
-        tray_ui::show_items(&ui.bar, &tray_items(2), 1);
+        let bar = ui.new_bar()?;
+        tray_ui::show_items(&bar.bar, &tray_items(2), 1);
         let row = || {
             let start = BAR_HEIGHT as usize / 2 * 1600;
-            render(&ui.bar_window.window, 1600, BAR_HEIGHT)[start..start + 1600].to_vec()
+            render(&bar.window.window, 1600, BAR_HEIGHT)[start..start + 1600].to_vec()
         };
         let closed = row();
         // No outline along the screen edge: the plates look the same there as further down.
-        let top = &render(&ui.bar_window.window, 1600, BAR_HEIGHT)[..1600];
+        let top = &render(&bar.window.window, 1600, BAR_HEIGHT)[..1600];
         for x in [700, 1284, 1500] {
             assert_eq!(argb8888(top[x]), argb8888(closed[x]), "x={x}");
         }
@@ -1303,19 +1447,19 @@ mod tests {
         }
 
         for (title, x) in [(CALENDAR, 700), (SYSTEM, 1290), (CONTROL_CENTER, 1590)] {
-            ui.bar.set_open_overlay(title.into());
+            bar.bar.set_open_overlay(title.into());
             row();
-            settle(&ui.bar_window.window);
+            settle(&bar.window.window);
             assert!(row()[x].red > closed[x].red + 50, "{title}");
         }
         Ok(())
     }
 
     /// The free space left and right of everything that `change` makes appear.
-    fn margins(ui: &Ui, width: usize, change: impl FnOnce(&TopBar)) -> (usize, usize) {
-        let before = render(&ui.bar_window.window, width as u32, BAR_HEIGHT);
-        change(&ui.bar);
-        let after = render(&ui.bar_window.window, width as u32, BAR_HEIGHT);
+    fn margins(bar: &BarUi, width: usize, change: impl FnOnce(&TopBar)) -> (usize, usize) {
+        let before = render(&bar.window.window, width as u32, BAR_HEIGHT);
+        change(&bar.bar);
+        let after = render(&bar.window.window, width as u32, BAR_HEIGHT);
         let color = |p: PremultipliedRgbaColor| (p.red, p.green, p.blue);
         let columns = || {
             (0..after.len())
@@ -1330,11 +1474,12 @@ mod tests {
     #[test]
     fn time_is_in_the_exact_middle_of_the_screen() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
+        let bar = ui.new_bar()?;
         for (width, weekday) in [(1600, "WED"), (1600, "FRI"), (700, "MON")] {
-            ui.bar.set_clock(crate::status::glyphs("  :  :  "));
-            ui.bar.set_weekday(weekday.into());
-            ui.bar.set_date("22 DEC".into());
-            let (left, right) = margins(&ui, width, |bar| {
+            bar.bar.set_clock(crate::status::glyphs("  :  :  "));
+            bar.bar.set_weekday(weekday.into());
+            bar.bar.set_date("22 DEC".into());
+            let (left, right) = margins(&bar, width, |bar| {
                 // Same outer digits, so the text itself is symmetric.
                 bar.set_clock(crate::status::glyphs("00:00:00"));
             });
@@ -1350,16 +1495,21 @@ mod tests {
     #[test]
     fn tray_icons_react_to_every_button_and_never_reach_the_clock() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
-        let events = ui.connect();
+        let bar = ui.new_bar()?;
+        let (sender, events) = mpsc::channel();
+        bar.connect(BAR, &sender);
         let (sender, requests) = mpsc::channel();
         let anchor = Rc::new(Cell::new(0.0));
-        tray_ui::connect(&ui.bar, &sender, &anchor);
-        render(&ui.bar_window.window, 1600, BAR_HEIGHT);
-        let without_tray = ui.bar.get_interactive_x();
+        tray_ui::connect(&bar.bar, &sender, {
+            let anchor = anchor.clone();
+            move |middle| anchor.set(middle)
+        });
+        render(&bar.window.window, 1600, BAR_HEIGHT);
+        let without_tray = bar.bar.get_interactive_x();
 
-        tray_ui::show_items(&ui.bar, &tray_items(2), 1);
-        render(&ui.bar_window.window, 1600, BAR_HEIGHT);
-        let left = ui.bar.get_interactive_x();
+        tray_ui::show_items(&bar.bar, &tray_items(2), 1);
+        render(&bar.window.window, 1600, BAR_HEIGHT);
+        let left = bar.bar.get_interactive_x();
         assert_eq!(left, without_tray - 25.0 - 2.0 * 26.0);
 
         // The middle of the second icon.
@@ -1369,7 +1519,7 @@ mod tests {
             PointerEventButton::Right,
             PointerEventButton::Middle,
         ] {
-            click_with(&ui.bar_window.window, x, y, button);
+            click_with(&bar.window.window, x, y, button);
         }
         let address = "app1/item".to_owned();
         assert_eq!(
@@ -1383,17 +1533,18 @@ mod tests {
         assert_eq!(anchor.get(), x);
         assert_eq!(events.try_iter().count(), 0);
 
-        tray_ui::show_items(&ui.bar, &tray_items(100), 1);
-        render(&ui.bar_window.window, 1600, BAR_HEIGHT);
+        tray_ui::show_items(&bar.bar, &tray_items(100), 1);
+        render(&bar.window.window, 1600, BAR_HEIGHT);
         let clock_right = 1600.0 / 2.0 + 248.0 / 2.0;
-        assert!(ui.bar.get_interactive_x() >= clock_right);
+        assert!(bar.bar.get_interactive_x() >= clock_right);
         Ok(())
     }
 
     #[test]
     fn menu_rows_can_be_selected_unless_disabled() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
-        let events = ui.connect();
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
         let entry = |id, enabled| tray::MenuEntry::Action {
             id,
             label: format!("Entry {id}"),
@@ -1419,28 +1570,60 @@ mod tests {
     }
 
     #[test]
+    fn bars_share_readings_but_not_their_overlays() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let bars = [ui.new_bar()?, ui.new_bar()?];
+        let (sender, events) = mpsc::channel();
+        let mut status = Status::default();
+        status.read();
+        for (id, bar) in (0..).map(BarId).zip(&bars) {
+            bar.connect(id, &sender);
+            status.show(&bar.bar);
+            render(&bar.window.window, 1600, BAR_HEIGHT);
+        }
+        let [first, second] = &bars;
+        assert_ne!(first.bar.get_memory_reading(), "");
+        assert_eq!(
+            first.bar.get_memory_reading(),
+            second.bar.get_memory_reading()
+        );
+
+        // Each bar reports clicks as its own.
+        click(&second.window.window, 800.0, 17.0);
+        click(&first.window.window, 800.0, 17.0);
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [BarId(1), BarId(0)].map(|id| UiEvent::ToggleOverlay(id, CALENDAR))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn only_the_sections_react_to_the_pointer() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
+        let bar = ui.new_bar()?;
         let (actions, performed) = mpsc::channel();
-        controls::connect(&ui.bar, actions);
-        let events = ui.connect();
-        render(&ui.bar_window.window, 1600, BAR_HEIGHT);
+        controls::connect(&bar.bar, actions);
+        let (sender, events) = mpsc::channel();
+        bar.connect(BAR, &sender);
+        render(&bar.window.window, 1600, BAR_HEIGHT);
 
         for x in [300.0, 1000.0] {
-            click(&ui.bar_window.window, x, 17.0);
+            click(&bar.window.window, x, 17.0);
         }
         assert_eq!(events.try_iter().count(), 0);
         for x in [800.0, 1300.0, 1420.0, 1580.0] {
-            click(&ui.bar_window.window, x, 17.0);
+            click(&bar.window.window, x, 17.0);
         }
         assert_eq!(
             events.try_iter().collect::<Vec<_>>(),
-            [CALENDAR, SYSTEM, CONTROL_CENTER, CONTROL_CENTER].map(UiEvent::ToggleOverlay)
+            [CALENDAR, SYSTEM, CONTROL_CENTER, CONTROL_CENTER]
+                .map(|title| UiEvent::ToggleOverlay(BAR, title))
         );
 
         // Scrolling only changes the volume over the audio indicator.
         for x in [1420.0, 1580.0] {
-            ui.bar_window
+            bar.window
                 .window
                 .dispatch_event(WindowEvent::PointerScrolled {
                     position: LogicalPosition::new(x, 17.0),
@@ -1458,6 +1641,7 @@ mod tests {
     #[test]
     fn cable_and_wifi_are_shown_independently() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
+        let bar = ui.new_bar()?;
         for wired in [true, false] {
             for (wifi, reading, active) in [
                 (None, "—", false),
@@ -1469,10 +1653,10 @@ mod tests {
                     wifi,
                     ..Snapshot::default()
                 };
-                controls::show(&ui.bar, &snapshot);
-                assert_eq!(ui.bar.get_wired(), wired);
-                assert_eq!(ui.bar.get_wifi_reading(), reading);
-                assert_eq!(ui.bar.get_wifi_active(), active);
+                controls::show(&bar.bar, &snapshot);
+                assert_eq!(bar.bar.get_wired(), wired);
+                assert_eq!(bar.bar.get_wifi_reading(), reading);
+                assert_eq!(bar.bar.get_wifi_active(), active);
             }
         }
         Ok(())
@@ -1481,9 +1665,10 @@ mod tests {
     #[test]
     fn clickable_areas_ask_for_the_hand_cursor() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
-        tray_ui::show_items(&ui.bar, &tray_items(1), 1);
-        render(&ui.bar_window.window, 1600, BAR_HEIGHT);
-        let tray_x = ui.bar.get_interactive_x() + 19.0;
+        let bar = ui.new_bar()?;
+        tray_ui::show_items(&bar.bar, &tray_items(1), 1);
+        render(&bar.window.window, 1600, BAR_HEIGHT);
+        let tray_x = bar.bar.get_interactive_x() + 19.0;
         let over_clickable = |ui: &UiWindow, x, y| {
             ui.over_clickable.set(false);
             let position = LogicalPosition::new(x, y);
@@ -1492,12 +1677,12 @@ mod tests {
             ui.over_clickable.get()
         };
         for x in [800.0, tray_x, 1300.0, 1420.0, 1580.0] {
-            assert!(over_clickable(&ui.bar_window, x, 17.0), "x={x}");
+            assert!(over_clickable(&bar.window, x, 17.0), "x={x}");
             // Moving on within the same area must not lose the cursor.
-            assert!(over_clickable(&ui.bar_window, x + 1.0, 17.0), "x={x}");
+            assert!(over_clickable(&bar.window, x + 1.0, 17.0), "x={x}");
         }
         for x in [300.0, 1000.0] {
-            assert!(!over_clickable(&ui.bar_window, x, 17.0), "x={x}");
+            assert!(!over_clickable(&bar.window, x, 17.0), "x={x}");
         }
         render(&ui.overlay_window.window, OVERLAY_SIZE.0, OVERLAY_SIZE.1);
         assert!(!over_clickable(&ui.overlay_window, 50.0, 10.0));
@@ -1509,14 +1694,15 @@ mod tests {
         use crate::gpu::Usage;
 
         let ui = Ui::new()?;
+        let bar = ui.new_bar()?;
         let left_edge = |gpus: Vec<Usage>, width: u32| {
             let snapshot = Snapshot {
                 gpus,
                 ..Snapshot::default()
             };
-            controls::show(&ui.bar, &snapshot);
-            render(&ui.bar_window.window, width, BAR_HEIGHT);
-            ui.bar.get_interactive_x()
+            controls::show(&bar.bar, &snapshot);
+            render(&bar.window.window, width, BAR_HEIGHT);
+            bar.bar.get_interactive_x()
         };
         let none = left_edge(Vec::new(), 3840);
         let two = left_edge(vec![Usage::Percent(11), Usage::Asleep], 3840);

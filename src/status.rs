@@ -1,28 +1,36 @@
 use std::fs;
 
+use chrono::{DateTime, Local};
 use slint::{ModelRc, SharedString};
 
 use crate::TopBar;
 
+/// The latest readings, which every bar shows.
 #[derive(Default)]
 pub(crate) struct Status {
+    time: DateTime<Local>,
+    cpu: Option<i32>,
+    memory: Option<i32>,
     previous_cpu: Option<(u64, u64)>,
 }
 
 impl Status {
-    pub(crate) fn update(&mut self, bar: &TopBar) {
-        let now = chrono::Local::now();
-        bar.set_clock(glyphs(&now.format("%H:%M:%S").to_string()));
-        bar.set_date(now.format("%d %b").to_string().to_uppercase().into());
+    pub(crate) fn read(&mut self) {
+        self.time = Local::now();
+        self.cpu = self.cpu_usage();
+        self.memory = memory_usage();
+    }
 
-        bar.set_weekday(now.format("%a").to_string().to_uppercase().into());
+    pub(crate) fn show(&self, bar: &TopBar) {
+        let time = |format| self.time.format(format).to_string().to_uppercase();
+        bar.set_clock(glyphs(&time("%H:%M:%S")));
+        bar.set_date(time("%d %b").into());
+        bar.set_weekday(time("%a").into());
 
-        let cpu = self.cpu_usage();
-        let memory = memory_usage();
-        bar.set_cpu_percent(cpu.unwrap_or_default());
-        bar.set_memory_percent(memory.unwrap_or_default());
-        bar.set_cpu_reading(format_percent(cpu));
-        bar.set_memory_reading(format_percent(memory));
+        bar.set_cpu_percent(self.cpu.unwrap_or_default());
+        bar.set_memory_percent(self.memory.unwrap_or_default());
+        bar.set_cpu_reading(format_percent(self.cpu));
+        bar.set_memory_reading(format_percent(self.memory));
     }
 
     fn cpu_usage(&mut self) -> Option<i32> {

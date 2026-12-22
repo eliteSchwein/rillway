@@ -29,7 +29,8 @@ fn preview() -> Result<(), Box<dyn Error>> {
     let bar = TopBar::new()?;
     let overlay = Overlay::new()?;
     let mut status = Status::default();
-    status.update(&bar);
+    status.read();
+    status.show(&bar);
 
     let actions = system::start({
         let bar = bar.as_weak();
@@ -74,7 +75,8 @@ fn preview() -> Result<(), Box<dyn Error>> {
         Duration::from_secs(1),
         move || {
             if let Some(bar) = weak_bar.upgrade() {
-                status.update(&bar);
+                status.read();
+                status.show(&bar);
             }
         },
     );

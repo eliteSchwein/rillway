@@ -1,4 +1,4 @@
-use std::{cell::Cell, rc::Rc, sync::mpsc::Sender};
+use std::sync::mpsc::Sender;
 
 use slint::{ModelRc, SharedString};
 
@@ -16,8 +16,12 @@ const SEPARATOR_HEIGHT: u32 = 9;
 /// The space around the rows.
 const PADDING: u32 = 6;
 
-/// `anchor` receives the middle of the icon that was used last, where its menu belongs.
-pub(crate) fn connect(bar: &TopBar, requests: &Sender<Request>, anchor: &Rc<Cell<f32>>) {
+/// `set_anchor` receives the middle of the icon that was used last, where its menu belongs.
+pub(crate) fn connect(
+    bar: &TopBar,
+    requests: &Sender<Request>,
+    set_anchor: impl Fn(f32) + Clone + 'static,
+) {
     let send = {
         let requests = requests.clone();
         move |request| {
@@ -27,9 +31,9 @@ pub(crate) fn connect(bar: &TopBar, requests: &Sender<Request>, anchor: &Rc<Cell
         }
     };
     let on_icon = |request: fn(String) -> Request| {
-        let (send, anchor) = (send.clone(), anchor.clone());
+        let (send, set_anchor) = (send.clone(), set_anchor.clone());
         move |address: SharedString, middle| {
-            anchor.set(middle);
+            set_anchor(middle);
             send(request(address.into()));
         }
     };

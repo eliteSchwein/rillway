@@ -31,7 +31,7 @@ If another shell already provides the tray service (`org.kde.StatusNotifierWatch
 
 ## Overlays
 
-Click a section to open its overlay: the clock opens the calendar, the usage lines open the system overlay, and the status section opens the control center. Click the section again, click outside, or press Escape to close it. Overlays and tray menus unfold from the bar and fold back up when closed. The overlays are currently empty.
+Click a section to open its overlay: the clock opens the calendar, the usage lines open the system overlay, and the status section opens the control center. It opens on the output that was clicked. Click the section again, click outside on any output, or press Escape to close it. Overlays and tray menus unfold from the bar and fold back up when closed. The overlays are currently empty.
 
 ## Run
 
@@ -41,7 +41,7 @@ Use Rust 1.95 or newer and a Linux Wayland compositor with layer-shell support, 
 cargo run --locked
 ```
 
-The compositor places the 34-pixel bar at the top of its chosen output and reserves that space for it. Stop the bar with Ctrl+C in the terminal that launched it.
+Every output gets its own 34-pixel bar at the top, which reserves that space. Bars appear and disappear as outputs are connected and disconnected. Stop Rillway with Ctrl+C in the terminal that launched it.
 
 ## Windowed preview
 
