@@ -1038,9 +1038,7 @@ mod tests {
             let column: Vec<u8> = (0..BAR_HEIGHT)
                 .map(|y| pixels[(y * width + 200) as usize].alpha)
                 .collect();
-            // The first row is the line along the screen edge.
-            assert_eq!(column[0], 255, "width={width}");
-            assert!(column[1] < 255, "width={width}");
+            assert!(column[0] < 255, "width={width}");
             assert!(column.is_sorted_by(|a, b| a >= b), "{column:?}");
             assert!(column[BAR_HEIGHT as usize - 1] < 16, "{column:?}");
         }
@@ -1048,17 +1046,26 @@ mod tests {
     }
 
     #[test]
-    fn open_section_is_highlighted() -> Result<(), Box<dyn Error>> {
+    fn sections_are_separate_segments_and_highlighted_when_open() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
+        tray_ui::show_items(&ui.bar, &tray_items(2), 1);
+        let row = || {
+            let start = BAR_HEIGHT as usize / 2 * 1600;
+            render(&ui.bar_window.window, 1600, BAR_HEIGHT)[start..start + 1600].to_vec()
+        };
+        let closed = row();
+        // Clock, tray, usage and status are opaque, with gaps in between.
+        let right = &closed[660..];
+        let gaps = right
+            .windows(2)
+            .filter(|pair| pair[0].alpha == 255 && pair[1].alpha < 255)
+            .count();
+        assert_eq!(gaps, 3);
+        assert_eq!(closed[1599].alpha, 255);
+
         for (title, x) in [(CALENDAR, 700), (SYSTEM, 1290), (CONTROL_CENTER, 1590)] {
-            let pixel = || {
-                let row = BAR_HEIGHT as usize / 2;
-                render(&ui.bar_window.window, 1600, BAR_HEIGHT)[row * 1600 + x]
-            };
-            ui.bar.set_open_overlay("".into());
-            let closed = pixel();
             ui.bar.set_open_overlay(title.into());
-            assert!(pixel().red > closed.red + 50, "{title}");
+            assert!(row()[x].red > closed[x].red + 50, "{title}");
         }
         Ok(())
     }

@@ -81,27 +81,17 @@ component Indicator inherits HorizontalLayout {
     }
 }
 
-// Separates sections with two thin lines, at the angle of the usage lines.
-component SectionDivider inherits Path {
-    width: 26px;
-    height: 34px;
-    viewbox-width: 26;
-    viewbox-height: 34;
-    commands: "M 15.6 9 L 17.2 9 L 7.6 25 L 6 25 Z M 20.6 9 L 22.2 9 L 12.6 25 L 11 25 Z";
-    fill: Theme.red;
-}
-
-// A slanted shape behind a section while it is hovered or its overlay is open.
-component Highlight inherits Path {
+// The slanted background of a section. The gaps between segments separate the sections.
+component Segment inherits Path {
     in property <bool> hovered;
     in property <bool> open;
 
+    y: 0px;
     height: 34px;
     viewbox-width: self.width / 1px;
     viewbox-height: 34;
     commands: "M 20 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 20) + " 34 L 0 34 Z";
-    fill: Theme.red.with-alpha(root.open ? 60% : 30%);
-    visible: root.hovered || root.open;
+    fill: root.open ? Theme.red-muted : root.hovered ? Theme.segment-hover : Theme.segment;
 }
 
 export component TopBar inherits Window {
@@ -146,15 +136,15 @@ export component TopBar inherits Window {
     private property <bool> wide: root.width >= 700px;
     private property <length> clock-right: clock-area.x + clock-area.width + 12px;
 
-    // From right to left: status, usage, tray. A section divider with its margins takes 38px,
-    // the start of the group 19px. Usage leaves room for a few tray icons.
+    // From right to left: status, usage, tray. The slanted gap between two sections takes
+    // 38px, the start of the group 28px. Usage leaves room for a few tray icons.
     private property <length> usage-right: root.width - 215px;
-    private property <length> usage-room: root.usage-right - root.clock-right - 19px - (root.tray.length > 0 ? 116px : 0px);
+    private property <length> usage-room: root.usage-right - root.clock-right - 28px - (root.tray.length > 0 ? 116px : 0px);
     private property <int> meter-capacity: root.wide ? max(0, floor((root.usage-room + 18px) / 88px)) : 0;
     private property <int> meters: min(2 + root.gpus.length, root.meter-capacity);
     private property <length> usage-x: root.usage-right - (root.meters * 88px - 18px);
     private property <length> tray-right: root.meters > 0 ? root.usage-x - 38px : root.usage-right;
-    private property <length> tray-room: root.tray-right - root.clock-right - 19px;
+    private property <length> tray-room: root.tray-right - root.clock-right - 28px;
     private property <int> tray-capacity: root.wide ? max(0, floor(root.tray-room / 26px)) : 0;
     private property <length> tray-x: root.tray-right - root.tray-shown * 26px;
     // The last slot counts the icons that do not fit.
@@ -166,8 +156,8 @@ export component TopBar inherits Window {
     min-width: 280px;
     min-height: 34px;
     max-height: 34px;
-    // Fades into the wallpaper, so that the text stays readable on bright ones.
-    background: @linear-gradient(180deg, Theme.ink.with-alpha(92%) 0%, Theme.ink.with-alpha(76%) 72%, transparent 100%);
+    // Fades into the wallpaper, so that the segments stand out on bright ones.
+    background: @linear-gradient(180deg, Theme.ink.with-alpha(80%) 0%, Theme.ink.with-alpha(50%) 65%, transparent 100%);
 
     Path {
         x: 0px;
@@ -206,7 +196,7 @@ export component TopBar inherits Window {
         width: root.wide ? 248px : 112px;
         height: 34px;
 
-        Highlight {
+        Segment {
             width: 100%;
             hovered: clock-touch.has-hover;
             open: root.open-overlay == "CALENDAR";
@@ -262,29 +252,24 @@ export component TopBar inherits Window {
         clicked => { root.toggle-calendar(); }
     }
 
-    Highlight {
+    if root.tray-shown > 0: Segment {
+        x: root.tray-x - 26px;
+        width: root.tray-right + 23px - self.x;
+    }
+
+    if root.meters > 0: Segment {
         x: root.usage-x - 29px;
-        width: root.usage-right + 29px - self.x;
+        width: root.usage-right + 23px - self.x;
         hovered: usage-touch.has-hover;
-        open: root.meters > 0 && root.open-overlay == "SYSTEM";
+        open: root.open-overlay == "SYSTEM";
     }
 
     // Extends past the window so that only its left side looks slanted.
-    Highlight {
+    if root.wide: Segment {
         x: root.usage-right + 9px;
         width: root.width + 20px - self.x;
         hovered: status-touch.has-hover || volume-touch.has-hover;
         open: root.open-overlay == "CONTROL CENTER";
-    }
-
-    if root.meters > 0 && root.tray-shown > 0: SectionDivider {
-        x: root.usage-x - 32px;
-        y: 0px;
-    }
-
-    if root.meters > 0 || root.tray-shown > 0: SectionDivider {
-        x: root.usage-right + 6px;
-        y: 0px;
     }
 
     for item[i] in root.tray: Rectangle {
@@ -434,12 +419,5 @@ export component TopBar inherits Window {
             }
             return EventResult.accept;
         }
-    }
-
-    Rectangle {
-        y: 0px;
-        width: 100%;
-        height: 1px;
-        background: Theme.red;
     }
 }
