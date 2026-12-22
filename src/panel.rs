@@ -1038,6 +1038,11 @@ mod tests {
             render(&ui.bar_window.window, 1600, BAR_HEIGHT)[start..start + 1600].to_vec()
         };
         let closed = row();
+        // No outline along the screen edge: the plates look the same there as further down.
+        let top = &render(&ui.bar_window.window, 1600, BAR_HEIGHT)[..1600];
+        for x in [700, 1300, 1500] {
+            assert_eq!(argb8888(top[x]), argb8888(closed[x]), "x={x}");
+        }
         let is_solid = |pixel: &PremultipliedRgbaColor| pixel.alpha == 255;
         assert!(is_solid(&closed[0]) && is_solid(&closed[1599]));
         // The second edge belongs to the stripe that ends the logo.
