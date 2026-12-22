@@ -1,0 +1,147 @@
+import { BarText, ClickArea, Theme } from "common.slint";
+
+component Bracket inherits Rectangle {
+    in property <bool> right;
+    in property <bool> bottom;
+
+    width: 12px;
+    height: 12px;
+
+    Rectangle {
+        x: 0px;
+        y: root.bottom ? 10px : 0px;
+        height: 2px;
+        background: Theme.cyan;
+    }
+
+    Rectangle {
+        x: root.right ? 10px : 0px;
+        y: 0px;
+        width: 2px;
+        background: Theme.cyan;
+    }
+}
+
+// The frame that all popups share: a title tab, scan lines and a cut corner.
+export component PopupFrame inherits Rectangle {
+    in property <string> popup-title;
+    in property <length> cut: 40px;
+    in property <bool> title-clickable;
+    callback title-clicked;
+
+    private property <float> w: root.width / 1px;
+    private property <float> h: root.height / 1px;
+    private property <float> c: root.cut / 1px;
+    private property <length> tab-width: min(title.preferred-width + 44px, root.width - 56px);
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: root.w;
+        viewbox-height: root.h;
+        commands: "M 0 0 L " + root.w + " 0 L " + root.w + " " + root.h + " L " + root.c + " " + root.h + " L 0 " + (root.h - root.c) + " Z";
+        fill: Theme.surface.with-alpha(94%);
+        stroke: Theme.red-muted;
+        stroke-width: 1px;
+    }
+
+    // Kept clear of the cut corner.
+    for line in max(0, floor((root.height - 38px - root.cut) / 4px)): Rectangle {
+        x: 1px;
+        y: 38px + line * 4px;
+        width: root.width - 2px;
+        height: 1px;
+        background: Theme.red.with-alpha(5%);
+    }
+
+    Rectangle {
+        y: 0px;
+        height: 2px;
+        background: Theme.red;
+    }
+
+    // The title tab, with a hairline that continues to the right edge.
+    Path {
+        x: 0px;
+        y: 0px;
+        width: root.tab-width;
+        height: 30px;
+        viewbox-width: self.width / 1px;
+        viewbox-height: 30;
+        commands: "M 0 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px) + " 14 L " + (self.width / 1px - 16) + " 30 L 0 30 Z";
+        fill: tab-touch.has-hover ? Theme.yellow : Theme.red;
+    }
+
+    title := BarText {
+        x: 14px;
+        y: 0px;
+        width: root.tab-width - 36px;
+        height: 30px;
+        text: root.popup-title;
+        overflow: elide;
+        color: Theme.ink;
+        font-size: 16px;
+        letter-spacing: 1px;
+    }
+
+    tab-touch := ClickArea {
+        x: 0px;
+        y: 0px;
+        width: root.tab-width;
+        height: 30px;
+        enabled: root.title-clickable;
+        accessible-label: "Back";
+        clicked => { root.title-clicked(); }
+    }
+
+    Rectangle {
+        x: root.tab-width - 16px;
+        y: 29px;
+        width: root.width - self.x;
+        height: 1px;
+        background: Theme.red-muted;
+    }
+
+    // Data ticks as on the game's panels.
+    for tick in [0, 3, 8, 10, 15, 18, 20, 26, 29, 33]: Rectangle {
+        x: root.width - 48px + tick * 1px;
+        y: 12px;
+        width: mod(tick, 2) == 0 ? 2px : 1px;
+        height: 9px;
+        background: Theme.red;
+    }
+
+    // The heavy edge along the cut corner.
+    Path {
+        x: 0px;
+        y: root.height - self.height;
+        width: root.cut + 8px;
+        height: root.cut + 8px;
+        viewbox-width: root.c + 8;
+        viewbox-height: root.c + 8;
+        commands: "M 0 8 L " + root.c + " " + (root.c + 8) + " L " + (root.c + 8) + " " + (root.c + 8) + " L 0 0 Z";
+        fill: Theme.red;
+    }
+
+    @children
+}
+
+// An overlay without contents yet. The panel shows it for every plate of the bar.
+export component Overlay inherits Window {
+    in property <string> overlay-title;
+
+    title: "Rillway";
+    width: 440px;
+    height: 444px;
+    background: transparent;
+
+    PopupFrame {
+        width: 100%;
+        height: 100%;
+        popup-title: root.overlay-title;
+
+        Bracket { x: 16px; y: 46px; }
+        Bracket { x: root.width - 28px; y: 46px; right: true; }
+        Bracket { x: root.width - 28px; y: root.height - 28px; right: true; bottom: true; }
+    }
+}

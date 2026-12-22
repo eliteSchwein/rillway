@@ -16,6 +16,27 @@ export component BarText inherits Text {
     vertical-alignment: center;
 }
 
+// Tells the panel which cursor to show. Slint's software window cannot do that itself.
+export global Cursor {
+    callback over-clickable();
+}
+
+export component ClickArea inherits TouchArea {
+    callback pressed-with(PointerEventButton);
+
+    accessible-role: button;
+    accessible-enabled: self.enabled;
+    accessible-action-default => { self.clicked(); }
+    mouse-cursor: pointer;
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.move {
+            Cursor.over-clickable();
+        } else if event.kind == PointerEventKind.down {
+            root.pressed-with(event.button);
+        }
+    }
+}
+
 // Outlines drawn on a 14 x 14 grid.
 export global Icons {
     out property <string> bluetooth: "M 3 4 L 10 10 L 6.5 13 L 6.5 1 L 10 4 L 3 10";

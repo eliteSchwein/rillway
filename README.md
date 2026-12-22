@@ -1,10 +1,16 @@
 # Rillway
 
-Rillway is a Wayland desktop shell in Rust and Slint. Its cyberpunk top bar hangs from the screen edge without a background and shows the local clock, date, and live CPU and memory usage, Wi-Fi, Bluetooth, and audio status.
+Rillway is a Wayland desktop shell in Rust and Slint. Its cyberpunk top bar hangs from the screen edge without a background and shows the local clock, date, and live CPU, memory and graphics card usage, Wi-Fi, Bluetooth, and audio status.
 
-The CPU graph shows the last 20 seconds. Each RAM cell is a tenth of the memory. Both turn yellow at 85%.
+Each stripe of a usage bar is a fifth. Bars turn yellow at 85%. Every graphics card gets its own bar, starting with the one used for booting:
 
-On outputs at least 1300 pixels wide, the right-hand plate shows:
+- NVIDIA: needs `nvidia-smi`
+- AMD: read from the `amdgpu` driver
+- Intel: the share of time in which the graphics unit was not idle, because the exact usage is only available to root
+
+A sleeping card shows `OFF` and is not woken up. Bars that do not fit next to the tray and the clock are left out.
+
+On outputs at least 700 pixels wide, the right-hand plate shows:
 
 - Network: `LAN` when a wired connection is up. Otherwise Wi-Fi: signal strength when connected, `ON` when disconnected, or `OFF`
 - Bluetooth: number of open connections, `ON` when there are none, or `OFF`
@@ -14,7 +20,7 @@ Bluetooth status needs BlueZ and `busctl`; audio needs WirePlumber's `wpctl`. A 
 
 ## Tray
 
-The plate left of the CPU shows the tray icons of running applications on outputs at least 860 pixels wide. If there is not enough room, the last slot counts the hidden icons. Icons that need attention are underlined in yellow.
+The plate left of the CPU shows the tray icons of running applications on outputs at least 700 pixels wide. If there is not enough room, the last slot counts the hidden icons. Icons that need attention are underlined in yellow.
 
 - Left click: open the application, or its menu if it only has one
 - Right click: open the menu
@@ -22,9 +28,9 @@ The plate left of the CPU shows the tray icons of running applications on output
 
 If another shell already provides the tray service (`org.kde.StatusNotifierWatcher`), Rillway uses it. Otherwise Rillway provides it. Icons come from the application or the icon theme set in GNOME's `org.gnome.desktop.interface icon-theme` setting. The windowed preview has no tray.
 
-## Control center
+## Overlays
 
-Click the plates on the right to open the control center, or the clock on outputs narrower than 860 pixels. Click outside it or press Escape to close it. It is currently an empty window.
+Click a plate to open its overlay: the clock opens the calendar, the usage bars open the system overlay, and the right-hand plate opens the control center. Click the plate again, click outside, or press Escape to close it. The overlays are currently empty.
 
 ## Run
 

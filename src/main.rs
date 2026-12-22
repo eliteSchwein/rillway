@@ -1,4 +1,5 @@
 mod controls;
+mod gpu;
 mod icons;
 mod panel;
 mod status;
@@ -26,7 +27,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 fn preview() -> Result<(), Box<dyn Error>> {
     let bar = TopBar::new()?;
-    let center = ControlCenter::new()?;
+    let overlay = Overlay::new()?;
     let mut status = Status::default();
     status.update(&bar);
 
@@ -38,16 +39,33 @@ fn preview() -> Result<(), Box<dyn Error>> {
         }
     })?;
     controls::connect(&bar, actions);
-    bar.on_toggle_control_center(move || {
-        let result = if center.window().is_visible() {
-            center.hide()
-        } else {
-            center.show()
-        };
-        if let Err(error) = result {
-            eprintln!("rillway: could not change the control center window: {error}");
+    let toggle = {
+        let overlay = overlay.as_weak();
+        move |title: &str| {
+            let Some(overlay) = overlay.upgrade() else {
+                return;
+            };
+            let is_open = overlay.window().is_visible() && overlay.get_overlay_title() == title;
+            overlay.set_overlay_title(title.into());
+            let result = if is_open {
+                overlay.hide()
+            } else {
+                overlay.show()
+            };
+            if let Err(error) = result {
+                eprintln!("rillway: could not change the overlay window: {error}");
+            }
         }
+    };
+    bar.on_toggle_control_center({
+        let toggle = toggle.clone();
+        move || toggle(panel::CONTROL_CENTER)
     });
+    bar.on_toggle_system({
+        let toggle = toggle.clone();
+        move || toggle(panel::SYSTEM)
+    });
+    bar.on_toggle_calendar(move || toggle(panel::CALENDAR));
 
     let timer = slint::Timer::default();
     let weak_bar = bar.as_weak();

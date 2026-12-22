@@ -7,6 +7,8 @@ use std::{
     time::Duration,
 };
 
+use crate::gpu;
+
 const OUTPUT: &str = "@DEFAULT_AUDIO_SINK@";
 
 #[derive(Debug, Default, PartialEq)]
@@ -16,6 +18,7 @@ pub(crate) struct Snapshot {
     pub(crate) wifi: Option<Wifi>,
     pub(crate) bluetooth: Option<Bluetooth>,
     pub(crate) output: Option<Audio>,
+    pub(crate) gpus: Vec<gpu::Usage>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -51,7 +54,8 @@ pub(crate) fn start(
     thread::Builder::new()
         .name("system".into())
         .spawn(move || {
-            while publish(sample()) {
+            let mut gpus = gpu::Sampler::default();
+            while publish(sample(&mut gpus)) {
                 let first = match receiver.recv_timeout(Duration::from_secs(1)) {
                     Ok(action) => action,
                     Err(RecvTimeoutError::Timeout) => continue,
@@ -67,12 +71,13 @@ pub(crate) fn start(
     Ok(sender)
 }
 
-fn sample() -> Snapshot {
+fn sample(gpus: &mut gpu::Sampler) -> Snapshot {
     Snapshot {
         wired: wired(),
         wifi: wifi(),
         bluetooth: bluetooth(),
         output: output(),
+        gpus: gpus.sample(),
     }
 }
 

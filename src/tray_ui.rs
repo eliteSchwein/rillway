@@ -14,6 +14,8 @@ const HEADER_HEIGHT: u32 = 30;
 const ROW_HEIGHT: u32 = 28;
 const SEPARATOR_HEIGHT: u32 = 9;
 const PADDING: u32 = 6;
+/// Keeps the last row clear of the cut corner.
+const BOTTOM_PADDING: u32 = 20;
 
 /// `anchor` receives the middle of the icon that was used last, where its menu belongs.
 pub(crate) fn connect(bar: &TopBar, requests: &Sender<Request>, anchor: &Rc<Cell<f32>>) {
@@ -73,6 +75,10 @@ impl MenuView {
         }
     }
 
+    pub(crate) fn address(&self) -> &str {
+        &self.menu.address
+    }
+
     /// The title and entries of the visible level.
     fn level(&self) -> (&str, &[MenuEntry]) {
         let mut level = (self.menu.title.as_str(), self.menu.entries.as_slice());
@@ -118,7 +124,7 @@ impl MenuView {
                 MenuEntry::Action { .. } => ROW_HEIGHT,
             })
             .sum();
-        HEADER_HEIGHT + rows + 2 * PADDING
+        HEADER_HEIGHT + PADDING + rows + BOTTOM_PADDING
     }
 
     pub(crate) fn show(&self, window: &TrayMenu) {

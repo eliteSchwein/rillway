@@ -1,16 +1,12 @@
-use std::{collections::VecDeque, fs};
+use std::fs;
 
 use slint::{ModelRc, SharedString};
 
 use crate::TopBar;
 
-/// One bar of the graph each.
-const CPU_SAMPLES: usize = 20;
-
 #[derive(Default)]
 pub(crate) struct Status {
     previous_cpu: Option<(u64, u64)>,
-    cpu_history: VecDeque<i32>,
 }
 
 impl Status {
@@ -22,11 +18,6 @@ impl Status {
         bar.set_weekday(now.format("%a").to_string().to_uppercase().into());
 
         let cpu = self.cpu_usage();
-        self.cpu_history.push_back(cpu.unwrap_or_default());
-        while self.cpu_history.len() > CPU_SAMPLES {
-            self.cpu_history.pop_front();
-        }
-        bar.set_cpu_history(ModelRc::from(&*self.cpu_history.make_contiguous()));
         let memory = memory_usage();
         bar.set_cpu_percent(cpu.unwrap_or_default());
         bar.set_memory_percent(memory.unwrap_or_default());

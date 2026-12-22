@@ -1,4 +1,4 @@
-import { BarText, Icon, Icons, Theme } from "common.slint";
+import { BarText, ClickArea, Icon, Icons, Theme } from "common.slint";
 
 export struct TrayItem {
     address: string,
@@ -8,79 +8,75 @@ export struct TrayItem {
     attention: bool,
 }
 
-component Reading inherits HorizontalLayout {
+export struct GpuReading {
+    label: string,
+    reading: string,
+    percent: int,
+}
+
+// A framed bar with slanted stripes, each worth a fifth.
+component SlantedBar inherits Rectangle {
+    in property <int> percent;
+    in property <color> accent;
+
+    width: 46px;
+    height: 16px;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 46;
+        viewbox-height: 16;
+        commands: "M 6 0 L 46 0 L 46 10 A 6 6 0 0 1 40 16 L 0 16 L 0 6 A 6 6 0 0 1 6 0 Z";
+        stroke: root.accent;
+        stroke-width: 1px;
+    }
+
+    for stripe in 5: Path {
+        x: 4px + stripe * 7px;
+        y: 3px;
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M 6 0 L 10 0 L 4 10 L 0 10 Z";
+        fill: root.percent > stripe * 20 ? root.accent : Theme.red-faint;
+    }
+}
+
+component Meter inherits Rectangle {
     in property <string> label;
     in property <string> reading;
     in property <int> percent;
-    out property <color> accent: root.percent >= 85 ? Theme.yellow : Theme.cyan;
+    private property <color> accent: root.percent >= 85 ? Theme.yellow : Theme.cyan;
 
-    spacing: 6px;
-    alignment: start;
+    width: 119px;
+    height: 34px;
 
     BarText {
-        width: 27px;
+        x: 0px;
+        width: 32px;
+        height: 100%;
         text: root.label;
         color: Theme.red;
         font-size: 13px;
-        letter-spacing: 1px;
     }
 
     BarText {
-        width: 32px;
+        x: 32px;
+        width: 34px;
+        height: 100%;
         text: root.reading;
         horizontal-alignment: right;
         color: root.accent;
         font-size: 15px;
     }
 
-    @children
-}
-
-// The load of the last seconds, newest on the right.
-component LoadHistory inherits Rectangle {
-    in property <[int]> samples;
-
-    width: 59px;
-
-    Rectangle {
-        y: 24px;
-        height: 1px;
-        background: Theme.red-muted;
-    }
-
-    for sample[i] in root.samples: Rectangle {
-        x: i * 3px;
-        y: 24px - self.height;
-        width: 2px;
-        // The square root keeps low loads visible.
-        height: max(1px, sqrt(sample) * 1.5px);
-        background: sample >= 85 ? Theme.yellow : Theme.cyan;
-        opacity: 0.35 + 0.65 * (i + 1) / root.samples.length;
-    }
-}
-
-// Memory as the RAM cells of a cyberdeck, where each cell is a tenth.
-component RamCells inherits Rectangle {
-    in property <int> percent;
-    in property <color> accent;
-
-    width: 59px;
-
-    for cell in 10: Rectangle {
-        private property <float> filled: clamp(root.percent / 10 - cell, 0, 1);
-
-        x: cell * 6px;
-        y: 10px;
-        width: 5px;
-        height: 14px;
-        border-width: 1px;
-        border-color: self.filled > 0 ? root.accent : Theme.red-muted;
-
-        Rectangle {
-            y: parent.height - self.height;
-            height: parent.height * parent.filled;
-            background: root.accent;
-        }
+    SlantedBar {
+        x: 73px;
+        y: 9px;
+        percent: root.percent;
+        accent: root.accent;
     }
 }
 
@@ -126,7 +122,7 @@ export component TopBar inherits Window {
     in property <string> memory-reading;
     in property <string> weekday;
     in property <int> cpu-percent;
-    in property <[int]> cpu-history;
+    in property <[GpuReading]> gpus;
     in property <int> memory-percent;
     in property <bool> wired;
     in property <string> network-reading: "—";
@@ -137,21 +133,32 @@ export component TopBar inherits Window {
     in property <bool> audio-active;
     in property <bool> muted;
     in property <[TrayItem]> tray;
-    // The panel only accepts input from here to the right edge; other clicks pass through.
-    out property <length> interactive-x: root.tray-shown > 0 ? tray-plate.x : root.center-x;
+    // The panel only accepts input on the clock and from `interactive-x` to the right edge;
+    // other clicks pass through.
+    out property <length> clock-x: clock-plate.x;
+    out property <length> clock-width: clock-plate.width;
+    out property <length> interactive-x: root.tray-shown > 0 ? tray-plate.x : root.usage-x;
+    // The space between the usage plate and the right edge.
+    out property <length> usage-margin: root.width - root.usage-right;
     callback toggle-control-center;
+    callback toggle-system;
+    callback toggle-calendar;
     callback nudge-volume(int);
     // The second argument is the middle of the icon.
     callback tray-activate(string, length);
     callback tray-menu(string, length);
     callback tray-activate-secondary(string);
-    // Each breakpoint leaves enough room for the plates it adds next to the clock.
-    private property <bool> wide: root.width >= 860px;
-    private property <bool> extra-wide: root.width >= 1300px;
-    private property <length> usage-x: root.width - (root.extra-wide ? 510px : 304px);
-    // Clicks from here to the right edge open the control center.
-    private property <length> center-x: root.wide ? root.usage-x : clock-plate.x;
-    private property <length> tray-room: root.usage-x - 6px - (clock-plate.x + clock-plate.width + 12px);
+    // Narrower bars only have room for the logo and the time.
+    private property <bool> wide: root.width >= 700px;
+    private property <length> clock-right: clock-plate.x + clock-plate.width + 12px;
+
+    // From right to left: status, usage, tray. Usage leaves room for a few tray icons.
+    private property <length> usage-right: root.wide ? root.width - 204px : root.width;
+    private property <length> usage-room: root.usage-right - root.clock-right - (root.tray.length > 0 ? 116px : 0px);
+    private property <int> meter-capacity: root.wide ? max(0, floor((root.usage-room - 14px) / 138px)) : 0;
+    private property <int> meters: min(2 + root.gpus.length, root.meter-capacity);
+    private property <length> usage-x: root.usage-right - (root.meters > 0 ? root.meters * 138px + 14px : 0px);
+    private property <length> tray-room: root.usage-x - 6px - root.clock-right;
     private property <int> tray-capacity: root.wide ? max(0, floor((root.tray-room - 32px) / 26px)) : 0;
     // The last slot counts the icons that do not fit.
     private property <int> tray-shown: min(root.tray.length, root.tray-capacity);
@@ -244,6 +251,14 @@ export component TopBar inherits Window {
         background: Theme.red;
     }
 
+    ClickArea {
+        x: clock-plate.x;
+        width: clock-plate.width;
+        height: 100%;
+        accessible-label: "Calendar";
+        clicked => { root.toggle-calendar(); }
+    }
+
     tray-plate := Plate {
         x: root.usage-x - 6px - self.width;
         y: 0px;
@@ -289,18 +304,14 @@ export component TopBar inherits Window {
             visible: item.attention || touch.has-hover;
         }
 
-        touch := TouchArea {
-            accessible-role: button;
+        touch := ClickArea {
             accessible-label: item.title;
-            accessible-action-default => { root.tray-activate(item.address, parent.middle); }
             clicked => { root.tray-activate(item.address, parent.middle); }
-            pointer-event(event) => {
-                if event.kind == PointerEventKind.down {
-                    if event.button == PointerEventButton.right {
-                        root.tray-menu(item.address, parent.middle);
-                    } else if event.button == PointerEventButton.middle {
-                        root.tray-activate-secondary(item.address);
-                    }
+            pressed-with(button) => {
+                if button == PointerEventButton.right {
+                    root.tray-menu(item.address, parent.middle);
+                } else if button == PointerEventButton.middle {
+                    root.tray-activate-secondary(item.address);
                 }
             }
         }
@@ -316,63 +327,63 @@ export component TopBar inherits Window {
         font-size: 15px;
     }
 
-    if root.wide: Plate {
+    if root.meters > 0: Plate {
         x: root.usage-x;
         y: 0px;
-        width: root.extra-wide ? 306px : 312px;
-        commands: root.extra-wide
-            ? "M 1 0 L 305 0 L 305 33 L 15 33 L 1 19 Z"
-            : "M 1 0 L 311 0 L 311 33 L 15 33 L 1 19 Z";
+        width: root.meters * 138px + 14px;
+        commands: "M 1 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 1) + " 33 L 15 33 L 1 19 Z";
     }
 
-    if root.wide: HorizontalLayout {
+    if root.meters > 0: Meter {
         x: root.usage-x + 19px;
         y: 0px;
-        width: 281px;
-        height: 34px;
-        spacing: 9px;
-        alignment: start;
-
-        Reading {
-            label: "CPU";
-            reading: root.cpu-reading;
-            percent: root.cpu-percent;
-
-            LoadHistory {
-                samples: root.cpu-history;
-            }
-        }
-
-        Rectangle {
-            width: 1px;
-
-            Rectangle {
-                y: 9px;
-                height: 16px;
-                background: Theme.red-muted;
-            }
-        }
-
-        memory := Reading {
-            label: "RAM";
-            reading: root.memory-reading;
-            percent: root.memory-percent;
-
-            RamCells {
-                percent: root.memory-percent;
-                accent: memory.accent;
-            }
-        }
+        label: "CPU";
+        reading: root.cpu-reading;
+        percent: root.cpu-percent;
     }
 
-    if root.extra-wide: Plate {
+    if root.meters > 1: Meter {
+        x: root.usage-x + 19px + 138px;
+        y: 0px;
+        label: "RAM";
+        reading: root.memory-reading;
+        percent: root.memory-percent;
+    }
+
+    for gpu[i] in root.gpus: Meter {
+        x: root.usage-x + 19px + (i + 2) * 138px;
+        y: 0px;
+        visible: i + 2 < root.meters;
+        label: gpu.label;
+        reading: gpu.reading;
+        percent: gpu.percent;
+    }
+
+    for divider in max(0, root.meters - 1): Rectangle {
+        x: root.usage-x + 19px + (divider + 1) * 138px - 10px;
+        y: 9px;
+        width: 1px;
+        height: 16px;
+        background: Theme.red-muted;
+    }
+
+    ClickArea {
+        x: root.usage-x;
+        width: root.usage-right - root.usage-x;
+        height: 100%;
+        enabled: root.meters > 0;
+        accessible-label: "System";
+        clicked => { root.toggle-system(); }
+    }
+
+    if root.wide: Plate {
         x: root.width - 198px;
         y: 0px;
         width: 206px;
         commands: "M 1 0 L 205 0 L 205 33 L 15 33 L 1 19 Z";
     }
 
-    if root.extra-wide: HorizontalLayout {
+    if root.wide: HorizontalLayout {
         x: root.width - 177px;
         y: 0px;
         width: 174px;
@@ -407,23 +418,22 @@ export component TopBar inherits Window {
         background: Theme.red;
     }
 
-    TouchArea {
-        x: root.center-x;
-        width: root.width - self.x;
+    if root.wide: ClickArea {
+        x: root.width - 198px;
+        width: 198px;
         height: 100%;
-        accessible-role: button;
         accessible-label: "Control center";
-        accessible-action-default => { root.toggle-control-center(); }
         clicked => { root.toggle-control-center(); }
     }
 
-    if root.extra-wide: TouchArea {
+    if root.wide: ClickArea {
         // Touchpads send many small steps, so collect them into whole ones.
         private property <length> scrolled;
 
         x: root.width - 62px;
         width: 62px;
         height: 100%;
+        accessible-label: "Volume";
         clicked => { root.toggle-control-center(); }
         scroll-event(event) => {
             self.scrolled += event.delta-y;
