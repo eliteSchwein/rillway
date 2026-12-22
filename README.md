@@ -10,7 +10,7 @@ Each stripe of a usage bar is a fifth. Bars turn yellow at 85%. Every graphics c
 
 A sleeping card shows `OFF` and is not woken up. Bars that do not fit next to the tray and the clock are left out.
 
-On outputs at least 700 pixels wide, the right-hand plate shows:
+On outputs at least 700 pixels wide, the status section on the right shows:
 
 - Network: `LAN` when a wired connection is up. Otherwise Wi-Fi: signal strength when connected, `ON` when disconnected, or `OFF`
 - Bluetooth: number of open connections, `ON` when there are none, or `OFF`
@@ -20,7 +20,7 @@ Bluetooth status needs BlueZ and `busctl`; audio needs WirePlumber's `wpctl`. A 
 
 ## Tray
 
-The plate left of the CPU shows the tray icons of running applications on outputs at least 700 pixels wide. If there is not enough room, the last slot counts the hidden icons. Icons that need attention are underlined in yellow.
+The section left of the CPU shows the tray icons of running applications on outputs at least 700 pixels wide. If there is not enough room, the last slot counts the hidden icons. Icons that need attention are underlined in yellow.
 
 - Left click: open the application, or its menu if it only has one
 - Right click: open the menu
@@ -30,7 +30,7 @@ If another shell already provides the tray service (`org.kde.StatusNotifierWatch
 
 ## Overlays
 
-Click a plate to open its overlay: the clock opens the calendar, the usage bars open the system overlay, and the right-hand plate opens the control center. Click the plate again, click outside, or press Escape to close it. The overlays are currently empty.
+Click a section to open its overlay: the clock opens the calendar, the usage bars open the system overlay, and the status section opens the control center. Click the section again, click outside, or press Escape to close it. The overlays are currently empty.
 
 ## Run
 

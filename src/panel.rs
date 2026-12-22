@@ -1035,7 +1035,7 @@ mod tests {
         let layouts: [(usize, &[usize], &[usize]); 3] = [
             (400, &[0, 80, 350], &[200]),
             (960, &[0, 80, 480, 800, 959], &[250, 610]),
-            (1600, &[0, 80, 800, 1200, 1500, 1599], &[250, 1000, 1393]),
+            (1600, &[0, 80, 800, 1200, 1500, 1599], &[250, 1000]),
         ];
         for (width, plates, gaps) in layouts {
             let pixels = render(&ui.bar_window.window, width as u32, BAR_HEIGHT);
@@ -1101,7 +1101,7 @@ mod tests {
         tray_ui::show_items(&ui.bar, &tray_items(2), 1);
         render(&ui.bar_window.window, 1600, BAR_HEIGHT);
         let left = ui.bar.get_interactive_x();
-        assert_eq!(left, without_tray - 6.0 - 84.0);
+        assert_eq!(left, without_tray - 38.0 - 2.0 * 26.0);
 
         // The middle of the second icon.
         let (x, y) = (left + 19.0 + 26.0 + 13.0, 17.0);

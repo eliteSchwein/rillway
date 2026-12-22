@@ -106,10 +106,22 @@ component Indicator inherits HorizontalLayout {
     }
 }
 
+// Separates the sections of a plate, at the angle of the stripes in the usage bars.
+component SectionDivider inherits Path {
+    width: 26px;
+    height: 34px;
+    viewbox-width: 26;
+    viewbox-height: 34;
+    commands: "M 20 0 L 26 0 L 6 34 L 0 34 Z";
+    fill: Theme.red;
+}
+
 component Plate inherits Path {
     height: 34px;
-    viewbox-width: self.width / 1px;
-    viewbox-height: 34;
+    // Slint fits the view box inside the stroke. Leaving out the stroke's width keeps the
+    // scale at exactly one, which otherwise shortens wide plates noticeably.
+    viewbox-width: self.width / 1px - 1;
+    viewbox-height: 33;
     fill: Theme.surface;
     stroke: Theme.red-muted;
     stroke-width: 1px;
@@ -137,9 +149,9 @@ export component TopBar inherits Window {
     // other clicks pass through.
     out property <length> clock-x: clock-plate.x;
     out property <length> clock-width: clock-plate.width;
-    out property <length> interactive-x: root.tray-shown > 0 ? tray-plate.x : root.usage-x;
-    // The space between the usage plate and the right edge.
-    out property <length> usage-margin: root.width - root.usage-right;
+    out property <length> interactive-x: group-plate.x;
+    // The space between the usage section and the right edge.
+    out property <length> usage-margin: 196px;
     callback toggle-control-center;
     callback toggle-system;
     callback toggle-calendar;
@@ -152,14 +164,17 @@ export component TopBar inherits Window {
     private property <bool> wide: root.width >= 700px;
     private property <length> clock-right: clock-plate.x + clock-plate.width + 12px;
 
-    // From right to left: status, usage, tray. Usage leaves room for a few tray icons.
-    private property <length> usage-right: root.wide ? root.width - 204px : root.width;
-    private property <length> usage-room: root.usage-right - root.clock-right - (root.tray.length > 0 ? 116px : 0px);
-    private property <int> meter-capacity: root.wide ? max(0, floor((root.usage-room - 14px) / 138px)) : 0;
+    // From right to left: status, usage, tray. A section divider with its margins takes 38px,
+    // the end of the plate 19px. Usage leaves room for a few tray icons.
+    private property <length> usage-right: root.width - 215px;
+    private property <length> usage-room: root.usage-right - root.clock-right - 19px - (root.tray.length > 0 ? 116px : 0px);
+    private property <int> meter-capacity: root.wide ? max(0, floor((root.usage-room + 19px) / 138px)) : 0;
     private property <int> meters: min(2 + root.gpus.length, root.meter-capacity);
-    private property <length> usage-x: root.usage-right - (root.meters > 0 ? root.meters * 138px + 14px : 0px);
-    private property <length> tray-room: root.usage-x - 6px - root.clock-right;
-    private property <int> tray-capacity: root.wide ? max(0, floor((root.tray-room - 32px) / 26px)) : 0;
+    private property <length> usage-x: root.usage-right - (root.meters * 138px - 19px);
+    private property <length> tray-right: root.meters > 0 ? root.usage-x - 38px : root.usage-right;
+    private property <length> tray-room: root.tray-right - root.clock-right - 19px;
+    private property <int> tray-capacity: root.wide ? max(0, floor(root.tray-room / 26px)) : 0;
+    private property <length> tray-x: root.tray-right - root.tray-shown * 26px;
     // The last slot counts the icons that do not fit.
     private property <int> tray-shown: min(root.tray.length, root.tray-capacity);
     private property <int> tray-icons: root.tray.length > root.tray-capacity ? root.tray-capacity - 1 : root.tray.length;
@@ -175,10 +190,16 @@ export component TopBar inherits Window {
     Plate {
         x: -6px;
         y: 0px;
-        width: 138px;
-        commands: "M 0 0 L 137 0 L 137 19 L 123 33 L 0 33 Z";
+        width: 150px;
+        commands: "M 0 0 L 149 0 L 129 33 L 0 33 Z";
         fill: Theme.yellow;
         stroke: Theme.yellow;
+    }
+
+    SectionDivider {
+        x: 129px;
+        y: 0px;
+        fill: Theme.yellow;
     }
 
     Path {
@@ -259,19 +280,32 @@ export component TopBar inherits Window {
         clicked => { root.toggle-calendar(); }
     }
 
-    tray-plate := Plate {
-        x: root.usage-x - 6px - self.width;
+    // Extends past the window so that its right stroke stays off screen.
+    group-plate := Plate {
+        x: !root.wide ? root.width
+            : root.tray-shown > 0 ? root.tray-x - 19px
+            : root.meters > 0 ? root.usage-x - 19px
+            : root.width - 198px;
         y: 0px;
-        width: 32px + root.tray-shown * 26px;
-        visible: root.tray-shown > 0;
-        // Matches the usage plate, stretched to the number of icons.
+        width: root.width - self.x + 8px;
+        visible: root.wide;
         commands: "M 1 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 1) + " 33 L 15 33 L 1 19 Z";
+    }
+
+    if root.meters > 0 && root.tray-shown > 0: SectionDivider {
+        x: root.usage-x - 32px;
+        y: 0px;
+    }
+
+    if root.meters > 0 || root.tray-shown > 0: SectionDivider {
+        x: root.usage-right + 6px;
+        y: 0px;
     }
 
     for item[i] in root.tray: Rectangle {
         private property <length> middle: self.x + self.width / 2;
 
-        x: tray-plate.x + 19px + i * 26px;
+        x: root.tray-x + i * 26px;
         y: 0px;
         width: 26px;
         height: 34px;
@@ -318,7 +352,7 @@ export component TopBar inherits Window {
     }
 
     if root.tray-shown > root.tray-icons: BarText {
-        x: tray-plate.x + 19px + root.tray-icons * 26px;
+        x: root.tray-x + root.tray-icons * 26px;
         width: 26px;
         height: 100%;
         text: "+" + (root.tray.length - root.tray-icons);
@@ -327,15 +361,8 @@ export component TopBar inherits Window {
         font-size: 15px;
     }
 
-    if root.meters > 0: Plate {
-        x: root.usage-x;
-        y: 0px;
-        width: root.meters * 138px + 14px;
-        commands: "M 1 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 1) + " 33 L 15 33 L 1 19 Z";
-    }
-
     if root.meters > 0: Meter {
-        x: root.usage-x + 19px;
+        x: root.usage-x;
         y: 0px;
         label: "CPU";
         reading: root.cpu-reading;
@@ -343,7 +370,7 @@ export component TopBar inherits Window {
     }
 
     if root.meters > 1: Meter {
-        x: root.usage-x + 19px + 138px;
+        x: root.usage-x + 138px;
         y: 0px;
         label: "RAM";
         reading: root.memory-reading;
@@ -351,7 +378,7 @@ export component TopBar inherits Window {
     }
 
     for gpu[i] in root.gpus: Meter {
-        x: root.usage-x + 19px + (i + 2) * 138px;
+        x: root.usage-x + (i + 2) * 138px;
         y: 0px;
         visible: i + 2 < root.meters;
         label: gpu.label;
@@ -359,28 +386,24 @@ export component TopBar inherits Window {
         percent: gpu.percent;
     }
 
-    for divider in max(0, root.meters - 1): Rectangle {
-        x: root.usage-x + 19px + (divider + 1) * 138px - 10px;
+    for divider in max(0, root.meters - 1): Path {
+        x: root.usage-x + (divider + 1) * 138px - 15px;
         y: 9px;
-        width: 1px;
+        width: 11px;
         height: 16px;
-        background: Theme.red-muted;
+        viewbox-width: 11;
+        viewbox-height: 16;
+        commands: "M 9.6 0 L 11 0 L 1.4 16 L 0 16 Z";
+        fill: Theme.red-muted;
     }
 
     ClickArea {
-        x: root.usage-x;
-        width: root.usage-right - root.usage-x;
+        x: root.usage-x - 19px;
+        width: root.usage-right + 19px - self.x;
         height: 100%;
         enabled: root.meters > 0;
         accessible-label: "System";
         clicked => { root.toggle-system(); }
-    }
-
-    if root.wide: Plate {
-        x: root.width - 198px;
-        y: 0px;
-        width: 206px;
-        commands: "M 1 0 L 205 0 L 205 33 L 15 33 L 1 19 Z";
     }
 
     if root.wide: HorizontalLayout {
@@ -419,8 +442,8 @@ export component TopBar inherits Window {
     }
 
     if root.wide: ClickArea {
-        x: root.width - 198px;
-        width: 198px;
+        x: root.width - root.usage-margin;
+        width: root.usage-margin;
         height: 100%;
         accessible-label: "Control center";
         clicked => { root.toggle-control-center(); }
