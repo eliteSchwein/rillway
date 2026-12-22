@@ -1,0 +1,111 @@
+import { BarText, Theme } from "common.slint";
+
+export struct MenuRow {
+    label: string,
+    enabled: bool,
+    separator: bool,
+    checkable: bool,
+    checked: bool,
+    submenu: bool,
+}
+
+// Its size is set by the panel, which knows the number of rows.
+export component TrayMenu inherits Window {
+    in property <string> menu-title;
+    in property <bool> nested;
+    in property <[MenuRow]> rows;
+    in property <length> row-height;
+    in property <length> separator-height;
+    in property <length> header-height;
+    callback selected(int);
+    callback back;
+
+    title: "Rillway tray menu";
+    background: Theme.surface;
+
+    header := Rectangle {
+        y: 0px;
+        height: root.header-height;
+        background: Theme.red;
+
+        BarText {
+            x: 14px;
+            width: parent.width - 28px;
+            height: 100%;
+            text: (root.nested ? "‹ " : "") + root.menu-title;
+            overflow: elide;
+            color: Theme.ink;
+            font-size: 16px;
+        }
+
+        if root.nested: TouchArea {
+            accessible-role: button;
+            accessible-label: "Back";
+            accessible-action-default => { root.back(); }
+            clicked => { root.back(); }
+        }
+    }
+
+    VerticalLayout {
+        y: root.header-height + 6px;
+        alignment: start;
+
+        for row[i] in root.rows: Rectangle {
+            height: row.separator ? root.separator-height : root.row-height;
+            background: touch.has-hover && touch.enabled ? Theme.red : transparent;
+
+            if row.separator: Rectangle {
+                x: 14px;
+                width: parent.width - 28px;
+                height: 1px;
+                background: Theme.red-faint;
+            }
+
+            if row.checkable: Rectangle {
+                x: 14px;
+                width: 10px;
+                height: 10px;
+                border-width: 1px;
+                border-color: touch.has-hover ? Theme.ink : Theme.cyan;
+
+                if row.checked: Rectangle {
+                    width: 4px;
+                    height: 4px;
+                    background: touch.has-hover ? Theme.ink : Theme.cyan;
+                }
+            }
+
+            if !row.separator: BarText {
+                x: row.checkable ? 32px : 14px;
+                width: parent.width - self.x - 28px;
+                height: 100%;
+                text: row.label;
+                overflow: elide;
+                color: !row.enabled ? Theme.red-muted : touch.has-hover ? Theme.ink : Theme.cyan;
+                font-size: 15px;
+            }
+
+            if row.submenu: BarText {
+                x: parent.width - 24px;
+                height: 100%;
+                text: "›";
+                color: touch.has-hover ? Theme.ink : Theme.red;
+                font-size: 18px;
+            }
+
+            touch := TouchArea {
+                enabled: row.enabled && !row.separator;
+                accessible-role: button;
+                accessible-label: row.label;
+                accessible-enabled: self.enabled;
+                accessible-action-default => { root.selected(i); }
+                clicked => { root.selected(i); }
+            }
+        }
+    }
+
+    Rectangle {
+        border-width: 1px;
+        border-color: Theme.red-muted;
+    }
+}

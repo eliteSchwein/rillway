@@ -1,0 +1,204 @@
+use std::{cell::Cell, rc::Rc, sync::mpsc::Sender};
+
+use slint::{ModelRc, SharedString};
+
+use crate::{
+    MenuRow, TopBar, TrayItem, TrayMenu, icons,
+    tray::{Item, Menu, MenuEntry, Request},
+};
+
+/// Matches the icon size in `top-bar.slint`.
+const ICON_SIZE: u32 = 18;
+pub(crate) const MENU_WIDTH: u32 = 260;
+const HEADER_HEIGHT: u32 = 30;
+const ROW_HEIGHT: u32 = 28;
+const SEPARATOR_HEIGHT: u32 = 9;
+const PADDING: u32 = 6;
+
+/// `anchor` receives the middle of the icon that was used last, where its menu belongs.
+pub(crate) fn connect(bar: &TopBar, requests: &Sender<Request>, anchor: &Rc<Cell<f32>>) {
+    let send = {
+        let requests = requests.clone();
+        move |request| {
+            if requests.send(request).is_err() {
+                eprintln!("rillway: the tray has stopped");
+            }
+        }
+    };
+    let on_icon = |request: fn(String) -> Request| {
+        let (send, anchor) = (send.clone(), anchor.clone());
+        move |address: SharedString, middle| {
+            anchor.set(middle);
+            send(request(address.into()));
+        }
+    };
+    bar.on_tray_activate(on_icon(Request::Activate));
+    bar.on_tray_menu(on_icon(Request::OpenMenu));
+    bar.on_tray_activate_secondary(move |address| {
+        send(Request::ActivateSecondary(address.into()));
+    });
+}
+
+pub(crate) fn show_items(bar: &TopBar, items: &[Item], scale: u32) {
+    let items: Vec<TrayItem> = items
+        .iter()
+        .map(|item| {
+            let icon = item
+                .icon
+                .as_ref()
+                .and_then(|icon| icons::load(icon, ICON_SIZE * scale));
+            TrayItem {
+                address: item.address.as_str().into(),
+                title: item.title.as_str().into(),
+                has_icon: icon.is_some(),
+                icon: icon.unwrap_or_default(),
+                attention: item.attention,
+            }
+        })
+        .collect();
+    bar.set_tray(ModelRc::from(items.as_slice()));
+}
+
+/// An open menu and the submenus that lead to the visible level.
+pub(crate) struct MenuView {
+    menu: Menu,
+    path: Vec<usize>,
+}
+
+impl MenuView {
+    pub(crate) fn new(menu: Menu) -> Self {
+        Self {
+            menu,
+            path: Vec::new(),
+        }
+    }
+
+    /// The title and entries of the visible level.
+    fn level(&self) -> (&str, &[MenuEntry]) {
+        let mut level = (self.menu.title.as_str(), self.menu.entries.as_slice());
+        for &index in &self.path {
+            if let Some(MenuEntry::Action {
+                label, children, ..
+            }) = level.1.get(index)
+            {
+                level = (label, children);
+            }
+        }
+        level
+    }
+
+    /// Enters a submenu, or returns the request for a final choice.
+    pub(crate) fn select(&mut self, index: usize) -> Option<Request> {
+        match self.level().1.get(index)? {
+            MenuEntry::Action { id, children, .. } if children.is_empty() => {
+                Some(Request::SelectEntry {
+                    address: self.menu.address.clone(),
+                    id: *id,
+                })
+            }
+            MenuEntry::Action { .. } => {
+                self.path.push(index);
+                None
+            }
+            MenuEntry::Separator => None,
+        }
+    }
+
+    pub(crate) fn back(&mut self) {
+        self.path.pop();
+    }
+
+    pub(crate) fn height(&self) -> u32 {
+        let rows: u32 = self
+            .level()
+            .1
+            .iter()
+            .map(|entry| match entry {
+                MenuEntry::Separator => SEPARATOR_HEIGHT,
+                MenuEntry::Action { .. } => ROW_HEIGHT,
+            })
+            .sum();
+        HEADER_HEIGHT + rows + 2 * PADDING
+    }
+
+    pub(crate) fn show(&self, window: &TrayMenu) {
+        let (title, entries) = self.level();
+        let rows: Vec<MenuRow> = entries
+            .iter()
+            .map(|entry| match entry {
+                MenuEntry::Separator => MenuRow {
+                    separator: true,
+                    ..MenuRow::default()
+                },
+                MenuEntry::Action {
+                    label,
+                    enabled,
+                    checked,
+                    children,
+                    ..
+                } => MenuRow {
+                    label: label.as_str().into(),
+                    enabled: *enabled,
+                    separator: false,
+                    checkable: checked.is_some(),
+                    checked: *checked == Some(true),
+                    submenu: !children.is_empty(),
+                },
+            })
+            .collect();
+        window.set_header_height(HEADER_HEIGHT as f32);
+        window.set_row_height(ROW_HEIGHT as f32);
+        window.set_separator_height(SEPARATOR_HEIGHT as f32);
+        window.set_menu_title(title.into());
+        window.set_nested(!self.path.is_empty());
+        window.set_rows(ModelRc::from(rows.as_slice()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn action(id: i32, children: Vec<MenuEntry>) -> MenuEntry {
+        MenuEntry::Action {
+            id,
+            label: format!("Entry {id}"),
+            enabled: true,
+            checked: None,
+            children,
+        }
+    }
+
+    #[test]
+    fn submenus_can_be_entered_and_left() {
+        let mut view = MenuView::new(Menu {
+            address: ":1.5/item".into(),
+            title: "App".into(),
+            entries: vec![
+                action(1, Vec::new()),
+                MenuEntry::Separator,
+                action(2, vec![action(3, Vec::new())]),
+            ],
+        });
+        let choice = |id| {
+            Some(Request::SelectEntry {
+                address: ":1.5/item".into(),
+                id,
+            })
+        };
+        let root_height = view.height();
+        assert_eq!(view.select(0), choice(1));
+        assert_eq!(view.select(1), None);
+        assert_eq!(view.select(9), None);
+        assert_eq!(view.level().0, "App");
+
+        assert_eq!(view.select(2), None);
+        assert_eq!(view.level().0, "Entry 2");
+        assert!(view.height() < root_height);
+        assert_eq!(view.select(0), choice(3));
+
+        view.back();
+        view.back();
+        assert_eq!(view.level().0, "App");
+    }
+}

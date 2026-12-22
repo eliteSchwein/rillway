@@ -1,0 +1,25 @@
+[package]
+name = "rillway"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "A Wayland desktop shell built with Rust and Slint"
+
+[dependencies]
+calloop = "0.14"
+calloop-wayland-source = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+smithay-client-toolkit = { version = "0.20", default-features = false }
+slint = { version = "1.19.1", default-features = false, features = [
+    "backend-winit-wayland",
+    "compat-1-2",
+    "renderer-skia-vulkan",
+    "renderer-skia-opengl",
+    "software-renderer-path",
+    "software-renderer-systemfonts",
+] }
+wayland-client = "0.31"
+zbus = "5.19"
+
+[build-dependencies]
+slint-build = "1.19.1"

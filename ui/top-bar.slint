@@ -1,0 +1,445 @@
+import { BarText, Icon, Icons, Theme } from "common.slint";
+
+export struct TrayItem {
+    address: string,
+    title: string,
+    icon: image,
+    has-icon: bool,
+    attention: bool,
+}
+
+component Reading inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> reading;
+    in property <int> percent;
+    out property <color> accent: root.percent >= 85 ? Theme.yellow : Theme.cyan;
+
+    spacing: 6px;
+    alignment: start;
+
+    BarText {
+        width: 27px;
+        text: root.label;
+        color: Theme.red;
+        font-size: 13px;
+        letter-spacing: 1px;
+    }
+
+    BarText {
+        width: 32px;
+        text: root.reading;
+        horizontal-alignment: right;
+        color: root.accent;
+        font-size: 15px;
+    }
+
+    @children
+}
+
+// The load of the last seconds, newest on the right.
+component LoadHistory inherits Rectangle {
+    in property <[int]> samples;
+
+    width: 59px;
+
+    Rectangle {
+        y: 24px;
+        height: 1px;
+        background: Theme.red-muted;
+    }
+
+    for sample[i] in root.samples: Rectangle {
+        x: i * 3px;
+        y: 24px - self.height;
+        width: 2px;
+        // The square root keeps low loads visible.
+        height: max(1px, sqrt(sample) * 1.5px);
+        background: sample >= 85 ? Theme.yellow : Theme.cyan;
+        opacity: 0.35 + 0.65 * (i + 1) / root.samples.length;
+    }
+}
+
+// Memory as the RAM cells of a cyberdeck, where each cell is a tenth.
+component RamCells inherits Rectangle {
+    in property <int> percent;
+    in property <color> accent;
+
+    width: 59px;
+
+    for cell in 10: Rectangle {
+        private property <float> filled: clamp(root.percent / 10 - cell, 0, 1);
+
+        x: cell * 6px;
+        y: 10px;
+        width: 5px;
+        height: 14px;
+        border-width: 1px;
+        border-color: self.filled > 0 ? root.accent : Theme.red-muted;
+
+        Rectangle {
+            y: parent.height - self.height;
+            height: parent.height * parent.filled;
+            background: root.accent;
+        }
+    }
+}
+
+component Indicator inherits HorizontalLayout {
+    in property <string> icon;
+    in property <string> reading;
+    in property <bool> active;
+
+    spacing: 6px;
+    alignment: start;
+
+    Rectangle {
+        width: 14px;
+
+        Icon {
+            y: 10px;
+            commands: root.icon;
+            stroke: root.active ? Theme.cyan : Theme.red-muted;
+        }
+    }
+
+    BarText {
+        width: 32px;
+        text: root.reading;
+        color: root.active ? Theme.cyan : Theme.red;
+        font-size: 15px;
+    }
+}
+
+component Plate inherits Path {
+    height: 34px;
+    viewbox-width: self.width / 1px;
+    viewbox-height: 34;
+    fill: Theme.surface;
+    stroke: Theme.red-muted;
+    stroke-width: 1px;
+}
+
+export component TopBar inherits Window {
+    in property <[string]> clock;
+    in property <string> date;
+    in property <string> cpu-reading;
+    in property <string> memory-reading;
+    in property <string> weekday;
+    in property <int> cpu-percent;
+    in property <[int]> cpu-history;
+    in property <int> memory-percent;
+    in property <bool> wired;
+    in property <string> network-reading: "—";
+    in property <bool> network-active;
+    in property <string> bluetooth-reading: "—";
+    in property <bool> bluetooth-active;
+    in property <string> audio-reading: "—";
+    in property <bool> audio-active;
+    in property <bool> muted;
+    in property <[TrayItem]> tray;
+    // The panel only accepts input from here to the right edge; other clicks pass through.
+    out property <length> interactive-x: root.tray-shown > 0 ? tray-plate.x : root.center-x;
+    callback toggle-control-center;
+    callback nudge-volume(int);
+    // The second argument is the middle of the icon.
+    callback tray-activate(string, length);
+    callback tray-menu(string, length);
+    callback tray-activate-secondary(string);
+    // Each breakpoint leaves enough room for the plates it adds next to the clock.
+    private property <bool> wide: root.width >= 860px;
+    private property <bool> extra-wide: root.width >= 1300px;
+    private property <length> usage-x: root.width - (root.extra-wide ? 510px : 304px);
+    // Clicks from here to the right edge open the control center.
+    private property <length> center-x: root.wide ? root.usage-x : clock-plate.x;
+    private property <length> tray-room: root.usage-x - 6px - (clock-plate.x + clock-plate.width + 12px);
+    private property <int> tray-capacity: root.wide ? max(0, floor((root.tray-room - 32px) / 26px)) : 0;
+    // The last slot counts the icons that do not fit.
+    private property <int> tray-shown: min(root.tray.length, root.tray-capacity);
+    private property <int> tray-icons: root.tray.length > root.tray-capacity ? root.tray-capacity - 1 : root.tray.length;
+
+    title: "Rillway";
+    preferred-width: 1600px;
+    min-width: 280px;
+    min-height: 34px;
+    max-height: 34px;
+    background: transparent;
+
+    // The outer plates extend past the window so their side strokes stay off screen.
+    Plate {
+        x: -6px;
+        y: 0px;
+        width: 138px;
+        commands: "M 0 0 L 137 0 L 137 19 L 123 33 L 0 33 Z";
+        fill: Theme.yellow;
+        stroke: Theme.yellow;
+    }
+
+    Path {
+        x: 10px;
+        y: 8px;
+        width: 24px;
+        height: 18px;
+        viewbox-width: 24;
+        viewbox-height: 18;
+        commands: "M 1 7 L 8 0 L 12 0 L 5 7 L 5 18 L 1 18 Z M 8 10 L 18 0 L 23 0 L 13 10 L 20 18 L 15 18 L 8 11 Z";
+        fill: Theme.ink;
+    }
+
+    BarText {
+        x: 40px;
+        height: 100%;
+        text: "RILLWAY";
+        color: Theme.ink;
+        font-size: 19px;
+        letter-spacing: 2px;
+    }
+
+    clock-plate := Plate {
+        x: root.width < 430px ? root.width - self.width + 4px : (root.width - self.width) / 2;
+        y: 0px;
+        width: root.wide ? 248px : 112px;
+        commands: root.wide
+            ? "M 1 0 L 247 0 L 247 19 L 233 33 L 15 33 L 1 19 Z"
+            : "M 1 0 L 111 0 L 111 19 L 97 33 L 15 33 L 1 19 Z";
+    }
+
+    // The time keeps the exact middle because both sides are equally wide.
+    HorizontalLayout {
+        x: clock-plate.x;
+        width: clock-plate.width;
+        height: 100%;
+        alignment: center;
+
+        if root.wide: BarText {
+            width: 66px;
+            text: root.weekday;
+            letter-spacing: 2px;
+            horizontal-alignment: center;
+            color: Theme.red;
+            font-size: 15px;
+        }
+
+        for glyph in root.clock: BarText {
+            width: glyph == ":" ? 7px : 12px;
+            text: glyph;
+            horizontal-alignment: center;
+            color: Theme.cyan;
+            font-size: 21px;
+        }
+
+        if root.wide: BarText {
+            width: 66px;
+            text: root.date;
+            horizontal-alignment: center;
+            color: Theme.red;
+            font-size: 15px;
+        }
+    }
+
+    Rectangle {
+        x: clock-plate.x + (clock-plate.width - self.width) / 2;
+        y: 31px;
+        width: 86px;
+        height: 3px;
+        background: Theme.red;
+    }
+
+    tray-plate := Plate {
+        x: root.usage-x - 6px - self.width;
+        y: 0px;
+        width: 32px + root.tray-shown * 26px;
+        visible: root.tray-shown > 0;
+        // Matches the usage plate, stretched to the number of icons.
+        commands: "M 1 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 1) + " 33 L 15 33 L 1 19 Z";
+    }
+
+    for item[i] in root.tray: Rectangle {
+        private property <length> middle: self.x + self.width / 2;
+
+        x: tray-plate.x + 19px + i * 26px;
+        y: 0px;
+        width: 26px;
+        height: 34px;
+        visible: i < root.tray-icons;
+
+        if item.has-icon: Image {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            image-fit: contain;
+            source: item.icon;
+        }
+
+        if !item.has-icon: BarText {
+            width: 100%;
+            height: 100%;
+            text: "?";
+            horizontal-alignment: center;
+            color: Theme.red;
+            font-size: 15px;
+        }
+
+        Rectangle {
+            x: 3px;
+            y: 31px;
+            width: 20px;
+            height: 3px;
+            background: item.attention ? Theme.yellow : Theme.cyan;
+            visible: item.attention || touch.has-hover;
+        }
+
+        touch := TouchArea {
+            accessible-role: button;
+            accessible-label: item.title;
+            accessible-action-default => { root.tray-activate(item.address, parent.middle); }
+            clicked => { root.tray-activate(item.address, parent.middle); }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    if event.button == PointerEventButton.right {
+                        root.tray-menu(item.address, parent.middle);
+                    } else if event.button == PointerEventButton.middle {
+                        root.tray-activate-secondary(item.address);
+                    }
+                }
+            }
+        }
+    }
+
+    if root.tray-shown > root.tray-icons: BarText {
+        x: tray-plate.x + 19px + root.tray-icons * 26px;
+        width: 26px;
+        height: 100%;
+        text: "+" + (root.tray.length - root.tray-icons);
+        horizontal-alignment: center;
+        color: Theme.red;
+        font-size: 15px;
+    }
+
+    if root.wide: Plate {
+        x: root.usage-x;
+        y: 0px;
+        width: root.extra-wide ? 306px : 312px;
+        commands: root.extra-wide
+            ? "M 1 0 L 305 0 L 305 33 L 15 33 L 1 19 Z"
+            : "M 1 0 L 311 0 L 311 33 L 15 33 L 1 19 Z";
+    }
+
+    if root.wide: HorizontalLayout {
+        x: root.usage-x + 19px;
+        y: 0px;
+        width: 281px;
+        height: 34px;
+        spacing: 9px;
+        alignment: start;
+
+        Reading {
+            label: "CPU";
+            reading: root.cpu-reading;
+            percent: root.cpu-percent;
+
+            LoadHistory {
+                samples: root.cpu-history;
+            }
+        }
+
+        Rectangle {
+            width: 1px;
+
+            Rectangle {
+                y: 9px;
+                height: 16px;
+                background: Theme.red-muted;
+            }
+        }
+
+        memory := Reading {
+            label: "RAM";
+            reading: root.memory-reading;
+            percent: root.memory-percent;
+
+            RamCells {
+                percent: root.memory-percent;
+                accent: memory.accent;
+            }
+        }
+    }
+
+    if root.extra-wide: Plate {
+        x: root.width - 198px;
+        y: 0px;
+        width: 206px;
+        commands: "M 1 0 L 205 0 L 205 33 L 15 33 L 1 19 Z";
+    }
+
+    if root.extra-wide: HorizontalLayout {
+        x: root.width - 177px;
+        y: 0px;
+        width: 174px;
+        height: 34px;
+        spacing: 8px;
+        alignment: start;
+
+        Indicator {
+            icon: root.wired ? Icons.ethernet : Icons.wifi;
+            reading: root.network-reading;
+            active: root.network-active;
+        }
+
+        Indicator {
+            icon: Icons.bluetooth;
+            reading: root.bluetooth-reading;
+            active: root.bluetooth-active;
+        }
+
+        Indicator {
+            icon: root.muted ? Icons.speaker-muted : Icons.speaker;
+            reading: root.audio-reading;
+            active: root.audio-active;
+        }
+    }
+
+    if root.wide: Rectangle {
+        x: root.width - 48px;
+        y: 31px;
+        width: 48px;
+        height: 3px;
+        background: Theme.red;
+    }
+
+    TouchArea {
+        x: root.center-x;
+        width: root.width - self.x;
+        height: 100%;
+        accessible-role: button;
+        accessible-label: "Control center";
+        accessible-action-default => { root.toggle-control-center(); }
+        clicked => { root.toggle-control-center(); }
+    }
+
+    if root.extra-wide: TouchArea {
+        // Touchpads send many small steps, so collect them into whole ones.
+        private property <length> scrolled;
+
+        x: root.width - 62px;
+        width: 62px;
+        height: 100%;
+        clicked => { root.toggle-control-center(); }
+        scroll-event(event) => {
+            self.scrolled += event.delta-y;
+            if abs(self.scrolled / 1px) >= 10 {
+                root.nudge-volume(self.scrolled > 0px ? 5 : -5);
+                self.scrolled = 0px;
+            }
+            return EventResult.accept;
+        }
+    }
+
+    // Drawn last so the plates appear to hang from the rail.
+    Rectangle {
+        y: 0px;
+        width: 100%;
+        height: 1px;
+        background: Theme.red;
+    }
+}

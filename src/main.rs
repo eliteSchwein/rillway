@@ -1,0 +1,65 @@
+mod controls;
+mod icons;
+mod panel;
+mod status;
+mod system;
+mod tray;
+mod tray_ui;
+
+use std::{error::Error, time::Duration};
+
+use status::Status;
+
+slint::include_modules!();
+
+fn main() -> Result<(), Box<dyn Error>> {
+    match std::env::args().nth(1).as_deref() {
+        None => panel::run(),
+        Some("--preview") => preview(),
+        Some("--help" | "-h") => {
+            println!("Usage: rillway [--preview]");
+            Ok(())
+        }
+        Some(argument) => Err(format!("unknown argument {argument:?}; use --help").into()),
+    }
+}
+
+fn preview() -> Result<(), Box<dyn Error>> {
+    let bar = TopBar::new()?;
+    let center = ControlCenter::new()?;
+    let mut status = Status::default();
+    status.update(&bar);
+
+    let actions = system::start({
+        let bar = bar.as_weak();
+        move |snapshot| {
+            bar.upgrade_in_event_loop(move |bar| controls::show(&bar, &snapshot))
+                .is_ok()
+        }
+    })?;
+    controls::connect(&bar, actions);
+    bar.on_toggle_control_center(move || {
+        let result = if center.window().is_visible() {
+            center.hide()
+        } else {
+            center.show()
+        };
+        if let Err(error) = result {
+            eprintln!("rillway: could not change the control center window: {error}");
+        }
+    });
+
+    let timer = slint::Timer::default();
+    let weak_bar = bar.as_weak();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_secs(1),
+        move || {
+            if let Some(bar) = weak_bar.upgrade() {
+                status.update(&bar);
+            }
+        },
+    );
+    bar.run()?;
+    Ok(())
+}

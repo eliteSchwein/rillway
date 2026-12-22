@@ -1,0 +1,265 @@
+use std::{
+    fs, io,
+    path::Path,
+    process::{Command, Stdio},
+    sync::mpsc::{self, RecvTimeoutError, Sender},
+    thread,
+    time::Duration,
+};
+
+const OUTPUT: &str = "@DEFAULT_AUDIO_SINK@";
+
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Snapshot {
+    /// Whether a wired connection is up.
+    pub(crate) wired: bool,
+    pub(crate) wifi: Option<Wifi>,
+    pub(crate) bluetooth: Option<Bluetooth>,
+    pub(crate) output: Option<Audio>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Wifi {
+    Off,
+    Disconnected,
+    Connected { signal: Option<i32> },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Bluetooth {
+    Off,
+    On { connections: usize },
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Audio {
+    pub(crate) percent: i32,
+    pub(crate) muted: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Action {
+    NudgeVolume(i32),
+}
+
+/// Samples and runs actions on its own thread because system services may respond slowly.
+/// The thread ends once the returned sender is dropped or `publish` returns false.
+pub(crate) fn start(
+    mut publish: impl FnMut(Snapshot) -> bool + Send + 'static,
+) -> io::Result<Sender<Action>> {
+    let (sender, receiver) = mpsc::channel();
+    thread::Builder::new()
+        .name("system".into())
+        .spawn(move || {
+            while publish(sample()) {
+                let first = match receiver.recv_timeout(Duration::from_secs(1)) {
+                    Ok(action) => action,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
+                for action in std::iter::once(first).chain(receiver.try_iter()) {
+                    if let Err(error) = perform(action) {
+                        eprintln!("rillway: {action:?} failed: {error}");
+                    }
+                }
+            }
+        })?;
+    Ok(sender)
+}
+
+fn sample() -> Snapshot {
+    Snapshot {
+        wired: wired(),
+        wifi: wifi(),
+        bluetooth: bluetooth(),
+        output: output(),
+    }
+}
+
+fn perform(action: Action) -> io::Result<()> {
+    match action {
+        Action::NudgeVolume(change) => {
+            let sign = if change < 0 { '-' } else { '+' };
+            let step = format!("{}%{sign}", change.abs());
+            command_output("wpctl", &["set-volume", "--limit", "1.0", OUTPUT, &step]).map(drop)
+        }
+    }
+}
+
+fn wired() -> bool {
+    entry_names("/sys/class/net").iter().any(|name| {
+        let interface = Path::new("/sys/class/net").join(name);
+        // Bridges and tunnels have no backing device; type 1 is Ethernet.
+        interface.join("device").exists()
+            && !interface.join("wireless").exists()
+            && fs::read_to_string(interface.join("type")).is_ok_and(|kind| kind.trim() == "1")
+            && is_up(name)
+    })
+}
+
+fn is_up(interface: &str) -> bool {
+    fs::read_to_string(format!("/sys/class/net/{interface}/operstate"))
+        .is_ok_and(|state| state.trim() == "up")
+}
+
+fn wifi() -> Option<Wifi> {
+    let mut interfaces: Vec<String> = entry_names("/sys/class/net")
+        .into_iter()
+        .filter(|name| {
+            Path::new("/sys/class/net")
+                .join(name)
+                .join("wireless")
+                .is_dir()
+        })
+        .collect();
+    interfaces.sort();
+    let connected = interfaces.iter().find(|name| is_up(name));
+    if let Some(interface) = connected {
+        let signal = fs::read_to_string("/proc/net/wireless")
+            .ok()
+            .and_then(|table| parse_signal(&table, interface));
+        return Some(Wifi::Connected { signal });
+    }
+    if interfaces.is_empty() {
+        return None;
+    }
+    Some(if wifi_blocked() {
+        Wifi::Off
+    } else {
+        Wifi::Disconnected
+    })
+}
+
+fn wifi_blocked() -> bool {
+    let read = |switch: &str, attribute: &str| {
+        fs::read_to_string(format!("/sys/class/rfkill/{switch}/{attribute}")).unwrap_or_default()
+    };
+    let switches: Vec<String> = entry_names("/sys/class/rfkill")
+        .into_iter()
+        .filter(|switch| read(switch, "type").trim() == "wlan")
+        .collect();
+    !switches.is_empty()
+        && switches
+            .iter()
+            .all(|switch| read(switch, "soft").trim() == "1" || read(switch, "hard").trim() == "1")
+}
+
+fn parse_signal(table: &str, interface: &str) -> Option<i32> {
+    // The kernel reports cfg80211 link quality on a scale from 0 to 70.
+    const MAX_QUALITY: f32 = 70.0;
+    let quality: f32 = table
+        .lines()
+        .find_map(|line| line.trim_start().strip_prefix(interface)?.strip_prefix(':'))?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()?;
+    Some((100.0 * quality / MAX_QUALITY).round().clamp(0.0, 100.0) as i32)
+}
+
+fn bluetooth() -> Option<Bluetooth> {
+    let names = entry_names("/sys/class/bluetooth");
+    let adapter = names.iter().filter(|name| !name.contains(':')).min()?;
+    // An adapter can be powered off without being blocked by rfkill, so ask BlueZ.
+    let path = format!("/org/bluez/{adapter}");
+    let arguments = [
+        "--system",
+        "--auto-start=no",
+        "--timeout=2",
+        "get-property",
+        "org.bluez",
+        &path,
+        "org.bluez.Adapter1",
+        "Powered",
+    ];
+    let powered = command_output("busctl", &arguments).ok()?;
+    parse_bluetooth(&powered, connection_count(&names, adapter))
+}
+
+/// The kernel lists every open connection next to its adapter, for example `hci0:11`.
+fn connection_count(names: &[String], adapter: &str) -> usize {
+    names
+        .iter()
+        .filter(|name| {
+            name.strip_prefix(adapter)
+                .is_some_and(|suffix| suffix.starts_with(':'))
+        })
+        .count()
+}
+
+fn parse_bluetooth(powered: &str, connections: usize) -> Option<Bluetooth> {
+    match powered.trim() {
+        "b true" => Some(Bluetooth::On { connections }),
+        "b false" => Some(Bluetooth::Off),
+        _ => None,
+    }
+}
+
+fn output() -> Option<Audio> {
+    parse_volume(&command_output("wpctl", &["get-volume", OUTPUT]).ok()?)
+}
+
+fn parse_volume(output: &str) -> Option<Audio> {
+    let mut fields = output.trim().strip_prefix("Volume:")?.split_whitespace();
+    let volume: f32 = fields.next()?.parse().ok()?;
+    Some(Audio {
+        percent: (100.0 * volume).round() as i32,
+        muted: fields.next() == Some("[MUTED]"),
+    })
+}
+
+fn command_output(program: &str, arguments: &[&str]) -> io::Result<String> {
+    let output = Command::new(program)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| io::Error::new(error.kind(), format!("{program}: {error}")))?;
+    if !output.status.success() {
+        let message = String::from_utf8_lossy(&output.stderr);
+        return Err(io::Error::other(format!("{program}: {}", message.trim())));
+    }
+    String::from_utf8(output.stdout).map_err(io::Error::other)
+}
+
+fn entry_names(directory: &str) -> Vec<String> {
+    fs::read_dir(directory)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signal_is_read_for_the_matching_interface() {
+        let table = "Inter-| sta-|   Quality\n face | tus | link level noise\n \
+                     wlan0: 0000   35.  -75.  -256\n wlan01: 0000   70.  -40.  -256\n";
+        assert_eq!(parse_signal(table, "wlan0"), Some(50));
+        assert_eq!(parse_signal(table, "wlan01"), Some(100));
+        assert_eq!(parse_signal(table, "wlan1"), None);
+    }
+
+    #[test]
+    fn volume_handles_mute_boost_and_errors() {
+        let audio = |percent, muted| Some(Audio { percent, muted });
+        assert_eq!(parse_volume("Volume: 0.80\n"), audio(80, false));
+        assert_eq!(parse_volume("Volume: 0.29 [MUTED]\n"), audio(29, true));
+        assert_eq!(parse_volume("Volume: 1.50\n"), audio(150, false));
+        assert_eq!(parse_volume("Translate ID error"), None);
+    }
+
+    #[test]
+    fn bluetooth_reports_power_and_connections() {
+        let names = ["hci0", "hci0:11", "hci0:12", "hci1", "hci1:1"].map(String::from);
+        let connections = connection_count(&names, "hci0");
+        assert_eq!(
+            parse_bluetooth("b true\n", connections),
+            Some(Bluetooth::On { connections: 2 })
+        );
+        assert_eq!(parse_bluetooth("b false\n", 0), Some(Bluetooth::Off));
+        assert_eq!(parse_bluetooth("", 0), None);
+    }
+}
