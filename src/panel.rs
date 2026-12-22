@@ -69,6 +69,10 @@ pub(crate) const SYSTEM: &str = "SYSTEM";
 pub(crate) const CALENDAR: &str = "CALENDAR";
 const OVERLAY_SIZE: (u32, u32) = (440, 444);
 const POPUP_GAP: i32 = 6;
+const OPEN_TIME: Duration = Duration::from_millis(220);
+const CLOSE_TIME: Duration = Duration::from_millis(140);
+/// How long to wait for the next step of an animation that no frame callback drives.
+const ANIMATION_STEP: Duration = Duration::from_millis(16);
 /// From linux/input-event-codes.h, which `wl_keyboard` key codes follow.
 const KEY_ESC: u32 = 1;
 
@@ -86,6 +90,53 @@ enum Placement {
     Center,
     /// Contains the distance to the right edge.
     Right(i32),
+}
+
+/// How far the popup has unfolded.
+#[derive(Default)]
+struct Reveal {
+    /// From 0 (closed) to 1 (open).
+    progress: f32,
+    opening: bool,
+    /// The previous step, or `None` before the first one.
+    updated: Option<Instant>,
+}
+
+impl Reveal {
+    fn open() -> Self {
+        Self {
+            opening: true,
+            ..Self::default()
+        }
+    }
+
+    /// Folds up from wherever it is now.
+    fn close(&mut self) {
+        self.opening = false;
+        self.updated = None;
+    }
+
+    fn is_moving(&self) -> bool {
+        self.progress != if self.opening { 1.0 } else { 0.0 }
+    }
+
+    fn advance(&mut self, now: Instant) {
+        let elapsed = self
+            .updated
+            .replace(now)
+            .map_or(Duration::ZERO, |updated| now.duration_since(updated));
+        let step = if self.opening {
+            elapsed.div_duration_f32(OPEN_TIME)
+        } else {
+            -elapsed.div_duration_f32(CLOSE_TIME)
+        };
+        self.progress = (self.progress + step).clamp(0.0, 1.0);
+    }
+
+    /// The visible share: opening slows down at the end, closing speeds up.
+    fn visible(&self) -> f32 {
+        1.0 - (1.0 - self.progress).powi(3)
+    }
 }
 
 type Windows = Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>;
@@ -244,6 +295,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         bar_output: None,
         bar: SlintSurface::new(layer, ui.bar_window.clone()),
         popup: None,
+        closing: None,
+        reveal: Reveal::default(),
         click_catcher: None,
         ui,
         ui_events,
@@ -279,10 +332,11 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
 
     let mut next_update = Instant::now() + Duration::from_secs(1);
     while !panel.closed {
-        event_loop.dispatch(
-            next_update.saturating_duration_since(Instant::now()),
-            &mut panel,
-        )?;
+        let mut timeout = next_update.saturating_duration_since(Instant::now());
+        if panel.needs_animation_step() {
+            timeout = timeout.min(ANIMATION_STEP);
+        }
+        event_loop.dispatch(timeout, &mut panel)?;
         if panel.closed {
             break;
         }
@@ -293,6 +347,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             status.update(&panel.ui.bar);
             next_update = now + Duration::from_secs(1);
         }
+        panel.advance_popup(now);
         panel.draw()?;
     }
     Ok(())
@@ -306,6 +361,8 @@ struct SlintSurface {
     pixels: Vec<PremultipliedRgbaColor>,
     logical_size: Option<(u32, u32)>,
     scale: u32,
+    /// Whether the compositor has yet to ask for the next frame.
+    frame_pending: bool,
 }
 
 impl SlintSurface {
@@ -317,6 +374,7 @@ impl SlintSurface {
             pixels: Vec::new(),
             logical_size: None,
             scale: 1,
+            frame_pending: false,
         }
     }
 
@@ -349,10 +407,14 @@ impl SlintSurface {
         self.buffer = None;
     }
 
-    fn draw(&mut self, pool: &mut SlotPool) -> Result<(), Box<dyn Error>> {
+    fn draw(&mut self, pool: &mut SlotPool, qh: &QueueHandle<Panel>) -> Result<(), Box<dyn Error>> {
         let Some((width, height)) = self.logical_size else {
             return Ok(());
         };
+        // Drawing faster than the screen refreshes would be wasted.
+        if self.frame_pending {
+            return Ok(());
+        }
         let width = (width * self.scale) as usize;
         let height = (height * self.scale) as usize;
         let mut result = Ok(());
@@ -360,7 +422,7 @@ impl SlintSurface {
             self.pixels
                 .resize(width * height, PremultipliedRgbaColor::default());
             renderer.render(&mut self.pixels, width);
-            result = self.present(pool, width as i32, height as i32);
+            result = self.present(pool, qh, width as i32, height as i32);
         });
         result
     }
@@ -368,6 +430,7 @@ impl SlintSurface {
     fn present(
         &mut self,
         pool: &mut SlotPool,
+        qh: &QueueHandle<Panel>,
         width: i32,
         height: i32,
     ) -> Result<(), Box<dyn Error>> {
@@ -391,6 +454,8 @@ impl SlintSurface {
         surface.set_buffer_scale(self.scale as i32);
         buffer.attach_to(surface)?;
         surface.damage_buffer(0, 0, width, height);
+        surface.frame(qh, surface.clone());
+        self.frame_pending = true;
         self.layer.commit();
         self.buffer = Some(buffer);
         Ok(())
@@ -495,6 +560,10 @@ struct Panel {
     bar: SlintSurface,
     /// The control center or a tray menu; only one is open at a time.
     popup: Option<SlintSurface>,
+    /// The previous popup while it folds up.
+    closing: Option<SlintSurface>,
+    /// Belongs to `popup`, or else to `closing`.
+    reveal: Reveal,
     click_catcher: Option<ClickCatcher>,
     ui: Ui,
     ui_events: Receiver<UiEvent>,
@@ -509,11 +578,47 @@ struct Panel {
 
 impl Panel {
     fn draw(&mut self) -> Result<(), Box<dyn Error>> {
-        self.bar.draw(&mut self.pool)?;
-        if let Some(popup) = &mut self.popup {
-            popup.draw(&mut self.pool)?;
+        self.bar.draw(&mut self.pool, &self.qh)?;
+        for popup in self.popup.iter_mut().chain(&mut self.closing) {
+            popup.draw(&mut self.pool, &self.qh)?;
         }
         Ok(())
+    }
+
+    /// Whether an animation is running that no frame callback will continue.
+    fn needs_animation_step(&self) -> bool {
+        let popup = self.popup.iter().chain(&self.closing);
+        let is_waiting =
+            |surface: &SlintSurface| surface.logical_size.is_some() && !surface.frame_pending;
+        popup
+            .clone()
+            .any(|popup| is_waiting(popup) && self.reveal.is_moving())
+            || std::iter::once(&self.bar)
+                .chain(popup)
+                .any(|surface| is_waiting(surface) && surface.ui.window.has_active_animations())
+    }
+
+    fn advance_popup(&mut self, now: Instant) {
+        // Opening starts once the compositor has shown the surface a size.
+        let is_ready = self
+            .popup
+            .iter()
+            .chain(&self.closing)
+            .any(|popup| popup.logical_size.is_some());
+        if is_ready && self.reveal.is_moving() {
+            self.reveal.advance(now);
+            self.show_reveal();
+        }
+        if !self.reveal.is_moving() {
+            self.closing = None;
+        }
+    }
+
+    fn show_reveal(&self) {
+        // Only one popup is visible at a time.
+        let visible = self.reveal.visible();
+        self.ui.overlay.set_reveal(visible);
+        self.ui.menu.set_reveal(visible);
     }
 
     fn handle_ui_events(&mut self) {
@@ -622,6 +727,10 @@ impl Panel {
         namespace: &'static str,
     ) {
         self.click_catcher = self.create_click_catcher();
+        // Both may share a window, which can only be shown once.
+        self.closing = None;
+        self.reveal = Reveal::open();
+        self.show_reveal();
 
         let surface = self.compositor.create_surface(&self.qh);
         // Above the click catcher, which shares its layer with the bar.
@@ -678,6 +787,13 @@ impl Panel {
         self.ui.bar.set_open_overlay("".into());
         if let Some(popup) = self.popup.take() {
             popup.ui.window.dispatch_event(WindowEvent::PointerExited);
+            // Returns the keyboard right away instead of after the animation.
+            popup
+                .layer
+                .set_keyboard_interactivity(KeyboardInteractivity::None);
+            popup.layer.commit();
+            self.reveal.close();
+            self.closing = Some(popup);
         }
     }
 
@@ -772,7 +888,21 @@ impl CompositorHandler for Panel {
         _: wl_output::Transform,
     ) {
     }
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
+    fn frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+        let surface = std::iter::once(&mut self.bar)
+            .chain(&mut self.popup)
+            .chain(&mut self.closing)
+            .find(|candidate| candidate.layer.wl_surface() == surface);
+        if let Some(surface) = surface {
+            surface.frame_pending = false;
+        }
+    }
     fn surface_enter(
         &mut self,
         _: &Connection,
@@ -812,7 +942,14 @@ impl LayerShellHandler for Panel {
         if layer.wl_surface() == self.bar.layer.wl_surface() {
             self.closed = true;
         } else {
-            self.close_popup();
+            let is_closing = self
+                .closing
+                .as_ref()
+                .is_some_and(|closing| closing.layer.wl_surface() == layer.wl_surface());
+            if !is_closing {
+                self.close_popup();
+            }
+            self.closing = None;
         }
     }
 
@@ -1029,6 +1166,83 @@ mod tests {
         window.dispatch_event(WindowEvent::PointerReleased { position, button });
     }
 
+    /// Lets all hover and highlight animations finish.
+    fn settle(window: &MinimalSoftwareWindow) {
+        std::thread::sleep(Duration::from_millis(200));
+        update_timers_and_animations();
+        // Slint notices the end of an animation while drawing.
+        let size = window.size();
+        render(window, size.width, size.height);
+        assert!(!window.has_active_animations());
+    }
+
+    #[test]
+    fn popup_unfolds_and_folds_up_from_where_it_is() {
+        let start = Instant::now();
+        let mut reveal = Reveal::open();
+        reveal.advance(start);
+        assert_eq!(reveal.visible(), 0.0);
+        assert!(reveal.is_moving());
+
+        let half = start + OPEN_TIME / 2;
+        reveal.advance(half);
+        let visible = reveal.visible();
+        assert!(visible > 0.5 && visible < 1.0);
+
+        // Closing must not jump, however long ago the last step was.
+        reveal.close();
+        let later = half + Duration::from_secs(5);
+        reveal.advance(later);
+        assert_eq!(reveal.visible(), visible);
+        reveal.advance(later + CLOSE_TIME);
+        assert_eq!(reveal.visible(), 0.0);
+        assert!(!reveal.is_moving());
+
+        let mut reveal = Reveal::open();
+        reveal.advance(start);
+        reveal.advance(start + OPEN_TIME * 2);
+        assert_eq!(reveal.visible(), 1.0);
+        assert!(!reveal.is_moving());
+    }
+
+    #[test]
+    fn popup_only_covers_the_revealed_part() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (width, height) = OVERLAY_SIZE;
+        let alpha = |y: u32| {
+            render(&ui.overlay_window.window, width, height)[(y * width + width / 2) as usize].alpha
+        };
+        assert!(alpha(height - 10) > 200);
+        ui.overlay.set_reveal(0.5);
+        assert!(alpha(height / 2 - 10) > 200);
+        assert_eq!(alpha(height / 2 + 10), 0);
+        ui.overlay.set_reveal(0.0);
+        assert_eq!(alpha(0), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn hovering_fades_in_a_highlight() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        // Between the two meters.
+        let red = || {
+            let pixels = render(&ui.bar_window.window, 1600, BAR_HEIGHT);
+            pixels[BAR_HEIGHT as usize / 2 * 1600 + 1284].red
+        };
+        let idle = red();
+        let window = &ui.bar_window.window;
+        let position = LogicalPosition::new(1284.0, 17.0);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        red();
+        settle(window);
+        assert!(red() > idle + 50);
+        window.dispatch_event(WindowEvent::PointerExited);
+        red();
+        settle(window);
+        assert_eq!(red(), idle);
+        Ok(())
+    }
+
     #[test]
     fn bar_has_three_groups_and_highlights_the_open_section() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
@@ -1040,7 +1254,7 @@ mod tests {
         let closed = row();
         // No outline along the screen edge: the plates look the same there as further down.
         let top = &render(&ui.bar_window.window, 1600, BAR_HEIGHT)[..1600];
-        for x in [700, 1300, 1500] {
+        for x in [700, 1284, 1500] {
             assert_eq!(argb8888(top[x]), argb8888(closed[x]), "x={x}");
         }
         let is_solid = |pixel: &PremultipliedRgbaColor| pixel.alpha == 255;
@@ -1057,6 +1271,8 @@ mod tests {
 
         for (title, x) in [(CALENDAR, 700), (SYSTEM, 1290), (CONTROL_CENTER, 1590)] {
             ui.bar.set_open_overlay(title.into());
+            row();
+            settle(&ui.bar_window.window);
             assert!(row()[x].red > closed[x].red + 50, "{title}");
         }
         Ok(())
@@ -1207,22 +1423,25 @@ mod tests {
     }
 
     #[test]
-    fn network_prefers_a_connected_wire() -> Result<(), Box<dyn Error>> {
+    fn cable_and_wifi_are_shown_independently() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
-        let mut snapshot = Snapshot {
-            wired: true,
-            wifi: Some(Wifi::Connected { signal: Some(72) }),
-            ..Snapshot::default()
-        };
-        controls::show(&ui.bar, &snapshot);
-        assert!(ui.bar.get_wired());
-        assert_eq!(ui.bar.get_network_reading(), "LAN");
-
-        // An unplugged cable must not hide the Wi-Fi connection.
-        snapshot.wired = false;
-        controls::show(&ui.bar, &snapshot);
-        assert!(!ui.bar.get_wired());
-        assert_eq!(ui.bar.get_network_reading(), "72%");
+        for wired in [true, false] {
+            for (wifi, reading, active) in [
+                (None, "—", false),
+                (Some(Wifi::Disconnected), "ON", false),
+                (Some(Wifi::Connected { signal: Some(72) }), "72%", true),
+            ] {
+                let snapshot = Snapshot {
+                    wired,
+                    wifi,
+                    ..Snapshot::default()
+                };
+                controls::show(&ui.bar, &snapshot);
+                assert_eq!(ui.bar.get_wired(), wired);
+                assert_eq!(ui.bar.get_wifi_reading(), reading);
+                assert_eq!(ui.bar.get_wifi_active(), active);
+            }
+        }
         Ok(())
     }
 

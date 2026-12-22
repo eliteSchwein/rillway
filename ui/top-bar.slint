@@ -118,8 +118,8 @@ component Highlight inherits Path {
     viewbox-width: self.width / 1px;
     viewbox-height: 33;
     commands: (root.first ? "M 14 33 L 0 19 L 0 0 L " : "M 0 33 L 20 0 L ") + (self.width / 1px) + " 0 L " + (self.width / 1px - 20) + " 33 Z";
-    fill: root.open ? Theme.red-muted : Theme.highlight;
-    visible: root.hovered || root.open;
+    fill: root.open ? Theme.red-muted : root.hovered ? Theme.highlight : Theme.highlight.with-alpha(0%);
+    animate fill { duration: Theme.hover-time; }
 }
 
 export component TopBar inherits Window {
@@ -132,8 +132,8 @@ export component TopBar inherits Window {
     in property <[GpuReading]> gpus;
     in property <int> memory-percent;
     in property <bool> wired;
-    in property <string> network-reading: "—";
-    in property <bool> network-active;
+    in property <string> wifi-reading: "—";
+    in property <bool> wifi-active;
     in property <string> bluetooth-reading: "—";
     in property <bool> bluetooth-active;
     in property <string> audio-reading: "—";
@@ -151,7 +151,7 @@ export component TopBar inherits Window {
         : root.meters > 0 ? root.usage-x - 19px
         : root.width - root.usage-margin;
     // The space between the usage section and the right edge.
-    out property <length> usage-margin: 196px;
+    out property <length> usage-margin: 218px;
     callback toggle-control-center;
     callback toggle-system;
     callback toggle-calendar;
@@ -166,7 +166,7 @@ export component TopBar inherits Window {
 
     // From right to left: status, usage, tray. A divider with its margins takes
     // 38px, the start of the group 28px. Usage leaves room for a few tray icons.
-    private property <length> usage-right: root.width - 215px;
+    private property <length> usage-right: root.width - 237px;
     private property <length> usage-room: root.usage-right - root.clock-right - 28px - (root.tray.length > 0 ? 116px : 0px);
     private property <int> meter-capacity: root.wide ? max(0, floor((root.usage-room + 18px) / 88px)) : 0;
     private property <int> meters: min(2 + root.gpus.length, root.meter-capacity);
@@ -231,6 +231,7 @@ export component TopBar inherits Window {
             fill: root.open-overlay == "CALENDAR" ? Theme.red-muted
                 : clock-touch.has-hover ? Theme.highlight
                 : Theme.surface;
+            animate fill { duration: Theme.hover-time; }
         }
     }
 
@@ -270,9 +271,10 @@ export component TopBar inherits Window {
     Rectangle {
         x: clock-area.x + (clock-area.width - self.width) / 2;
         y: 31px;
-        width: 86px;
+        width: clock-touch.has-hover ? 112px : 86px;
         height: 2px;
         background: Theme.red;
+        animate width { duration: Theme.hover-time; easing: ease-out; }
     }
 
     clock-touch := ClickArea {
@@ -328,11 +330,12 @@ export component TopBar inherits Window {
 
         if item.has-icon: Image {
             x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+            y: (parent.height - self.height) / 2 - (touch.has-hover ? 2px : 0px);
             width: 18px;
             height: 18px;
             image-fit: contain;
             source: item.icon;
+            animate y { duration: Theme.hover-time; easing: ease-out; }
         }
 
         if !item.has-icon: BarText {
@@ -345,12 +348,11 @@ export component TopBar inherits Window {
         }
 
         Rectangle {
-            x: 3px;
             y: 31px;
-            width: 20px;
+            width: item.attention || touch.has-hover ? 20px : 0px;
             height: 3px;
             background: item.attention ? Theme.yellow : Theme.cyan;
-            visible: item.attention || touch.has-hover;
+            animate width { duration: Theme.hover-time; easing: ease-out; }
         }
 
         touch := ClickArea {
@@ -411,17 +413,28 @@ export component TopBar inherits Window {
     }
 
     if root.wide: HorizontalLayout {
-        x: root.width - 177px;
+        x: root.width - 199px;
         y: 0px;
-        width: 174px;
+        width: 196px;
         height: 34px;
         spacing: 8px;
         alignment: start;
 
+        // Lit while a cable is connected.
+        Rectangle {
+            width: 14px;
+
+            Icon {
+                y: 10px;
+                commands: Icons.ethernet;
+                stroke: root.wired ? Theme.cyan : Theme.text-muted.with-alpha(45%);
+            }
+        }
+
         Indicator {
-            icon: root.wired ? Icons.ethernet : Icons.wifi;
-            reading: root.network-reading;
-            active: root.network-active;
+            icon: Icons.wifi;
+            reading: root.wifi-reading;
+            active: root.wifi-active;
         }
 
         Indicator {

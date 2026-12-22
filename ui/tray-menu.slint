@@ -1,5 +1,5 @@
 import { BarText, ClickArea, Theme } from "common.slint";
-import { PopupFrame } from "popup.slint";
+import { PopupFrame, Unfold } from "popup.slint";
 
 export struct MenuRow {
     label: string,
@@ -10,6 +10,83 @@ export struct MenuRow {
     submenu: bool,
 }
 
+component MenuEntry inherits Rectangle {
+    in property <MenuRow> entry;
+    callback clicked;
+
+    private property <bool> hovered: touch.has-hover && touch.enabled;
+    // Moves the contents aside while the row is hovered.
+    private property <length> shift: root.hovered ? 5px : 0px;
+    private property <color> mark: root.hovered ? Theme.ink : Theme.cyan;
+
+    animate shift, mark { duration: Theme.hover-time; easing: ease-out; }
+
+    // Sweeps in from the left. The cut corner keeps the last row clear of the frame's corner.
+    Rectangle {
+        x: 0px;
+        width: root.hovered ? root.width : 0px;
+        clip: true;
+        animate width { duration: Theme.hover-time; easing: ease-out; }
+
+        Path {
+            x: 0px;
+            width: root.width;
+            height: root.height;
+            viewbox-width: self.width / 1px;
+            viewbox-height: self.height / 1px;
+            commands: "M 0 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px) + " " + (self.height / 1px) + " L 10 " + (self.height / 1px) + " L 0 " + (self.height / 1px - 10) + " Z";
+            fill: Theme.red;
+        }
+    }
+
+    if root.entry.separator: Rectangle {
+        x: 8px;
+        width: parent.width - 16px;
+        height: 1px;
+        background: Theme.red-faint;
+    }
+
+    if root.entry.checkable: Rectangle {
+        x: 8px + root.shift;
+        width: 10px;
+        height: 10px;
+        border-width: 1px;
+        border-color: root.mark;
+
+        if root.entry.checked: Rectangle {
+            width: 4px;
+            height: 4px;
+            background: root.mark;
+        }
+    }
+
+    if !root.entry.separator: BarText {
+        x: (root.entry.checkable ? 26px : 8px) + root.shift;
+        width: parent.width - self.x - 22px;
+        height: 100%;
+        text: root.entry.label;
+        overflow: elide;
+        color: !root.entry.enabled ? Theme.red-muted : root.hovered ? Theme.ink : Theme.text;
+        font-size: 15px;
+        animate color { duration: Theme.hover-time; }
+    }
+
+    if root.entry.submenu: BarText {
+        x: parent.width - 18px;
+        height: 100%;
+        text: "›";
+        color: root.hovered ? Theme.ink : Theme.red;
+        font-size: 18px;
+        animate color { duration: Theme.hover-time; }
+    }
+
+    touch := ClickArea {
+        enabled: root.entry.enabled && !root.entry.separator;
+        accessible-label: root.entry.label;
+        clicked => { root.clicked(); }
+    }
+}
+
 // Its size is set by the panel, which knows the number of rows.
 export component TrayMenu inherits Window {
     in property <string> menu-title;
@@ -18,73 +95,37 @@ export component TrayMenu inherits Window {
     in property <length> row-height;
     in property <length> separator-height;
     in property <length> header-height;
+    in property <length> margin;
+    in property <float> reveal: 1;
     callback selected(int);
     callback back;
 
     title: "Rillway tray menu";
     background: transparent;
 
-    PopupFrame {
+    Unfold {
         width: 100%;
         height: 100%;
-        cut: 18px;
-        popup-title: (root.nested ? "‹ " : "") + root.menu-title;
-        title-clickable: root.nested;
-        title-clicked => { root.back(); }
-    }
+        reveal: root.reveal;
 
-    VerticalLayout {
-        x: 1px;
-        y: root.header-height + 6px;
-        width: root.width - 2px;
-        alignment: start;
+        PopupFrame {
+            width: 100%;
+            height: 100%;
+            cut: 12px;
+            popup-title: (root.nested ? "‹ " : "") + root.menu-title;
+            title-clickable: root.nested;
+            title-clicked => { root.back(); }
+        }
 
-        for row[i] in root.rows: Rectangle {
-            height: row.separator ? root.separator-height : root.row-height;
-            background: touch.has-hover && touch.enabled ? Theme.red : transparent;
+        VerticalLayout {
+            x: root.margin;
+            y: root.header-height + root.margin;
+            width: root.width - 2 * root.margin;
+            alignment: start;
 
-            if row.separator: Rectangle {
-                x: 14px;
-                width: parent.width - 28px;
-                height: 1px;
-                background: Theme.red-faint;
-            }
-
-            if row.checkable: Rectangle {
-                x: 14px;
-                width: 10px;
-                height: 10px;
-                border-width: 1px;
-                border-color: touch.has-hover ? Theme.ink : Theme.cyan;
-
-                if row.checked: Rectangle {
-                    width: 4px;
-                    height: 4px;
-                    background: touch.has-hover ? Theme.ink : Theme.cyan;
-                }
-            }
-
-            if !row.separator: BarText {
-                x: row.checkable ? 32px : 14px;
-                width: parent.width - self.x - 28px;
-                height: 100%;
-                text: row.label;
-                overflow: elide;
-                color: !row.enabled ? Theme.red-muted : touch.has-hover ? Theme.ink : Theme.text;
-                font-size: 15px;
-            }
-
-            if row.submenu: BarText {
-                x: parent.width - 24px;
-                height: 100%;
-                text: "›";
-                color: touch.has-hover ? Theme.ink : Theme.red;
-                font-size: 18px;
-            }
-
-            touch := ClickArea {
-                enabled: row.enabled && !row.separator;
-                accessible-label: row.label;
+            for row[i] in root.rows: MenuEntry {
+                entry: row;
+                height: row.separator ? root.separator-height : root.row-height;
                 clicked => { root.selected(i); }
             }
         }

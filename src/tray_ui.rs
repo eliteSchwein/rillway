@@ -13,9 +13,8 @@ pub(crate) const MENU_WIDTH: u32 = 260;
 const HEADER_HEIGHT: u32 = 30;
 const ROW_HEIGHT: u32 = 28;
 const SEPARATOR_HEIGHT: u32 = 9;
+/// The space around the rows.
 const PADDING: u32 = 6;
-/// Keeps the last row clear of the cut corner.
-const BOTTOM_PADDING: u32 = 20;
 
 /// `anchor` receives the middle of the icon that was used last, where its menu belongs.
 pub(crate) fn connect(bar: &TopBar, requests: &Sender<Request>, anchor: &Rc<Cell<f32>>) {
@@ -124,7 +123,7 @@ impl MenuView {
                 MenuEntry::Action { .. } => ROW_HEIGHT,
             })
             .sum();
-        HEADER_HEIGHT + PADDING + rows + BOTTOM_PADDING
+        HEADER_HEIGHT + rows + 2 * PADDING
     }
 
     pub(crate) fn show(&self, window: &TrayMenu) {
@@ -153,6 +152,7 @@ impl MenuView {
             })
             .collect();
         window.set_header_height(HEADER_HEIGHT as f32);
+        window.set_margin(PADDING as f32);
         window.set_row_height(ROW_HEIGHT as f32);
         window.set_separator_height(SEPARATOR_HEIGHT as f32);
         window.set_menu_title(title.into());

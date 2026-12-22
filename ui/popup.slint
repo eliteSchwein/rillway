@@ -22,6 +22,32 @@ component Bracket inherits Rectangle {
     }
 }
 
+// Unfolds its contents downwards. The panel moves `reveal` from 0 to 1 and back.
+export component Unfold inherits Rectangle {
+    in property <float> reveal;
+
+    Rectangle {
+        y: 0px;
+        height: root.height * root.reveal;
+        clip: true;
+
+        Rectangle {
+            y: 0px;
+            height: root.height;
+
+            @children
+        }
+    }
+
+    // The bright edge that draws the popup.
+    Rectangle {
+        y: root.height * root.reveal - 2px;
+        height: 2px;
+        background: Theme.cyan;
+        visible: root.reveal > 0 && root.reveal < 1;
+    }
+}
+
 // The frame that all popups share: a title tab, scan lines and a cut corner.
 export component PopupFrame inherits Rectangle {
     in property <string> popup-title;
@@ -70,6 +96,7 @@ export component PopupFrame inherits Rectangle {
         viewbox-height: 30;
         commands: "M 0 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px) + " 14 L " + (self.width / 1px - 16) + " 30 L 0 30 Z";
         fill: tab-touch.has-hover ? Theme.yellow : Theme.red;
+        animate fill { duration: Theme.hover-time; }
     }
 
     title := BarText {
@@ -129,19 +156,26 @@ export component PopupFrame inherits Rectangle {
 // An overlay without contents yet. The panel shows it for every plate of the bar.
 export component Overlay inherits Window {
     in property <string> overlay-title;
+    in property <float> reveal: 1;
 
     title: "Rillway";
     width: 440px;
     height: 444px;
     background: transparent;
 
-    PopupFrame {
+    Unfold {
         width: 100%;
         height: 100%;
-        popup-title: root.overlay-title;
+        reveal: root.reveal;
 
-        Bracket { x: 16px; y: 46px; }
-        Bracket { x: root.width - 28px; y: 46px; right: true; }
-        Bracket { x: root.width - 28px; y: root.height - 28px; right: true; bottom: true; }
+        PopupFrame {
+            width: 100%;
+            height: 100%;
+            popup-title: root.overlay-title;
+
+            Bracket { x: 16px; y: 46px; }
+            Bracket { x: root.width - 28px; y: 46px; right: true; }
+            Bracket { x: root.width - 28px; y: root.height - 28px; right: true; bottom: true; }
+        }
     }
 }

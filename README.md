@@ -12,7 +12,8 @@ A sleeping card shows `OFF` and is not woken up. Lines that do not fit next to t
 
 On outputs at least 700 pixels wide, the status section on the right shows:
 
-- Network: `LAN` when a wired connection is up. Otherwise Wi-Fi: signal strength when connected, `ON` when disconnected, or `OFF`
+- Ethernet: the icon is lit when a wired connection is up
+- Wi-Fi: signal strength when connected, `ON` when disconnected, or `OFF`
 - Bluetooth: number of open connections, `ON` when there are none, or `OFF`
 - Audio: default output volume, or `MUTE`. Scroll over it to change the volume
 
@@ -30,7 +31,7 @@ If another shell already provides the tray service (`org.kde.StatusNotifierWatch
 
 ## Overlays
 
-Click a section to open its overlay: the clock opens the calendar, the usage lines open the system overlay, and the status section opens the control center. Click the section again, click outside, or press Escape to close it. The overlays are currently empty.
+Click a section to open its overlay: the clock opens the calendar, the usage lines open the system overlay, and the status section opens the control center. Click the section again, click outside, or press Escape to close it. Overlays and tray menus unfold from the bar and fold back up when closed. The overlays are currently empty.
 
 ## Run
 

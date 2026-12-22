@@ -19,7 +19,6 @@ pub(crate) fn connect(bar: &TopBar, actions: Sender<Action>) {
 
 pub(crate) fn show(bar: &TopBar, snapshot: &Snapshot) {
     let (reading, active) = match &snapshot.wifi {
-        _ if snapshot.wired => ("LAN".into(), true),
         None => ("—".into(), false),
         Some(Wifi::Off) => ("OFF".into(), false),
         Some(Wifi::Disconnected) => ("ON".into(), false),
@@ -29,8 +28,8 @@ pub(crate) fn show(bar: &TopBar, snapshot: &Snapshot) {
         }) => (percent(*signal), true),
     };
     bar.set_wired(snapshot.wired);
-    bar.set_network_reading(reading);
-    bar.set_network_active(active);
+    bar.set_wifi_reading(reading);
+    bar.set_wifi_active(active);
 
     let (reading, active) = match &snapshot.bluetooth {
         None => ("—".into(), false),
