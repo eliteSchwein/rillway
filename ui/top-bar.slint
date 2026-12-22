@@ -14,69 +14,44 @@ export struct GpuReading {
     percent: int,
 }
 
-// A framed bar with slanted stripes, each worth a fifth.
-component SlantedBar inherits Rectangle {
-    in property <int> percent;
-    in property <color> accent;
-
-    width: 46px;
-    height: 16px;
-
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 46;
-        viewbox-height: 16;
-        commands: "M 6 0 L 46 0 L 46 10 A 6 6 0 0 1 40 16 L 0 16 L 0 6 A 6 6 0 0 1 6 0 Z";
-        stroke: root.accent;
-        stroke-width: 1px;
-    }
-
-    for stripe in 5: Path {
-        x: 4px + stripe * 7px;
-        y: 3px;
-        width: 10px;
-        height: 10px;
-        viewbox-width: 10;
-        viewbox-height: 10;
-        commands: "M 6 0 L 10 0 L 4 10 L 0 10 Z";
-        fill: root.percent > stripe * 20 ? root.accent : Theme.red-faint;
-    }
-}
-
 component Meter inherits Rectangle {
     in property <string> label;
     in property <string> reading;
     in property <int> percent;
     private property <color> accent: root.percent >= 85 ? Theme.yellow : Theme.cyan;
 
-    width: 119px;
+    width: 70px;
     height: 34px;
 
     BarText {
         x: 0px;
-        width: 32px;
-        height: 100%;
+        width: 34px;
+        height: 26px;
         text: root.label;
-        color: Theme.red;
+        color: Theme.text-muted;
         font-size: 13px;
     }
 
     BarText {
-        x: 32px;
-        width: 34px;
-        height: 100%;
+        x: 34px;
+        width: 36px;
+        height: 26px;
         text: root.reading;
         horizontal-alignment: right;
         color: root.accent;
         font-size: 15px;
     }
 
-    SlantedBar {
-        x: 73px;
-        y: 9px;
-        percent: root.percent;
-        accent: root.accent;
+    // Five slanted parts, each worth a fifth.
+    for part in 5: Path {
+        x: part * 14px;
+        y: 25px;
+        width: 14px;
+        height: 4px;
+        viewbox-width: 14;
+        viewbox-height: 4;
+        commands: "M 2.4 0 L 14 0 L 11.6 4 L 0 4 Z";
+        fill: root.percent > part * 20 ? root.accent : Theme.text.with-alpha(20%);
     }
 }
 
@@ -94,37 +69,39 @@ component Indicator inherits HorizontalLayout {
         Icon {
             y: 10px;
             commands: root.icon;
-            stroke: root.active ? Theme.cyan : Theme.red-muted;
+            stroke: root.active ? Theme.cyan : Theme.text-muted;
         }
     }
 
     BarText {
         width: 32px;
         text: root.reading;
-        color: root.active ? Theme.cyan : Theme.red;
+        color: root.active ? Theme.text : Theme.text-muted;
         font-size: 15px;
     }
 }
 
-// Separates the sections of a plate, at the angle of the stripes in the usage bars.
+// Separates sections with two thin lines, at the angle of the usage lines.
 component SectionDivider inherits Path {
     width: 26px;
     height: 34px;
     viewbox-width: 26;
     viewbox-height: 34;
-    commands: "M 20 0 L 26 0 L 6 34 L 0 34 Z";
+    commands: "M 15.6 9 L 17.2 9 L 7.6 25 L 6 25 Z M 20.6 9 L 22.2 9 L 12.6 25 L 11 25 Z";
     fill: Theme.red;
 }
 
-component Plate inherits Path {
+// A slanted shape behind a section while it is hovered or its overlay is open.
+component Highlight inherits Path {
+    in property <bool> hovered;
+    in property <bool> open;
+
     height: 34px;
-    // Slint fits the view box inside the stroke. Leaving out the stroke's width keeps the
-    // scale at exactly one, which otherwise shortens wide plates noticeably.
-    viewbox-width: self.width / 1px - 1;
-    viewbox-height: 33;
-    fill: Theme.surface;
-    stroke: Theme.red-muted;
-    stroke-width: 1px;
+    viewbox-width: self.width / 1px;
+    viewbox-height: 34;
+    commands: "M 20 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 20) + " 34 L 0 34 Z";
+    fill: Theme.red.with-alpha(root.open ? 60% : 30%);
+    visible: root.hovered || root.open;
 }
 
 export component TopBar inherits Window {
@@ -145,11 +122,16 @@ export component TopBar inherits Window {
     in property <bool> audio-active;
     in property <bool> muted;
     in property <[TrayItem]> tray;
+    // The title of the open overlay.
+    in property <string> open-overlay;
     // The panel only accepts input on the clock and from `interactive-x` to the right edge;
     // other clicks pass through.
-    out property <length> clock-x: clock-plate.x;
-    out property <length> clock-width: clock-plate.width;
-    out property <length> interactive-x: group-plate.x;
+    out property <length> clock-x: clock-area.x;
+    out property <length> clock-width: clock-area.width;
+    out property <length> interactive-x: !root.wide ? root.width
+        : root.tray-shown > 0 ? root.tray-x - 6px
+        : root.meters > 0 ? root.usage-x - 19px
+        : root.width - root.usage-margin;
     // The space between the usage section and the right edge.
     out property <length> usage-margin: 196px;
     callback toggle-control-center;
@@ -162,15 +144,15 @@ export component TopBar inherits Window {
     callback tray-activate-secondary(string);
     // Narrower bars only have room for the logo and the time.
     private property <bool> wide: root.width >= 700px;
-    private property <length> clock-right: clock-plate.x + clock-plate.width + 12px;
+    private property <length> clock-right: clock-area.x + clock-area.width + 12px;
 
     // From right to left: status, usage, tray. A section divider with its margins takes 38px,
-    // the end of the plate 19px. Usage leaves room for a few tray icons.
+    // the start of the group 19px. Usage leaves room for a few tray icons.
     private property <length> usage-right: root.width - 215px;
     private property <length> usage-room: root.usage-right - root.clock-right - 19px - (root.tray.length > 0 ? 116px : 0px);
-    private property <int> meter-capacity: root.wide ? max(0, floor((root.usage-room + 19px) / 138px)) : 0;
+    private property <int> meter-capacity: root.wide ? max(0, floor((root.usage-room + 18px) / 88px)) : 0;
     private property <int> meters: min(2 + root.gpus.length, root.meter-capacity);
-    private property <length> usage-x: root.usage-right - (root.meters * 138px - 19px);
+    private property <length> usage-x: root.usage-right - (root.meters * 88px - 18px);
     private property <length> tray-right: root.meters > 0 ? root.usage-x - 38px : root.usage-right;
     private property <length> tray-room: root.tray-right - root.clock-right - 19px;
     private property <int> tray-capacity: root.wide ? max(0, floor(root.tray-room / 26px)) : 0;
@@ -184,21 +166,17 @@ export component TopBar inherits Window {
     min-width: 280px;
     min-height: 34px;
     max-height: 34px;
-    background: transparent;
+    // Fades into the wallpaper, so that the text stays readable on bright ones.
+    background: @linear-gradient(180deg, Theme.ink.with-alpha(92%) 0%, Theme.ink.with-alpha(76%) 72%, transparent 100%);
 
-    // The outer plates extend past the window so their side strokes stay off screen.
-    Plate {
-        x: -6px;
+    Path {
+        x: 0px;
         y: 0px;
-        width: 150px;
-        commands: "M 0 0 L 149 0 L 129 33 L 0 33 Z";
-        fill: Theme.yellow;
-        stroke: Theme.yellow;
-    }
-
-    SectionDivider {
-        x: 129px;
-        y: 0px;
+        width: 155px;
+        height: 34px;
+        viewbox-width: 155;
+        viewbox-height: 34;
+        commands: "M 0 0 L 143 0 L 123 34 L 0 34 Z M 149 0 L 155 0 L 135 34 L 129 34 Z";
         fill: Theme.yellow;
     }
 
@@ -222,19 +200,23 @@ export component TopBar inherits Window {
         letter-spacing: 2px;
     }
 
-    clock-plate := Plate {
-        x: root.width < 430px ? root.width - self.width + 4px : (root.width - self.width) / 2;
+    clock-area := Rectangle {
+        x: root.width < 430px ? root.width - self.width : (root.width - self.width) / 2;
         y: 0px;
         width: root.wide ? 248px : 112px;
-        commands: root.wide
-            ? "M 1 0 L 247 0 L 247 19 L 233 33 L 15 33 L 1 19 Z"
-            : "M 1 0 L 111 0 L 111 19 L 97 33 L 15 33 L 1 19 Z";
+        height: 34px;
+
+        Highlight {
+            width: 100%;
+            hovered: clock-touch.has-hover;
+            open: root.open-overlay == "CALENDAR";
+        }
     }
 
     // The time keeps the exact middle because both sides are equally wide.
     HorizontalLayout {
-        x: clock-plate.x;
-        width: clock-plate.width;
+        x: clock-area.x;
+        width: clock-area.width;
         height: 100%;
         alignment: center;
 
@@ -243,7 +225,7 @@ export component TopBar inherits Window {
             text: root.weekday;
             letter-spacing: 2px;
             horizontal-alignment: center;
-            color: Theme.red;
+            color: Theme.text-muted;
             font-size: 15px;
         }
 
@@ -259,37 +241,40 @@ export component TopBar inherits Window {
             width: 66px;
             text: root.date;
             horizontal-alignment: center;
-            color: Theme.red;
+            color: Theme.text-muted;
             font-size: 15px;
         }
     }
 
     Rectangle {
-        x: clock-plate.x + (clock-plate.width - self.width) / 2;
+        x: clock-area.x + (clock-area.width - self.width) / 2;
         y: 31px;
         width: 86px;
-        height: 3px;
+        height: 2px;
         background: Theme.red;
     }
 
-    ClickArea {
-        x: clock-plate.x;
-        width: clock-plate.width;
+    clock-touch := ClickArea {
+        x: clock-area.x;
+        width: clock-area.width;
         height: 100%;
         accessible-label: "Calendar";
         clicked => { root.toggle-calendar(); }
     }
 
-    // Extends past the window so that its right stroke stays off screen.
-    group-plate := Plate {
-        x: !root.wide ? root.width
-            : root.tray-shown > 0 ? root.tray-x - 19px
-            : root.meters > 0 ? root.usage-x - 19px
-            : root.width - 198px;
-        y: 0px;
-        width: root.width - self.x + 8px;
-        visible: root.wide;
-        commands: "M 1 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 1) + " 33 L 15 33 L 1 19 Z";
+    Highlight {
+        x: root.usage-x - 29px;
+        width: root.usage-right + 29px - self.x;
+        hovered: usage-touch.has-hover;
+        open: root.meters > 0 && root.open-overlay == "SYSTEM";
+    }
+
+    // Extends past the window so that only its left side looks slanted.
+    Highlight {
+        x: root.usage-right + 9px;
+        width: root.width + 20px - self.x;
+        hovered: status-touch.has-hover || volume-touch.has-hover;
+        open: root.open-overlay == "CONTROL CENTER";
     }
 
     if root.meters > 0 && root.tray-shown > 0: SectionDivider {
@@ -357,7 +342,7 @@ export component TopBar inherits Window {
         height: 100%;
         text: "+" + (root.tray.length - root.tray-icons);
         horizontal-alignment: center;
-        color: Theme.red;
+        color: Theme.text-muted;
         font-size: 15px;
     }
 
@@ -370,7 +355,7 @@ export component TopBar inherits Window {
     }
 
     if root.meters > 1: Meter {
-        x: root.usage-x + 138px;
+        x: root.usage-x + 88px;
         y: 0px;
         label: "RAM";
         reading: root.memory-reading;
@@ -378,7 +363,7 @@ export component TopBar inherits Window {
     }
 
     for gpu[i] in root.gpus: Meter {
-        x: root.usage-x + (i + 2) * 138px;
+        x: root.usage-x + (i + 2) * 88px;
         y: 0px;
         visible: i + 2 < root.meters;
         label: gpu.label;
@@ -386,18 +371,7 @@ export component TopBar inherits Window {
         percent: gpu.percent;
     }
 
-    for divider in max(0, root.meters - 1): Path {
-        x: root.usage-x + (divider + 1) * 138px - 15px;
-        y: 9px;
-        width: 11px;
-        height: 16px;
-        viewbox-width: 11;
-        viewbox-height: 16;
-        commands: "M 9.6 0 L 11 0 L 1.4 16 L 0 16 Z";
-        fill: Theme.red-muted;
-    }
-
-    ClickArea {
+    usage-touch := ClickArea {
         x: root.usage-x - 19px;
         width: root.usage-right + 19px - self.x;
         height: 100%;
@@ -433,29 +407,23 @@ export component TopBar inherits Window {
         }
     }
 
-    if root.wide: Rectangle {
-        x: root.width - 48px;
-        y: 31px;
-        width: 48px;
-        height: 3px;
-        background: Theme.red;
-    }
-
-    if root.wide: ClickArea {
+    status-touch := ClickArea {
         x: root.width - root.usage-margin;
         width: root.usage-margin;
         height: 100%;
+        enabled: root.wide;
         accessible-label: "Control center";
         clicked => { root.toggle-control-center(); }
     }
 
-    if root.wide: ClickArea {
+    volume-touch := ClickArea {
         // Touchpads send many small steps, so collect them into whole ones.
         private property <length> scrolled;
 
         x: root.width - 62px;
         width: 62px;
         height: 100%;
+        enabled: root.wide;
         accessible-label: "Volume";
         clicked => { root.toggle-control-center(); }
         scroll-event(event) => {
@@ -468,7 +436,6 @@ export component TopBar inherits Window {
         }
     }
 
-    // Drawn last so the plates appear to hang from the rail.
     Rectangle {
         y: 0px;
         width: 100%;

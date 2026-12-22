@@ -557,6 +557,7 @@ impl Panel {
         };
         self.ui.overlay.set_overlay_title(title.into());
         self.overlay = Some(title);
+        self.ui.bar.set_open_overlay(title.into());
         self.open_popup(
             self.ui.overlay_window.clone(),
             OVERLAY_SIZE,
@@ -674,6 +675,7 @@ impl Panel {
         self.click_catcher = None;
         self.menu = None;
         self.overlay = None;
+        self.ui.bar.set_open_overlay("".into());
         if let Some(popup) = self.popup.take() {
             popup.ui.window.dispatch_event(WindowEvent::PointerExited);
         }
@@ -1028,26 +1030,35 @@ mod tests {
     }
 
     #[test]
-    fn plates_reach_the_edges_and_gaps_are_transparent() -> Result<(), Box<dyn Error>> {
+    fn bar_fades_into_the_wallpaper() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
+        for width in [400, 960, 1600] {
+            let pixels = render(&ui.bar_window.window, width, BAR_HEIGHT);
+            // Next to the logo, where nothing else is drawn.
+            let column: Vec<u8> = (0..BAR_HEIGHT)
+                .map(|y| pixels[(y * width + 200) as usize].alpha)
+                .collect();
+            // The first row is the line along the screen edge.
+            assert_eq!(column[0], 255, "width={width}");
+            assert!(column[1] < 255, "width={width}");
+            assert!(column.is_sorted_by(|a, b| a >= b), "{column:?}");
+            assert!(column[BAR_HEIGHT as usize - 1] < 16, "{column:?}");
+        }
+        Ok(())
+    }
 
-        // One width per responsive layout, with columns inside plates and between them.
-        let layouts: [(usize, &[usize], &[usize]); 3] = [
-            (400, &[0, 80, 350], &[200]),
-            (960, &[0, 80, 480, 800, 959], &[250, 610]),
-            (1600, &[0, 80, 800, 1200, 1500, 1599], &[250, 1000]),
-        ];
-        for (width, plates, gaps) in layouts {
-            let pixels = render(&ui.bar_window.window, width as u32, BAR_HEIGHT);
-            let alpha = |x: usize, y: usize| pixels[y * width + x].alpha;
-            for &x in plates {
-                assert_eq!(alpha(x, 1), 255, "plate at x={x}, width={width}");
-            }
-            for &x in gaps {
-                for y in 1..BAR_HEIGHT as usize {
-                    assert_eq!(alpha(x, y), 0, "gap at x={x}, y={y}, width={width}");
-                }
-            }
+    #[test]
+    fn open_section_is_highlighted() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        for (title, x) in [(CALENDAR, 700), (SYSTEM, 1290), (CONTROL_CENTER, 1590)] {
+            let pixel = || {
+                let row = BAR_HEIGHT as usize / 2;
+                render(&ui.bar_window.window, 1600, BAR_HEIGHT)[row * 1600 + x]
+            };
+            ui.bar.set_open_overlay("".into());
+            let closed = pixel();
+            ui.bar.set_open_overlay(title.into());
+            assert!(pixel().red > closed.red + 50, "{title}");
         }
         Ok(())
     }
@@ -1101,10 +1112,10 @@ mod tests {
         tray_ui::show_items(&ui.bar, &tray_items(2), 1);
         render(&ui.bar_window.window, 1600, BAR_HEIGHT);
         let left = ui.bar.get_interactive_x();
-        assert_eq!(left, without_tray - 38.0 - 2.0 * 26.0);
+        assert_eq!(left, without_tray - 25.0 - 2.0 * 26.0);
 
         // The middle of the second icon.
-        let (x, y) = (left + 19.0 + 26.0 + 13.0, 17.0);
+        let (x, y) = (left + 6.0 + 26.0 + 13.0, 17.0);
         for button in [
             PointerEventButton::Left,
             PointerEventButton::Right,
@@ -1160,7 +1171,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_right_plates_react_to_the_pointer() -> Result<(), Box<dyn Error>> {
+    fn only_the_sections_react_to_the_pointer() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         let (actions, performed) = mpsc::channel();
         controls::connect(&ui.bar, actions);
@@ -1171,7 +1182,7 @@ mod tests {
             click(&ui.bar_window.window, x, 17.0);
         }
         assert_eq!(events.try_iter().count(), 0);
-        for x in [800.0, 1200.0, 1420.0, 1580.0] {
+        for x in [800.0, 1300.0, 1420.0, 1580.0] {
             click(&ui.bar_window.window, x, 17.0);
         }
         assert_eq!(
@@ -1221,7 +1232,7 @@ mod tests {
         let ui = Ui::new()?;
         tray_ui::show_items(&ui.bar, &tray_items(1), 1);
         render(&ui.bar_window.window, 1600, BAR_HEIGHT);
-        let tray_x = ui.bar.get_interactive_x() + 32.0;
+        let tray_x = ui.bar.get_interactive_x() + 19.0;
         let over_clickable = |ui: &UiWindow, x, y| {
             ui.over_clickable.set(false);
             let position = LogicalPosition::new(x, y);
@@ -1229,7 +1240,7 @@ mod tests {
                 .dispatch_event(WindowEvent::PointerMoved { position });
             ui.over_clickable.get()
         };
-        for x in [800.0, tray_x, 1200.0, 1420.0, 1580.0] {
+        for x in [800.0, tray_x, 1300.0, 1420.0, 1580.0] {
             assert!(over_clickable(&ui.bar_window, x, 17.0), "x={x}");
             // Moving on within the same area must not lose the cursor.
             assert!(over_clickable(&ui.bar_window, x + 1.0, 17.0), "x={x}");
@@ -1258,7 +1269,7 @@ mod tests {
         };
         let none = left_edge(Vec::new(), 3840);
         let two = left_edge(vec![Usage::Percent(11), Usage::Asleep], 3840);
-        assert_eq!(none - two, 2.0 * 138.0);
+        assert_eq!(none - two, 2.0 * 88.0);
         let clock_right = 1600.0 / 2.0 + 248.0 / 2.0;
         assert!(left_edge(vec![Usage::Unknown; 8], 1600) >= clock_right);
         Ok(())

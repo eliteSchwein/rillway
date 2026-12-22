@@ -1,14 +1,14 @@
 # Rillway
 
-Rillway is a Wayland desktop shell in Rust and Slint. Its cyberpunk top bar hangs from the screen edge without a background and shows the local clock, date, and live CPU, memory and graphics card usage, Wi-Fi, Bluetooth, and audio status.
+Rillway is a Wayland desktop shell in Rust and Slint. Its cyberpunk top bar floats at the screen edge without cards or a solid background and shows the local clock, date, and live CPU, memory and graphics card usage, Wi-Fi, Bluetooth, and audio status.
 
-Each stripe of a usage bar is a fifth. Bars turn yellow at 85%. Every graphics card gets its own bar, starting with the one used for booting:
+Each part of a usage line is a fifth. Lines turn yellow at 85%. Every graphics card gets its own line, starting with the one used for booting:
 
 - NVIDIA: needs `nvidia-smi`
 - AMD: read from the `amdgpu` driver
 - Intel: the share of time in which the graphics unit was not idle, because the exact usage is only available to root
 
-A sleeping card shows `OFF` and is not woken up. Bars that do not fit next to the tray and the clock are left out.
+A sleeping card shows `OFF` and is not woken up. Lines that do not fit next to the tray and the clock are left out.
 
 On outputs at least 700 pixels wide, the status section on the right shows:
 
@@ -30,7 +30,7 @@ If another shell already provides the tray service (`org.kde.StatusNotifierWatch
 
 ## Overlays
 
-Click a section to open its overlay: the clock opens the calendar, the usage bars open the system overlay, and the status section opens the control center. Click the section again, click outside, or press Escape to close it. The overlays are currently empty.
+Click a section to open its overlay: the clock opens the calendar, the usage lines open the system overlay, and the status section opens the control center. Click the section again, click outside, or press Escape to close it. The overlays are currently empty.
 
 ## Run
 
