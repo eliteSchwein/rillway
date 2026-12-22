@@ -38,14 +38,6 @@ export component Unfold inherits Rectangle {
             @children
         }
     }
-
-    // The bright edge that draws the popup.
-    Rectangle {
-        y: root.height * root.reveal - 2px;
-        height: 2px;
-        background: Theme.cyan;
-        visible: root.reveal > 0 && root.reveal < 1;
-    }
 }
 
 // The frame that all popups share: a title tab, scan lines and a cut corner.

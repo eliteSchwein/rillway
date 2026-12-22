@@ -106,20 +106,59 @@ component SectionDivider inherits Path {
     fill: Theme.red;
 }
 
-// A slanted shape behind a section while it is hovered or its overlay is open.
-component Highlight inherits Path {
+// Lights up a section: a glow with a line that sweeps along the bottom while it is hovered,
+// and a solid shape while its overlay is open.
+component Highlight inherits Rectangle {
     in property <bool> hovered;
     in property <bool> open;
-    // The first section of a group follows the cut corner of the plate instead.
-    in property <bool> first;
+    in property <string> outline;
+    // Where the bottom edge of the outline starts and ends.
+    in property <length> line-start;
+    in property <length> line-end: root.width;
+    private property <float> glow: root.hovered && !root.open ? 1 : 0;
+    private property <float> solid: root.open ? 1 : 0;
+    private property <float> sweep: root.hovered || root.open ? 1 : 0;
 
     y: 0px;
     height: 33px;
-    viewbox-width: self.width / 1px;
-    viewbox-height: 33;
-    commands: (root.first ? "M 14 33 L 0 19 L 0 0 L " : "M 0 33 L 20 0 L ") + (self.width / 1px) + " 0 L " + (self.width / 1px - 20) + " 33 Z";
-    fill: root.open ? Theme.red-muted : root.hovered ? Theme.highlight : Theme.highlight.with-alpha(0%);
-    animate fill { duration: Theme.hover-time; }
+    animate glow, solid { duration: Theme.hover-time; }
+    animate sweep { duration: Theme.hover-time * 1.5; easing: ease-out; }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: self.width / 1px;
+        viewbox-height: 33;
+        commands: root.outline;
+        fill: @linear-gradient(180deg, Theme.red.with-alpha(0%) 20%, Theme.red.with-alpha(45% * root.glow) 100%);
+    }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: self.width / 1px;
+        viewbox-height: 33;
+        commands: root.outline;
+        fill: Theme.red-muted.with-alpha(root.solid);
+    }
+
+    Rectangle {
+        x: root.line-start;
+        y: 31px;
+        width: (root.line-end - root.line-start) * root.sweep;
+        height: 2px;
+        background: Theme.red;
+    }
+}
+
+// The highlight of a section in the right group.
+component SectionHighlight inherits Highlight {
+    // The first section of a group follows the cut corner of the plate instead.
+    in property <bool> first;
+
+    line-start: root.first ? 14px : 0px;
+    line-end: root.width - 20px;
+    outline: (root.first ? "M 14 33 L 0 19 L 0 0 L " : "M 0 33 L 20 0 L ") + (self.width / 1px) + " 0 L " + (self.width / 1px - 20) + " 33 Z";
 }
 
 export component TopBar inherits Window {
@@ -228,10 +267,15 @@ export component TopBar inherits Window {
             commands: root.wide
                 ? "M 0 -2 L 247 -2 L 247 19 L 233 33 L 14 33 L 0 19 Z"
                 : "M 0 -2 L 111 -2 L 111 19 L 97 33 L 14 33 L 0 19 Z";
-            fill: root.open-overlay == "CALENDAR" ? Theme.red-muted
-                : clock-touch.has-hover ? Theme.highlight
-                : Theme.surface;
-            animate fill { duration: Theme.hover-time; }
+        }
+
+        Highlight {
+            width: 100%;
+            hovered: clock-touch.has-hover;
+            open: root.open-overlay == "CALENDAR";
+            line-start: 14px;
+            line-end: self.width - 14px;
+            outline: "M 0 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px) + " 19 L " + (self.width / 1px - 14) + " 33 L 14 33 L 0 19 Z";
         }
     }
 
@@ -271,10 +315,9 @@ export component TopBar inherits Window {
     Rectangle {
         x: clock-area.x + (clock-area.width - self.width) / 2;
         y: 31px;
-        width: clock-touch.has-hover ? 112px : 86px;
+        width: 86px;
         height: 2px;
         background: Theme.red;
-        animate width { duration: Theme.hover-time; easing: ease-out; }
     }
 
     clock-touch := ClickArea {
@@ -294,7 +337,7 @@ export component TopBar inherits Window {
         commands: "M 0 -2 L " + (self.width / 1px - 1) + " -2 L " + (self.width / 1px - 1) + " 33 L 14 33 L 0 19 Z";
     }
 
-    if root.meters > 0: Highlight {
+    if root.meters > 0: SectionHighlight {
         first: root.tray-shown == 0;
         x: root.usage-x - (self.first ? 19px : 28px);
         width: root.usage-right + 30px - self.x;
@@ -303,7 +346,7 @@ export component TopBar inherits Window {
     }
 
     // Extends past the window so that only its left side looks slanted.
-    if root.wide: Highlight {
+    if root.wide: SectionHighlight {
         first: root.tray-shown == 0 && root.meters == 0;
         x: root.usage-right + (self.first ? 17px : 10px);
         width: root.width + 20px - self.x;

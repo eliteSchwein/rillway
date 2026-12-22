@@ -1168,7 +1168,7 @@ mod tests {
 
     /// Lets all hover and highlight animations finish.
     fn settle(window: &MinimalSoftwareWindow) {
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(350));
         update_timers_and_animations();
         // Slint notices the end of an animation while drawing.
         let size = window.size();
@@ -1224,10 +1224,10 @@ mod tests {
     #[test]
     fn hovering_fades_in_a_highlight() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
-        // Between the two meters.
+        // On the line below the two meters.
         let red = || {
             let pixels = render(&ui.bar_window.window, 1600, BAR_HEIGHT);
-            pixels[BAR_HEIGHT as usize / 2 * 1600 + 1284].red
+            pixels[32 * 1600 + 1284].red
         };
         let idle = red();
         let window = &ui.bar_window.window;
