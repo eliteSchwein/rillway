@@ -106,31 +106,31 @@ component SectionDivider inherits Path {
     fill: Theme.red;
 }
 
-// Lights up a section: a glow with a line that sweeps along the bottom while it is hovered,
-// and a solid shape while its overlay is open.
+// Lights up a section: a glow with a bottom line that spreads from where the pointer entered
+// while it is hovered, and a solid shape while its overlay is open.
 component Highlight inherits Rectangle {
     in property <bool> hovered;
     in property <bool> open;
     in property <string> outline;
+    // The horizontal position of the pointer.
+    in property <length> pointer;
     // Where the bottom edge of the outline starts and ends.
     in property <length> line-start;
     in property <length> line-end: root.width;
     private property <float> glow: root.hovered && !root.open ? 1 : 0;
     private property <float> solid: root.open ? 1 : 0;
-    private property <float> sweep: root.hovered || root.open ? 1 : 0;
+    private property <float> spread: root.hovered || root.open ? 1 : 0;
+    private property <length> origin;
 
     y: 0px;
     height: 33px;
     animate glow, solid { duration: Theme.hover-time; }
-    animate sweep { duration: Theme.hover-time * 1.5; easing: ease-out; }
+    animate spread { duration: Theme.hover-time * 1.5; easing: ease-out; }
 
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: self.width / 1px;
-        viewbox-height: 33;
-        commands: root.outline;
-        fill: @linear-gradient(180deg, Theme.red.with-alpha(0%) 20%, Theme.red.with-alpha(45% * root.glow) 100%);
+    changed hovered => {
+        if self.hovered {
+            self.origin = clamp(self.pointer, 0px, self.width);
+        }
     }
 
     Path {
@@ -142,12 +142,28 @@ component Highlight inherits Rectangle {
         fill: Theme.red-muted.with-alpha(root.solid);
     }
 
-    Rectangle {
-        x: root.line-start;
-        y: 31px;
-        width: (root.line-end - root.line-start) * root.sweep;
-        height: 2px;
-        background: Theme.red;
+    lit := Rectangle {
+        x: root.origin * (1 - root.spread);
+        width: root.width * root.spread;
+        clip: true;
+
+        Path {
+            x: -lit.x;
+            width: root.width;
+            height: 100%;
+            viewbox-width: self.width / 1px;
+            viewbox-height: 33;
+            commands: root.outline;
+            fill: @linear-gradient(180deg, Theme.red.with-alpha(0%) 20%, Theme.red.with-alpha(45% * root.glow) 100%);
+        }
+
+        Rectangle {
+            x: root.line-start - lit.x;
+            y: 31px;
+            width: root.line-end - root.line-start;
+            height: 2px;
+            background: Theme.red;
+        }
     }
 }
 
@@ -272,6 +288,7 @@ export component TopBar inherits Window {
         Highlight {
             width: 100%;
             hovered: clock-touch.has-hover;
+            pointer: clock-touch.mouse-x;
             open: root.open-overlay == "CALENDAR";
             line-start: 14px;
             line-end: self.width - 14px;
@@ -342,6 +359,7 @@ export component TopBar inherits Window {
         x: root.usage-x - (self.first ? 19px : 28px);
         width: root.usage-right + 30px - self.x;
         hovered: usage-touch.has-hover;
+        pointer: usage-touch.x + usage-touch.mouse-x - self.x;
         open: root.open-overlay == "SYSTEM";
     }
 
@@ -351,6 +369,7 @@ export component TopBar inherits Window {
         x: root.usage-right + (self.first ? 17px : 10px);
         width: root.width + 20px - self.x;
         hovered: status-touch.has-hover || volume-touch.has-hover;
+        pointer: (volume-touch.has-hover ? volume-touch.x + volume-touch.mouse-x : status-touch.x + status-touch.mouse-x) - self.x;
         open: root.open-overlay == "CONTROL CENTER";
     }
 

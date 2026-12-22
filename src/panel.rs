@@ -1244,6 +1244,39 @@ mod tests {
     }
 
     #[test]
+    fn highlight_spreads_from_the_pointer() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let window = &ui.bar_window.window;
+        // Which part of the line along the bottom of the bar is lit, right of the clock.
+        let lit = || {
+            update_timers_and_animations();
+            let pixels = render(window, 1600, BAR_HEIGHT);
+            let is_lit = |x: &usize| pixels[32 * 1600 + x].red > 240;
+            let first = (1000..1600).find(is_lit)?;
+            Some((first, (1000..1600).rfind(is_lit)?))
+        };
+        // The system section, and both click areas of the status section.
+        for x in [1220, 1350, 1420, 1580] {
+            assert_eq!(lit(), None);
+            let position = LogicalPosition::new(x as f32, 17.0);
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+            let mut steps = (0..100).map(|_| {
+                std::thread::sleep(Duration::from_millis(2));
+                lit()
+            });
+            let (left, right) = steps.find_map(|step| step).ok_or("nothing lit up")?;
+            assert!((left..=right).contains(&x), "x={x}: {left}..{right}");
+            settle(window);
+            let (full_left, full_right) = lit().ok_or("the highlight disappeared")?;
+            assert!(right - left < full_right - full_left, "x={x}");
+            window.dispatch_event(WindowEvent::PointerExited);
+            lit();
+            settle(window);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn bar_has_three_groups_and_highlights_the_open_section() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         tray_ui::show_items(&ui.bar, &tray_items(2), 1);
