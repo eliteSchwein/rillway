@@ -141,6 +141,34 @@ component MediaButton inherits Rectangle {
     }
 }
 
+// The sound that is playing. Every bar has a cap that floats above it.
+component Visualizer inherits Rectangle {
+    // Between 0 and 18.
+    in property <[int]> levels;
+    in property <bool> active;
+
+    width: 39px;
+    height: 34px;
+
+    for level[i] in root.levels: Rectangle {
+        x: i * 4px;
+        width: 3px;
+
+        Rectangle {
+            y: 27px - self.height;
+            height: max(1px, level * 1px);
+            background: root.active ? Theme.cyan : Theme.text-muted;
+        }
+
+        Rectangle {
+            y: 27px - max(1px, level * 1px) - 3px;
+            height: 2px;
+            visible: root.active && level > 0;
+            background: Theme.red;
+        }
+    }
+}
+
 // Separates sections with two thin lines, at the angle of the usage lines.
 component SectionDivider inherits Path {
     y: 0px;
@@ -257,6 +285,8 @@ export component TopBar inherits Window {
     in property <string> media-title;
     in property <string> media-artist;
     in property <bool> media-playing;
+    // Empty if there is no visualizer.
+    in property <[int]> media-levels;
     in property <bool> media-can-toggle;
     in property <bool> media-can-go-back;
     in property <bool> media-can-skip;
@@ -267,7 +297,7 @@ export component TopBar inherits Window {
     out property <length> clock-x: clock-area.x;
     out property <length> clock-width: clock-area.width;
     // Where the section with the bell starts.
-    out property <length> bell-x: clock-area.x + root.bell-divider + 14px;
+    out property <length> bell-x: root.middle + root.time-width / 2 + 17px;
     out property <length> interactive-x: !root.wide ? root.width
         : root.media-shown ? root.media-x - 19px
         : root.tray-shown > 0 ? root.tray-x - 6px
@@ -300,8 +330,17 @@ export component TopBar inherits Window {
     private property <bool> wide: root.width >= 700px;
     // Whether the desktops still fit next to the date and the bell.
     private property <bool> has-bell: root.width >= 800px;
-    // Relative to the clock's plate. The date takes as much room on the other side.
-    private property <length> bell-divider: 215px;
+    // The time is always in the middle of the screen. The date and the bell only take the room
+    // that they need, so the plate reaches further on one side.
+    private property <length> middle: root.width < 430px ? root.width - 56px : root.width / 2;
+    private property <length> time-width: 86px;
+    // Between the time and its neighbors, with a divider in the middle.
+    private property <length> time-gap: 34px;
+    private property <length> plate-padding: 18px;
+    private property <length> date-width: round(date-label.preferred-width / 1px) * 1px;
+    private property <length> bell-width: root.notification-count > 0 ? 14px + 7px + round(bell-count.preferred-width / 1px) * 1px : 14px;
+    private property <length> clock-reach-left: root.time-width / 2 + (root.has-bell ? root.time-gap + root.date-width + root.plate-padding : 13px);
+    private property <length> clock-reach-right: root.time-width / 2 + (root.has-bell ? root.time-gap + root.bell-width + root.plate-padding : 13px);
     private property <length> clock-right: clock-area.x + clock-area.width + 12px;
 
     private property <length> left-room: clock-area.x - 12px - root.desktops-x;
@@ -347,12 +386,12 @@ export component TopBar inherits Window {
     private property <int> tray-shown: min(root.tray.length, root.tray-capacity);
     private property <int> tray-icons: root.tray.length > root.tray-capacity ? root.tray-capacity - 1 : root.tray.length;
 
-    // The media controls only get what the others leave. Their icon and buttons take 102px.
+    // The media controls only get what the others leave. Their visualizer and buttons take 127px.
     private property <length> media-right: root.tray-shown > 0 ? root.tray-x - 34px : root.tray-right;
-    private property <length> media-room: root.media-right - root.clock-right - 28px - 102px;
+    private property <length> media-room: root.media-right - root.clock-right - 28px - 127px;
     private property <bool> media-shown: root.wide && root.has-media && root.media-room >= 60px;
     private property <length> media-text-width: min(220px, root.media-room, media-label.preferred-width);
-    private property <length> media-x: root.media-right - root.media-text-width - 102px;
+    private property <length> media-x: root.media-right - root.media-text-width - 127px;
 
     title: "Rillway";
     preferred-width: 1600px;
@@ -480,21 +519,22 @@ export component TopBar inherits Window {
     }
 
     clock-area := Rectangle {
-        x: root.width < 430px ? root.width - self.width : (root.width - self.width) / 2;
+        // Where the slanted edge between the highlights starts at the bottom.
+        private property <length> split: root.bell-x - self.x - 10px;
+
+        x: root.middle - root.clock-reach-left;
         y: 0px;
-        width: root.has-bell ? 340px : 112px;
+        width: root.clock-reach-left + root.clock-reach-right;
         height: 34px;
 
         Plate {
             width: 100%;
-            commands: root.has-bell
-                ? "M 0 -2 L 339 -2 L 339 19 L 325 33 L 14 33 L 0 19 Z"
-                : "M 0 -2 L 111 -2 L 111 19 L 97 33 L 14 33 L 0 19 Z";
+            commands: "M 0 -2 L " + (self.width / 1px - 1) + " -2 L " + (self.width / 1px - 1) + " 19 L " + (self.width / 1px - 15) + " 33 L 14 33 L 0 19 Z";
         }
 
         Highlight {
             x: 0px;
-            width: root.has-bell ? root.bell-divider + 24px : parent.width;
+            width: root.has-bell ? clock-area.split + 20px : parent.width;
             hovered: clock-touch.has-hover;
             pointer: clock-touch.mouse-x;
             open: root.open-overlay == "CALENDAR";
@@ -506,7 +546,7 @@ export component TopBar inherits Window {
         }
 
         if root.has-bell: Highlight {
-            x: root.bell-divider + 4px;
+            x: clock-area.split;
             width: parent.width - self.x;
             hovered: bell-touch.has-hover;
             pointer: bell-touch.mouse-x + 10px;
@@ -517,53 +557,45 @@ export component TopBar inherits Window {
     }
 
     if root.has-bell: SectionDivider {
-        x: clock-area.x + clock-area.width - root.bell-divider - self.width;
+        x: root.middle - root.time-width / 2 - root.time-gap + 3px;
     }
 
     if root.has-bell: SectionDivider {
-        x: clock-area.x + root.bell-divider;
+        x: root.middle + root.time-width / 2 + 3px;
     }
 
-    if root.has-bell: BarText {
-        x: clock-area.x + 8px;
-        width: 96px;
+    // Also measures the date while it is hidden.
+    date-label := BarText {
+        x: clock-area.x + root.plate-padding;
+        width: root.date-width;
         height: 100%;
+        visible: root.has-bell;
         text: root.weekday + " " + root.date;
-        horizontal-alignment: center;
         color: Theme.text-muted;
         font-size: 15px;
         letter-spacing: 1px;
     }
 
-    if root.has-bell: HorizontalLayout {
-        x: clock-area.x + clock-area.width - 104px;
-        width: 96px;
+    if root.has-bell: Icon {
+        x: root.middle + root.time-width / 2 + root.time-gap;
+        y: 10px;
+        commands: root.do-not-disturb ? Icons.bell-muted : Icons.bell;
+        stroke: root.do-not-disturb ? Theme.red : root.unread > 0 ? Theme.cyan : Theme.text-muted;
+    }
+
+    bell-count := BarText {
+        x: root.middle + root.time-width / 2 + root.time-gap + 21px;
         height: 100%;
-        alignment: center;
-        spacing: 7px;
-
-        Rectangle {
-            width: 14px;
-
-            Icon {
-                y: 10px;
-                commands: root.do-not-disturb ? Icons.bell-muted : Icons.bell;
-                stroke: root.do-not-disturb ? Theme.red : root.unread > 0 ? Theme.cyan : Theme.text-muted;
-            }
-        }
-
-        if root.notification-count > 0: BarText {
-            text: root.notification-count;
-            color: root.unread > 0 ? Theme.text : Theme.text-muted;
-            font-size: 15px;
-        }
+        visible: root.has-bell && root.notification-count > 0;
+        text: root.notification-count;
+        color: root.unread > 0 ? Theme.cyan : Theme.text;
+        font-size: 15px;
     }
 
     HorizontalLayout {
-        x: clock-area.x;
-        width: clock-area.width;
+        x: root.middle - self.width / 2;
+        width: root.time-width;
         height: 100%;
-        alignment: center;
 
         for glyph in root.clock: BarText {
             width: glyph == ":" ? 7px : 12px;
@@ -575,9 +607,9 @@ export component TopBar inherits Window {
     }
 
     Rectangle {
-        x: clock-area.x + (clock-area.width - self.width) / 2;
+        x: root.middle - self.width / 2;
         y: 31px;
-        width: 86px;
+        width: root.time-width;
         height: 2px;
         background: Theme.red;
     }
@@ -641,8 +673,15 @@ export component TopBar inherits Window {
         x: root.media-right + 6px;
     }
 
-    if root.media-shown: Icon {
+    if root.media-shown: Visualizer {
         x: root.media-x;
+        y: 0px;
+        levels: root.media-levels;
+        active: root.media-playing;
+    }
+
+    if root.media-shown && root.media-levels.length == 0: Icon {
+        x: root.media-x + 12px;
         y: 10px;
         commands: Icons.note;
         stroke: root.media-playing ? Theme.cyan : Theme.text-muted;
@@ -650,7 +689,7 @@ export component TopBar inherits Window {
 
     // Also measures the text while it is hidden.
     media-label := BarText {
-        x: root.media-x + 22px;
+        x: root.media-x + 47px;
         width: root.media-text-width;
         height: 34px;
         visible: root.media-shown;

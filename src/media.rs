@@ -217,6 +217,12 @@ fn choose(players: Vec<Media>, previous: Option<&str>) -> Option<Media> {
         .max_by_key(|media| (media.playing, Some(media.player.as_str()) == previous))
 }
 
+impl Media {
+    pub(crate) fn is_playing(&self) -> bool {
+        self.playing
+    }
+}
+
 pub(crate) fn connect(bar: &TopBar, requests: &Sender<Request>) {
     let send = |request| {
         let requests = requests.clone();

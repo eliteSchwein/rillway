@@ -12,7 +12,7 @@ use calloop::{
 };
 use calloop_wayland_source::WaylandSource;
 use slint::{
-    ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize,
+    ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize, VecModel,
     platform::{
         Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
         duration_until_next_timer_update, set_platform,
@@ -75,6 +75,7 @@ use crate::{
     system::{self, Action, Snapshot},
     tray::{self, Request, Update},
     tray_ui::{self, MENU_WIDTH, MenuView},
+    visualizer,
 };
 
 const BAR_HEIGHT: u32 = 34;
@@ -381,6 +382,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let (media_updates, media_source) = channel::channel();
     let media_requests = media::start(move |media| media_updates.send(media).is_ok())?;
 
+    let (level_updates, level_source) = channel::channel();
+    let visualizer = visualizer::start(move |update| level_updates.send(update).is_ok())?;
+
     let (desktop_updates, desktop_source) = channel::channel();
     let switcher = hyprland::start(move |state| desktop_updates.send(state).is_ok())?;
 
@@ -426,6 +430,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         do_not_disturb: false,
         media: None,
         media_requests,
+        visualizer,
+        levels: Rc::new(VecModel::from(vec![0; visualizer::BARS])),
         menu: None,
         overlay: None,
         menu_anchor: Rc::default(),
@@ -470,11 +476,28 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         .insert_source(media_source, |event, _, panel: &mut Panel| {
             if let ChannelEvent::Msg(media) = event {
                 panel.media = media;
+                let is_playing = panel.media.as_ref().is_some_and(Media::is_playing);
+                // Fails if cava is missing, which was already reported.
+                let _ = panel.visualizer.send(is_playing);
                 for bar in &panel.bars {
                     media::show(&bar.ui, panel.media.as_ref());
                     bar.update_input_region(&panel.compositor);
                 }
             }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
+        .insert_source(level_source, |event, _, panel: &mut Panel| match event {
+            ChannelEvent::Msg(visualizer::Update::Levels(levels)) => {
+                for (index, level) in levels.into_iter().enumerate() {
+                    if panel.levels.row_data(index) != Some(level) {
+                        panel.levels.set_row_data(index, level);
+                    }
+                }
+            }
+            ChannelEvent::Msg(visualizer::Update::Unavailable) => panel.levels.clear(),
+            ChannelEvent::Closed => {}
         })
         .map_err(|error| error.error)?;
     event_loop
@@ -516,6 +539,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             panel.status.read();
             for bar in &panel.bars {
                 panel.status.show(&bar.ui);
+                // The date does not always have the same width.
+                bar.update_input_region(&panel.compositor);
             }
             next_update = now + Duration::from_secs(1);
         }
@@ -850,6 +875,10 @@ struct Panel {
     do_not_disturb: bool,
     media: Option<Media>,
     media_requests: Sender<media::Request>,
+    /// Starts and stops the visualizer.
+    visualizer: Sender<bool>,
+    /// The heights of its bars, which all outputs share.
+    levels: Rc<VecModel<i32>>,
     menu: Option<MenuView>,
     /// The title of the open overlay.
     overlay: Option<&'static str>,
@@ -878,6 +907,9 @@ impl Panel {
         self.status.show(&contents.bar);
         media::connect(&contents.bar, &self.media_requests);
         media::show(&contents.bar, self.media.as_ref());
+        contents
+            .bar
+            .set_media_levels(ModelRc::from(self.levels.clone()));
         self.show_notification_count(&contents.bar);
         controls::show(&contents.bar, &self.snapshot);
 
@@ -1240,6 +1272,7 @@ impl Panel {
             .set_do_not_disturb(self.do_not_disturb);
         for bar in &self.bars {
             self.show_notification_count(&bar.ui);
+            bar.update_input_region(&self.compositor);
         }
     }
 
@@ -2254,6 +2287,27 @@ mod tests {
     }
 
     #[test]
+    fn clock_section_only_takes_the_room_it_needs() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let bar = ui.new_bar()?;
+        bar.bar.set_weekday("WED".into());
+        bar.bar.set_date("22 DEC".into());
+        let edges = |count| {
+            bar.bar.set_notification_count(count);
+            render(&bar.window.window, 1600, BAR_HEIGHT);
+            let left = bar.bar.get_clock_x();
+            (left, left + bar.bar.get_clock_width())
+        };
+        let (left, empty) = edges(0);
+        let (left_with_one, one) = edges(3);
+        let (left_with_two, two) = edges(12);
+        // The count only moves the edge next to it, never the date or the time.
+        assert!(left == left_with_one && left == left_with_two);
+        assert!(800.0 < empty && empty < one && one < two);
+        Ok(())
+    }
+
+    #[test]
     fn time_is_in_the_exact_middle_of_the_screen() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         let bar = ui.new_bar()?;
@@ -2317,7 +2371,7 @@ mod tests {
 
         tray_ui::show_items(&bar.bar, &tray_items(100), 1);
         render(&bar.window.window, 1600, BAR_HEIGHT);
-        let clock_right = 1600.0 / 2.0 + 340.0 / 2.0;
+        let clock_right = bar.bar.get_clock_x() + bar.bar.get_clock_width();
         assert!(bar.bar.get_interactive_x() >= clock_right);
         Ok(())
     }
@@ -2660,8 +2714,8 @@ mod tests {
         let none = left_edge(Vec::new(), 3840);
         let two = left_edge(vec![Usage::Percent(11), Usage::Asleep], 3840);
         assert_eq!(none - two, 2.0 * 88.0);
-        let clock_right = 1600.0 / 2.0 + 340.0 / 2.0;
-        assert!(left_edge(vec![Usage::Unknown; 8], 1600) >= clock_right);
+        let many = left_edge(vec![Usage::Unknown; 8], 1600);
+        assert!(many >= bar.bar.get_clock_x() + bar.bar.get_clock_width());
         Ok(())
     }
 }

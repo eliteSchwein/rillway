@@ -45,7 +45,7 @@ If another shell already provides the notification service (`org.freedesktop.Not
 
 ## Media
 
-While a media player with MPRIS support is running, such as a browser or Spotify, the right group starts with the current title and buttons for the previous title, play or pause, and the next title. Players that are playing come first. The section is left out if there is not enough room next to the tray.
+While a media player with MPRIS support is running, such as a browser or Spotify, the right group starts with the current title and buttons for the previous title, play or pause, and the next title. Players that are playing come first. While something is playing, `cava` drives a small visualizer in front of the title; without it, a note is shown instead. The section is left out if there is not enough room next to the tray.
 
 ## Overlays
 

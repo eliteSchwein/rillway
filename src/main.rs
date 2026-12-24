@@ -13,6 +13,7 @@ mod status;
 mod system;
 mod tray;
 mod tray_ui;
+mod visualizer;
 
 use std::{error::Error, time::Duration};
 
