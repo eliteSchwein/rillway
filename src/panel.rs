@@ -65,6 +65,7 @@ use crate::{
 };
 
 const BAR_HEIGHT: u32 = 34;
+pub(crate) const MENU: &str = "MENU";
 pub(crate) const CONTROL_CENTER: &str = "CONTROL CENTER";
 pub(crate) const SYSTEM: &str = "SYSTEM";
 pub(crate) const CALENDAR: &str = "CALENDAR";
@@ -92,6 +93,7 @@ enum UiEvent {
 
 #[derive(Clone, Copy)]
 enum Placement {
+    Left,
     Center,
     /// Contains the distance to the right edge.
     Right(i32),
@@ -203,6 +205,7 @@ impl BarUi {
             let events = events.clone();
             move || emit(&events, UiEvent::ToggleOverlay(id, title))
         };
+        self.bar.on_toggle_menu(toggle(MENU));
         self.bar.on_toggle_control_center(toggle(CONTROL_CENTER));
         self.bar.on_toggle_system(toggle(SYSTEM));
         self.bar.on_toggle_calendar(toggle(CALENDAR));
@@ -567,9 +570,9 @@ impl Bar {
             Ok(region) => {
                 let (clock_x, clock_width) = (self.ui.get_clock_x(), self.ui.get_clock_width());
                 region.add(clock_x as i32, 0, clock_width as i32, height as i32);
-                let (desktops_x, desktops_width) =
-                    (self.ui.get_desktops_x(), self.ui.get_desktops_width());
-                region.add(desktops_x as i32, 0, desktops_width as i32, height as i32);
+                // The desktops directly follow the menu button.
+                let left_group = self.ui.get_desktops_x() + self.ui.get_desktops_width();
+                region.add(0, 0, left_group as i32, height as i32);
                 let left = self.ui.get_interactive_x().max(0.0) as i32;
                 region.add(left, 0, width as i32 - left, height as i32);
                 // Applied by the commit of the redraw that follows any layout change.
@@ -818,6 +821,7 @@ impl Panel {
             return;
         };
         let placement = match title {
+            MENU => Placement::Left,
             CALENDAR => Placement::Center,
             SYSTEM => Placement::Right(bar.ui.get_usage_margin() as i32),
             _ => Placement::Right(0),
@@ -918,6 +922,7 @@ impl Panel {
             Some(&output),
         );
         let (anchor, right) = match placement {
+            Placement::Left => (Anchor::TOP | Anchor::LEFT, 0),
             // The compositor centers surfaces along edges they are not anchored to.
             Placement::Center => (Anchor::TOP, 0),
             Placement::Right(margin) => (Anchor::TOP | Anchor::RIGHT, margin),
@@ -1481,7 +1486,7 @@ mod tests {
         }
         let is_solid = |pixel: &PremultipliedRgbaColor| pixel.alpha == 255;
         assert!(is_solid(&closed[0]) && is_solid(&closed[1599]));
-        // The second edge belongs to the stripe that ends the logo.
+        // The second edge belongs to the stripe next to the menu button.
         let edges = closed
             .windows(2)
             .filter(|pair| is_solid(&pair[0]) && !is_solid(&pair[1]))
@@ -1707,12 +1712,12 @@ mod tests {
             click(&bar.window.window, x, 17.0);
         }
         assert_eq!(events.try_iter().count(), 0);
-        for x in [800.0, 1300.0, 1420.0, 1580.0] {
+        for x in [20.0, 800.0, 1300.0, 1420.0, 1580.0] {
             click(&bar.window.window, x, 17.0);
         }
         assert_eq!(
             events.try_iter().collect::<Vec<_>>(),
-            [CALENDAR, SYSTEM, CONTROL_CENTER, CONTROL_CENTER]
+            [MENU, CALENDAR, SYSTEM, CONTROL_CENTER, CONTROL_CENTER]
                 .map(|title| UiEvent::ToggleOverlay(BAR, title))
         );
 
@@ -1771,7 +1776,7 @@ mod tests {
                 .dispatch_event(WindowEvent::PointerMoved { position });
             ui.over_clickable.get()
         };
-        for x in [800.0, tray_x, 1300.0, 1420.0, 1580.0] {
+        for x in [20.0, 800.0, tray_x, 1300.0, 1420.0, 1580.0] {
             assert!(over_clickable(&bar.window, x, 17.0), "x={x}");
             // Moving on within the same area must not lose the cursor.
             assert!(over_clickable(&bar.window, x + 1.0, 17.0), "x={x}");

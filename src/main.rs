@@ -59,6 +59,10 @@ fn preview() -> Result<(), Box<dyn Error>> {
             }
         }
     };
+    bar.on_toggle_menu({
+        let toggle = toggle.clone();
+        move || toggle(panel::MENU)
+    });
     bar.on_toggle_control_center({
         let toggle = toggle.clone();
         move || toggle(panel::CONTROL_CENTER)

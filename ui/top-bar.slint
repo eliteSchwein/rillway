@@ -208,7 +208,7 @@ export component TopBar inherits Window {
     in property <string> focused-window;
     // The title of the open overlay.
     in property <string> open-overlay;
-    // The panel only accepts input on the desktops, the clock and from `interactive-x` to the right edge;
+    // The panel only accepts input on the menu, the desktops, the clock and from `interactive-x` to the right edge;
     // other clicks pass through.
     out property <length> clock-x: clock-area.x;
     out property <length> clock-width: clock-area.width;
@@ -216,11 +216,12 @@ export component TopBar inherits Window {
         : root.tray-shown > 0 ? root.tray-x - 6px
         : root.meters > 0 ? root.usage-x - 19px
         : root.width - root.usage-margin;
-    out property <length> desktops-x: root.compact ? 54px : 139px;
+    out property <length> desktops-x: 54px;
     // The last slanted cell ends further right at the top.
     out property <length> desktops-width: root.desktops-shown > 0 ? root.desktops-shown * 26px + 20px : 0px;
     // The space between the usage section and the right edge.
     out property <length> usage-margin: 218px;
+    callback toggle-menu;
     callback toggle-control-center;
     callback toggle-system;
     callback toggle-calendar;
@@ -231,12 +232,10 @@ export component TopBar inherits Window {
     callback tray-activate(string, length);
     callback tray-menu(string, length);
     callback tray-activate-secondary(string);
-    // Narrower bars only have room for the logo and the time.
+    // Narrower bars only have room for the menu button and the time.
     private property <bool> wide: root.width >= 700px;
     private property <length> clock-right: clock-area.x + clock-area.width + 12px;
 
-    // Without the name, smaller screens have room for the focused window.
-    private property <bool> compact: root.wide && root.width < 1300px && root.desktops.length > 0;
     private property <length> left-room: clock-area.x - 12px - root.desktops-x;
     private property <int> desktops-shown: root.wide ? min(root.desktops.length, floor((root.left-room - 26px) / 26px)) : 0;
     private property <length> window-x: root.desktops-x + root.desktops-width + 14px;
@@ -265,7 +264,7 @@ export component TopBar inherits Window {
     max-height: 34px;
     background: transparent;
 
-    // Starts behind the logo.
+    // Starts behind the menu button.
     if root.desktops-shown > 0: Plate {
         x: -8px;
         width: (root.window-shown ? window-title.x + window-title.width + 20px : root.desktops-x + root.desktops-width + 6px) - self.x;
@@ -273,37 +272,35 @@ export component TopBar inherits Window {
     }
 
     Path {
-        private property <float> w: root.compact ? 70 : 155;
-
         x: 0px;
         y: 0px;
-        width: self.w * 1px;
+        width: 70px;
         height: 34px;
-        viewbox-width: self.w;
+        viewbox-width: 70;
         viewbox-height: 34;
-        commands: "M 0 0 L " + (self.w - 12) + " 0 L " + (self.w - 32) + " 34 L 0 34 Z M " + (self.w - 6) + " 0 L " + self.w + " 0 L " + (self.w - 20) + " 34 L " + (self.w - 26) + " 34 Z";
-        fill: Theme.yellow;
+        commands: "M 0 0 L 58 0 L 38 34 L 0 34 Z M 64 0 L 70 0 L 50 34 L 44 34 Z";
+        fill: root.open-overlay == "MENU" ? Theme.red
+            : menu-touch.has-hover ? Theme.yellow.brighter(60%)
+            : Theme.yellow;
+        animate fill { duration: Theme.hover-time; }
     }
 
-    Path {
-        x: 10px;
-        y: 8px;
-        width: 24px;
-        height: 18px;
-        viewbox-width: 24;
-        viewbox-height: 18;
-        commands: "M 1 7 L 8 0 L 12 0 L 5 7 L 5 18 L 1 18 Z M 8 10 L 18 0 L 23 0 L 13 10 L 20 18 L 15 18 L 8 11 Z";
-        fill: Theme.ink;
+    // The menu icon. Its lines follow the slant and even out while the button is in use.
+    for length[i] in [20px, 13px, 17px]: Rectangle {
+        x: 16px - i * 2px;
+        y: 10px + i * 6px;
+        width: menu-touch.has-hover || root.open-overlay == "MENU" ? 20px : length;
+        height: 3px;
+        background: Theme.ink;
+        animate width { duration: Theme.hover-time; easing: ease-out; }
     }
 
-    BarText {
-        x: 40px;
+    menu-touch := ClickArea {
+        x: 0px;
+        width: 60px;
         height: 100%;
-        text: "RILLWAY";
-        visible: !root.compact;
-        color: Theme.ink;
-        font-size: 19px;
-        letter-spacing: 2px;
+        accessible-label: "Menu";
+        clicked => { root.toggle-menu(); }
     }
 
     for desktop[i] in root.desktops: Rectangle {

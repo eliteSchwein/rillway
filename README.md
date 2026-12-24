@@ -23,7 +23,7 @@ Bluetooth status needs BlueZ and `busctl`; audio needs WirePlumber's `wpctl`. A 
 
 Under Hyprland with a Lua configuration, the left group shows the virtual desktops of its output. Click one to switch to it. Every output owns ten workspaces (1 to 10, 11 to 20, and so on). Desktops 1 to 5 are always shown, 6 to 10 while they are active or have windows. Desktops with windows are cyan.
 
-The title next to them is the focused window. It only appears on the output that has the focus. Both need an output at least 700 pixels wide; below 1300 pixels the logo loses its name to make room.
+The title next to them is the focused window. It only appears on the output that has the focus. Both need an output at least 700 pixels wide.
 
 ## Tray
 
@@ -37,7 +37,7 @@ If another shell already provides the tray service (`org.kde.StatusNotifierWatch
 
 ## Overlays
 
-Click a section to open its overlay: the clock opens the calendar, the usage lines open the system overlay, and the status section opens the control center. It opens on the output that was clicked. Click the section again, click outside on any output, or press Escape to close it. Overlays and tray menus unfold from the bar and fold back up when closed. The overlays are currently empty.
+Click a section to open its overlay: the menu icon on the left opens the menu, the clock opens the calendar, the usage lines open the system overlay, and the status section opens the control center. It opens on the output that was clicked. Click the section again, click outside on any output, or press Escape to close it. Overlays and tray menus unfold from the bar and fold back up when closed. The overlays are currently empty.
 
 ## Run
 
