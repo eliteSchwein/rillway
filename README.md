@@ -41,7 +41,16 @@ The bell between the menu icon and the desktops shows the number of notification
 
 The `DND` switch turns on "do not disturb". While DankMaterialShell is running, this switches its setting, which silences its popups. Rillway keeps collecting notifications either way.
 
-If another shell already provides the notification service (`org.freedesktop.Notifications`), Rillway reads along on the session bus and shows the same notifications. Dismissing one in Rillway does not affect the other shell. Otherwise Rillway provides the service. It does not show notifications on the screen when they arrive, and it does not support their actions yet.
+If another shell already provides the notification service (`org.freedesktop.Notifications`), Rillway reads along on the session bus and shows the same notifications. Dismissing one in Rillway does not affect the other shell. Otherwise Rillway provides the service. It does not show notifications on the screen when they arrive.
+
+Click a notification to run its default action, which usually opens the application, or use the buttons for its other actions. Applications only accept this from the program that provides the service, so next to DankMaterialShell it needs the plugin in `dms-plugin`. Without the plugin, the actions are hidden.
+
+```sh
+mkdir -p ~/.config/DankMaterialShell/plugins
+cp -r dms-plugin ~/.config/DankMaterialShell/plugins/rillway
+dms ipc call plugin-scan scan
+dms ipc call plugins enable rillway
+```
 
 ## Media
 

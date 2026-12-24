@@ -1,0 +1,12 @@
+{
+  "id": "rillway",
+  "name": "Rillway",
+  "description": "Lets the Rillway bar trigger the actions of notifications",
+  "version": "1.0.0",
+  "author": "Rillway",
+  "type": "daemon",
+  "capabilities": ["notifications"],
+  "component": "./Rillway.qml",
+  "icon": "notifications_active",
+  "permissions": []
+}

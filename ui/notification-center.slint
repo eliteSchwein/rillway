@@ -7,6 +7,10 @@ export struct NotificationRow {
     body: string,
     time: string,
     critical: bool,
+    // Whether a click on the notification does something.
+    can-open: bool,
+    // The labels of the other actions.
+    actions: [string],
     // Whether it arrived after the center was last open.
     is-new: bool,
     has-icon: bool,
@@ -59,6 +63,10 @@ component SlantedButton inherits Rectangle {
     }
 
     label := BarText {
+        // Only matters if the button is narrower than its text.
+        width: parent.width - 20px;
+        horizontal-alignment: center;
+        overflow: elide;
         text: root.text;
         color: touch.has-hover && root.enabled ? Theme.ink : Theme.text;
         font-size: 13px;
@@ -127,16 +135,19 @@ component SlantedSwitch inherits Rectangle {
 component NotificationCard inherits Rectangle {
     in property <NotificationRow> notification;
     callback dismissed;
+    callback opened;
+    callback invoked(int);
 
-    private property <bool> hovered: touch.has-hover || dismiss.has-hover;
+    private property <bool> hovered: touch.has-hover;
+    // More than three actions continue in the next row.
+    private property <int> action-columns: min(3, max(1, root.notification.actions.length));
+    private property <int> action-rows: ceil(root.notification.actions.length / 3);
     private property <color> accent: root.notification.critical ? Theme.yellow : Theme.red;
     private property <bool> marked: root.notification.is-new || root.notification.critical;
     private property <float> w: root.width / 1px;
     private property <float> h: root.height / 1px;
     // The upper left and the lower right corner are cut.
     private property <string> outline: "M 10 0.5 L " + (root.w - 0.5) + " 0.5 L " + (root.w - 0.5) + " " + (root.h - 14) + " L " + (root.w - 14) + " " + (root.h - 0.5) + " L 0.5 " + (root.h - 0.5) + " L 0.5 10 Z";
-
-    touch := TouchArea { }
 
     Path {
         width: 100%;
@@ -179,137 +190,158 @@ component NotificationCard inherits Rectangle {
         fill: root.accent;
     }
 
-    HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 14px;
-        padding-top: 10px;
-        padding-bottom: 12px;
-        spacing: 14px;
-
-        VerticalLayout {
-            alignment: start;
-            padding-top: 2px;
-
-            Rectangle {
-                width: 44px;
-                height: 44px;
-
-                Path {
-                    width: 100%;
-                    height: 100%;
-                    viewbox-width: 44;
-                    viewbox-height: 44;
-                    commands: "M 0.5 0.5 L 43.5 0.5 L 43.5 34 L 34 43.5 L 0.5 43.5 Z";
-                    fill: Theme.surface;
-                    stroke: Theme.outline;
-                    stroke-width: 1px;
-                }
-
-                if root.notification.has-icon: Image {
-                    width: 32px;
-                    height: 32px;
-                    image-fit: contain;
-                    source: root.notification.icon;
-                }
-
-                if !root.notification.has-icon: Icon {
-                    width: 22px;
-                    commands: Icons.bell;
-                    stroke: root.accent;
-                }
-            }
+    // Contains everything that can be clicked, so that it stays hovered there as well.
+    touch := TouchArea {
+        if root.notification.can-open: ClickArea {
+            accessible-label: "Open";
+            clicked => { root.opened(); }
         }
 
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: start;
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 14px;
+            padding-top: 10px;
+            padding-bottom: 12px;
+            spacing: 14px;
 
-            HorizontalLayout {
-                height: 18px;
-                spacing: 8px;
+            VerticalLayout {
+                alignment: start;
+                padding-top: 2px;
 
-                BarText {
-                    text: root.notification.application;
-                    max-width: 170px;
-                    overflow: elide;
-                    color: Theme.cyan;
-                    font-size: 13px;
-                    letter-spacing: 1px;
+                Rectangle {
+                    width: 44px;
+                    height: 44px;
+
+                    Path {
+                        width: 100%;
+                        height: 100%;
+                        viewbox-width: 44;
+                        viewbox-height: 44;
+                        commands: "M 0.5 0.5 L 43.5 0.5 L 43.5 34 L 34 43.5 L 0.5 43.5 Z";
+                        fill: Theme.surface;
+                        stroke: Theme.outline;
+                        stroke-width: 1px;
+                    }
+
+                    if root.notification.has-icon: Image {
+                        width: 32px;
+                        height: 32px;
+                        image-fit: contain;
+                        source: root.notification.icon;
+                    }
+
+                    if !root.notification.has-icon: Icon {
+                        width: 22px;
+                        commands: Icons.bell;
+                        stroke: root.accent;
+                    }
                 }
+            }
 
-                if root.marked: VerticalLayout {
-                    alignment: center;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: start;
 
-                    Tag {
-                        text: root.notification.critical ? "CRITICAL" : "NEW";
-                        fill: root.accent;
+                HorizontalLayout {
+                    height: 18px;
+                    spacing: 8px;
+
+                    BarText {
+                        text: root.notification.application;
+                        max-width: 170px;
+                        overflow: elide;
+                        color: Theme.cyan;
+                        font-size: 13px;
+                        letter-spacing: 1px;
+                    }
+
+                    if root.marked: VerticalLayout {
+                        alignment: center;
+
+                        Tag {
+                            text: root.notification.critical ? "CRITICAL" : "NEW";
+                            fill: root.accent;
+                        }
+                    }
+
+                    // Leads the eye to the time.
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+
+                        Rectangle {
+                            height: 1px;
+                            background: Theme.outline;
+                        }
+                    }
+
+                    BarText {
+                        text: root.notification.time;
+                        color: Theme.text-muted;
+                        font-size: 13px;
+                        // Makes room for the cross.
+                        opacity: root.hovered ? 0 : 1;
                     }
                 }
 
-                // Leads the eye to the time.
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: center;
+                if root.notification.summary != "": BarText {
+                    text: root.notification.summary;
+                    overflow: elide;
+                    color: Theme.text;
+                    font-size: 17px;
+                }
 
-                    Rectangle {
-                        height: 1px;
-                        background: Theme.outline;
+                if root.notification.body != "": Rectangle {
+                    // At most three lines.
+                    height: min(body.preferred-height, 55px);
+
+                    body := BarText {
+                        width: 100%;
+                        height: 100%;
+                        text: root.notification.body;
+                        wrap: word-wrap;
+                        vertical-alignment: top;
+                        overflow: elide;
+                        color: Theme.text-muted;
+                        font-size: 14px;
                     }
                 }
 
-                BarText {
-                    text: root.notification.time;
-                    color: Theme.text-muted;
-                    font-size: 13px;
-                    // Makes room for the cross.
-                    opacity: root.hovered ? 0 : 1;
-                }
-            }
+                if root.notification.actions.length > 0: Rectangle {
+                    height: root.action-rows * 28px + 4px;
 
-            if root.notification.summary != "": BarText {
-                text: root.notification.summary;
-                overflow: elide;
-                color: Theme.text;
-                font-size: 17px;
-            }
+                    for action[i] in root.notification.actions: SlantedButton {
+                        private property <length> pitch: (parent.width + 2px) / root.action-columns;
 
-            if root.notification.body != "": Rectangle {
-                // At most three lines.
-                height: min(body.preferred-height, 55px);
-
-                body := BarText {
-                    width: 100%;
-                    height: 100%;
-                    text: root.notification.body;
-                    wrap: word-wrap;
-                    vertical-alignment: top;
-                    overflow: elide;
-                    color: Theme.text-muted;
-                    font-size: 14px;
+                        x: mod(i, 3) * self.pitch;
+                        y: 10px + floor(i / 3) * 28px;
+                        width: self.pitch - 2px;
+                        text: action;
+                        clicked => { root.invoked(i); }
+                    }
                 }
             }
         }
-    }
 
-    dismiss := ClickArea {
-        x: root.width - self.width;
-        y: 0px;
-        width: 42px;
-        height: 36px;
-        accessible-label: "Dismiss";
-        clicked => { root.dismissed(); }
+        dismiss := ClickArea {
+            x: root.width - self.width;
+            y: 0px;
+            width: 42px;
+            height: 36px;
+            accessible-label: "Dismiss";
+            clicked => { root.dismissed(); }
 
-        Path {
-            width: 10px;
-            height: 10px;
-            viewbox-width: 10;
-            viewbox-height: 10;
-            commands: "M 1 1 L 9 9 M 9 1 L 1 9";
-            stroke: dismiss.has-hover ? Theme.red : Theme.text;
-            stroke-width: 2px;
-            opacity: root.hovered ? 1 : 0;
-        }
-    }
+            Path {
+                width: 10px;
+                height: 10px;
+                viewbox-width: 10;
+                viewbox-height: 10;
+                commands: "M 1 1 L 9 9 M 9 1 L 1 9";
+                stroke: dismiss.has-hover ? Theme.red : Theme.text;
+                stroke-width: 2px;
+                opacity: root.hovered ? 1 : 0;
+            }
+        }    }
 }
 
 // Lists the notifications, newest first. Its height is set by the panel.
@@ -319,6 +351,10 @@ export component NotificationCenter inherits Window {
     in property <bool> do-not-disturb;
     in property <float> reveal: 1;
     callback dismissed(int);
+    // Requests the default action.
+    callback opened(int);
+    // Receives the notification and its action.
+    callback invoked(int, int);
     callback cleared;
     callback toggle-do-not-disturb;
 
@@ -447,6 +483,8 @@ export component NotificationCenter inherits Window {
                     for notification[i] in root.notifications: NotificationCard {
                         notification: notification;
                         dismissed => { root.dismissed(i); }
+                        opened => { root.opened(i); }
+                        invoked(action) => { root.invoked(i, action); }
                     }
                 }
             }

@@ -116,6 +116,8 @@ enum UiEvent {
     SelectDesktop(i32),
     /// Contains the position in the list.
     DismissNotification(usize),
+    /// The notification and its action, or `None` for the default action.
+    InvokeNotification(usize, Option<usize>),
     ClearNotifications,
     ToggleDoNotDisturb,
     MenuBack,
@@ -325,6 +327,22 @@ impl Ui {
                 }
             }
         });
+        self.notifications.on_opened({
+            let events = events.clone();
+            move |index| {
+                if let Ok(index) = usize::try_from(index) {
+                    emit(&events, UiEvent::InvokeNotification(index, None));
+                }
+            }
+        });
+        self.notifications.on_invoked({
+            let events = events.clone();
+            move |index, action| {
+                if let (Ok(index), Ok(action)) = (usize::try_from(index), usize::try_from(action)) {
+                    emit(&events, UiEvent::InvokeNotification(index, Some(action)));
+                }
+            }
+        });
         self.notifications.on_cleared({
             let events = events.clone();
             move || emit(&events, UiEvent::ClearNotifications)
@@ -462,8 +480,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         .handle()
         .insert_source(notification_source, |event, _, panel: &mut Panel| {
             if let ChannelEvent::Msg(update) = event {
-                if let notifications::Update::DoNotDisturb(is_silent) = update {
-                    panel.do_not_disturb = is_silent;
+                if let notifications::Update::Service { do_not_disturb, .. } = update {
+                    panel.do_not_disturb = do_not_disturb;
                 }
                 let scales = panel.bars.iter().map(|bar| bar.surface.scale);
                 panel.history.apply(update, scales.max().unwrap_or(1));
@@ -1193,6 +1211,19 @@ impl Panel {
                     let key = self.history.dismiss(index);
                     self.announce_dismissed(key);
                 }
+                UiEvent::InvokeNotification(index, action) => {
+                    if let Some(request) = self.history.invoke(index, action) {
+                        // Makes way for the window that the application may open. The
+                        // notification disappears once its service has closed it.
+                        if !matches!(
+                            request,
+                            notifications::Request::Invoke { resident: true, .. }
+                        ) {
+                            self.close_popup();
+                        }
+                        self.request_notifications(request);
+                    }
+                }
                 UiEvent::ClearNotifications => {
                     let keys = self.history.clear();
                     self.announce_dismissed(keys);
@@ -1252,7 +1283,7 @@ impl Panel {
         self.overlay = Some(NOTIFICATIONS);
         self.history.open();
         self.show_notifications();
-        self.request_notifications(notifications::Request::ReadDoNotDisturb);
+        self.request_notifications(notifications::Request::Refresh);
         self.open_popup(
             id,
             self.ui.notifications_window.clone(),
@@ -1987,6 +2018,44 @@ mod tests {
             events.try_iter().collect::<Vec<_>>(),
             [UiEvent::SelectDesktop(12)]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn notification_actions_can_be_used() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
+        let (width, height) = NOTIFICATIONS_SIZE;
+        let window = &ui.notifications_window.window;
+        // Clicks everywhere along a vertical line through the only card.
+        let clicked_at = |x| {
+            render(window, width, height);
+            for y in (112..300).step_by(3) {
+                click(window, x, y as f32);
+            }
+            let mut events: Vec<_> = events.try_iter().collect();
+            events.dedup();
+            events
+        };
+        let open = || UiEvent::InvokeNotification(0, None);
+        let action = |index| UiEvent::InvokeNotification(0, Some(index));
+
+        let mut history = notifications::tests::history_with_actions();
+        history.show(&ui.notifications);
+        assert_eq!(clicked_at(160.0), [open(), action(0), open()]);
+        assert_eq!(clicked_at(340.0), [open(), action(1), open()]);
+
+        // Nothing is offered that the service would not carry out.
+        history.apply(
+            notifications::Update::Service {
+                do_not_disturb: false,
+                invokable: None,
+            },
+            1,
+        );
+        history.show(&ui.notifications);
+        assert_eq!(clicked_at(160.0), []);
         Ok(())
     }
 

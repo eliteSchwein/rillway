@@ -9,9 +9,13 @@ use std::{
 };
 
 use chrono::{DateTime, Local};
-use slint::{Image, ModelRc};
+use slint::{Image, ModelRc, SharedString};
 use zbus::{
-    blocking::{Connection, MessageIterator, connection::Builder, fdo::MonitoringProxy},
+    blocking::{
+        Connection, MessageIterator,
+        connection::Builder,
+        fdo::{DBusProxy, MonitoringProxy},
+    },
     fdo::RequestNameFlags,
     message::{Message, Type},
     object_server::SignalEmitter,
@@ -46,6 +50,11 @@ type NotifyArguments = (
     i32,
 );
 
+/// The action for a click on the notification itself.
+const DEFAULT_ACTION: &str = "default";
+/// Needs a text field, which Rillway does not have.
+const REPLY_ACTION: &str = "inline-reply";
+
 /// Identifies a notification. Every service counts on its own.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Key {
@@ -61,23 +70,45 @@ pub(crate) struct Notification {
     summary: String,
     body: String,
     critical: bool,
+    /// Whether a click on the notification itself does something.
+    has_default_action: bool,
+    /// The other ones.
+    actions: Vec<Action>,
+    /// Stays after an action was used.
+    resident: bool,
     time: DateTime<Local>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Action {
+    identifier: String,
+    label: String,
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Update {
     Shown(Key, Notification),
     Closed(Key),
-    DoNotDisturb(bool),
+    Service {
+        do_not_disturb: bool,
+        /// The unique bus name of the current service, if Rillway can use its actions.
+        invokable: Option<String>,
+    },
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Request {
     /// Tells the application that its notification was dismissed.
     Dismissed(Key),
+    /// Contains the identifier of the action.
+    Invoke {
+        key: Key,
+        action: String,
+        resident: bool,
+    },
     SetDoNotDisturb(bool),
     /// Asks the other shell again, because it can also be changed there.
-    ReadDoNotDisturb,
+    Refresh,
 }
 
 /// Follows all notifications until `publish` returns false.
@@ -188,7 +219,7 @@ impl Watcher {
 
     /// Returns `None` for notifications that are not meant to be kept.
     fn read(&mut self, arguments: NotifyArguments) -> Option<Notification> {
-        let (application, _, icon, summary, body, _, hints, _) = arguments;
+        let (application, _, icon, summary, body, actions, hints, _) = arguments;
         if hint(&hints, "transient") == Some(true) {
             return None;
         }
@@ -205,12 +236,16 @@ impl Watcher {
                     .find_map(|name| self.icons.find_name(name.trim_start_matches("file://")))
                     .map(Icon::File)
             });
+        let (has_default_action, actions) = parse_actions(&actions);
         Some(Notification {
             application,
             icon,
             summary: plain_text(&summary),
             body: plain_text(&body),
             critical: hint::<u8>(&hints, "urgency") == Some(2),
+            has_default_action,
+            actions,
+            resident: hint(&hints, "resident") == Some(true),
             time: Local::now(),
         })
     }
@@ -226,6 +261,27 @@ fn hint<'a, T: TryFrom<&'a Value<'a>>>(
     key: &str,
 ) -> Option<T> {
     T::try_from(hints.get(key)?).ok()
+}
+
+/// Identifiers and labels alternate. Returns whether there is a default action, and the others.
+fn parse_actions(actions: &[String]) -> (bool, Vec<Action>) {
+    let (pairs, _) = actions.as_chunks::<2>();
+    let others = pairs
+        .iter()
+        .filter(|[identifier, _]| ![DEFAULT_ACTION, REPLY_ACTION].contains(&identifier.as_str()))
+        .map(|[identifier, label]| Action {
+            identifier: identifier.clone(),
+            label: if label.trim().is_empty() {
+                identifier.clone()
+            } else {
+                label.trim().to_owned()
+            },
+        })
+        .collect();
+    let has_default = pairs
+        .iter()
+        .any(|[identifier, _]| identifier == DEFAULT_ACTION);
+    (has_default, others)
 }
 
 /// Reads an image that was sent as raw pixels.
@@ -314,36 +370,79 @@ fn serve(requests: &Receiver<Request>, publish: impl Fn(Update) -> bool) -> zbus
     // Waits in line behind another shell and lets it take over again.
     connection.request_name_with_flags(SERVICE, RequestNameFlags::AllowReplacement.into())?;
     let own_name = connection.unique_name().map(ToString::to_string);
+    let bus = DBusProxy::new(&connection)?;
+    let owner = || {
+        let owner = bus.get_name_owner(SERVICE.try_into().ok()?).ok()?;
+        Some(owner.to_string())
+    };
+    let publish_status = |do_not_disturb| {
+        publish(Update::Service {
+            do_not_disturb,
+            invokable: owner()
+                .filter(|owner| Some(owner) == own_name.as_ref() || dank_has_plugin()),
+        })
+    };
     let mut is_silent = dank_do_not_disturb().unwrap_or(false);
-    if !publish(Update::DoNotDisturb(is_silent)) {
+    if !publish_status(is_silent) {
         return Ok(());
     }
+    let emit_closed = |id: u32| {
+        connection.emit_signal(
+            None::<&str>,
+            PATH,
+            SERVICE,
+            "NotificationClosed",
+            &(id, DISMISSED),
+        )
+    };
     for request in requests {
         match request {
             // Other services manage their notifications themselves.
-            Request::Dismissed(key) if Some(&key.service) == own_name.as_ref() => {
-                connection.emit_signal(
-                    None::<&str>,
-                    PATH,
-                    SERVICE,
-                    "NotificationClosed",
-                    &(key.id, DISMISSED),
-                )?;
+            Request::Dismissed(key) => {
+                if Some(&key.service) == own_name.as_ref() {
+                    emit_closed(key.id)?;
+                }
                 continue;
             }
-            Request::Dismissed(_) => continue,
+            Request::Invoke {
+                key,
+                action,
+                resident,
+            } => {
+                // After a restart, the service uses the same IDs for other notifications.
+                if owner().as_ref() != Some(&key.service) {
+                    eprintln!("rillway: the notification is no longer active");
+                } else if Some(&key.service) == own_name.as_ref() {
+                    connection.emit_signal(
+                        None::<&str>,
+                        PATH,
+                        SERVICE,
+                        "ActionInvoked",
+                        &(key.id, action),
+                    )?;
+                    if !resident {
+                        emit_closed(key.id)?;
+                    }
+                } else if !dank_invoke(key.id, &action) {
+                    eprintln!("rillway: DankMaterialShell could not run the action");
+                }
+                continue;
+            }
             Request::SetDoNotDisturb(wanted) => {
-                dank_call(if wanted {
-                    "enableDoNotDisturbIndefinitely"
-                } else {
-                    "disableDoNotDisturb"
-                });
+                dank_call(&[
+                    "notifications",
+                    if wanted {
+                        "enableDoNotDisturbIndefinitely"
+                    } else {
+                        "disableDoNotDisturb"
+                    },
+                ]);
                 // Shows what really happened, unless the other shell is not running.
                 is_silent = dank_do_not_disturb().unwrap_or(wanted);
             }
-            Request::ReadDoNotDisturb => is_silent = dank_do_not_disturb().unwrap_or(is_silent),
+            Request::Refresh => is_silent = dank_do_not_disturb().unwrap_or(is_silent),
         }
-        if !publish(Update::DoNotDisturb(is_silent)) {
+        if !publish_status(is_silent) {
             return Ok(());
         }
     }
@@ -352,12 +451,27 @@ fn serve(requests: &Receiver<Request>, publish: impl Fn(Update) -> bool) -> zbus
 
 /// Returns `None` unless DankMaterialShell, which shows the notifications then, is running.
 fn dank_do_not_disturb() -> Option<bool> {
-    dank_call("getDoNotDisturb")?.trim().parse().ok()
+    dank_call(&["notifications", "getDoNotDisturb"])?
+        .trim()
+        .parse()
+        .ok()
 }
 
-fn dank_call(function: &str) -> Option<String> {
+/// Whether the plugin in `dms-plugin` is enabled.
+fn dank_has_plugin() -> bool {
+    dank_call(&["rillway", "ping"]).is_some_and(|answer| answer.trim() == "ready")
+}
+
+fn dank_invoke(id: u32, action: &str) -> bool {
+    dank_call(&["rillway", "invoke", &id.to_string(), &format!("={action}")])
+        .is_some_and(|answer| answer.trim() == "ok")
+}
+
+/// The arguments start with the target and the function.
+fn dank_call(arguments: &[&str]) -> Option<String> {
     let output = Command::new("dms")
-        .args(["ipc", "call", "notifications", function])
+        .args(["ipc", "call"])
+        .args(arguments)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -409,7 +523,7 @@ impl Service {
     }
 
     fn get_capabilities(&self) -> Vec<&'static str> {
-        vec!["body", "icon-static", "persistence"]
+        vec!["actions", "body", "icon-static", "persistence"]
     }
 
     fn get_server_information(&self) -> (&'static str, &'static str, &'static str, &'static str) {
@@ -422,6 +536,13 @@ impl Service {
         id: u32,
         reason: u32,
     ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn action_invoked(
+        emitter: &SignalEmitter<'_>,
+        id: u32,
+        action_key: &str,
+    ) -> zbus::Result<()>;
 }
 
 /// The list in the notification center, newest first.
@@ -431,6 +552,8 @@ pub(crate) struct History {
     unread: usize,
     /// How many are marked as new, which they stay until the center is opened again.
     marked: usize,
+    /// The service whose actions can be used.
+    invokable: Option<String>,
 }
 
 struct Entry {
@@ -463,7 +586,7 @@ impl History {
                 self.marked = (self.marked + 1).min(self.entries.len());
             }
             Update::Closed(key) => self.remove(&key),
-            Update::DoNotDisturb(_) => {}
+            Update::Service { invokable, .. } => self.invokable = invokable,
         }
     }
 
@@ -492,6 +615,20 @@ impl History {
         self.unread = 0;
         self.marked = 0;
         self.entries.drain(..).map(|entry| entry.key).collect()
+    }
+
+    /// Returns the request that runs an action, or the default action for `None`.
+    pub(crate) fn invoke(&self, index: usize, action: Option<usize>) -> Option<Request> {
+        let entry = self.entries.get(index)?;
+        let action = match action {
+            Some(action) => &entry.notification.actions.get(action)?.identifier,
+            None => DEFAULT_ACTION,
+        };
+        Some(Request::Invoke {
+            key: entry.key.clone(),
+            action: action.to_owned(),
+            resident: entry.notification.resident,
+        })
     }
 
     /// Marks what has arrived since the last time. Called when the center opens.
@@ -527,7 +664,16 @@ impl History {
                 } else {
                     "%d-%m %H:%M"
                 };
+                let can_invoke = self.invokable.as_ref() == Some(&entry.key.service);
+                let actions: Vec<SharedString> = notification
+                    .actions
+                    .iter()
+                    .filter(|_| can_invoke)
+                    .map(|action| action.label.to_uppercase().into())
+                    .collect();
                 NotificationRow {
+                    can_open: can_invoke && notification.has_default_action,
+                    actions: ModelRc::from(actions.as_slice()),
                     application: notification.application.to_uppercase().into(),
                     summary: notification.summary.as_str().into(),
                     body: notification.body.as_str().into(),
@@ -561,9 +707,31 @@ pub(crate) mod tests {
                 summary: summary.into(),
                 body: "A longer text that needs more than one line to be shown completely".into(),
                 critical: false,
+                has_default_action: false,
+                actions: Vec::new(),
+                resident: false,
                 time: Local::now(),
             },
         )
+    }
+
+    /// A notification with a default action and two others, which can be used.
+    pub(crate) fn history_with_actions() -> History {
+        let mut history = History::default();
+        let Update::Shown(key, mut notification) = shown(7, "Hello") else {
+            unreachable!();
+        };
+        history.apply(
+            Update::Service {
+                do_not_disturb: false,
+                invokable: Some(key.service.clone()),
+            },
+            1,
+        );
+        let actions = ["default", "Open", "yes", "Accept", "no", "Decline"].map(String::from);
+        (notification.has_default_action, notification.actions) = parse_actions(&actions);
+        history.apply(Update::Shown(key, notification), 1);
+        history
     }
 
     fn summaries(history: &History) -> Vec<&str> {
@@ -644,6 +812,36 @@ pub(crate) mod tests {
         assert_eq!(watcher.handle(&closed(1)?), None);
         assert_eq!(watcher.handle(&closed(2)?), Some(Update::Closed(key)));
         Ok(())
+    }
+
+    #[test]
+    fn actions_are_read() {
+        let read = |actions: &[&str]| {
+            let actions: Vec<_> = actions.iter().map(ToString::to_string).collect();
+            let (has_default, others) = parse_actions(&actions);
+            let labels: Vec<_> = others.into_iter().map(|action| action.label).collect();
+            (has_default, labels)
+        };
+        assert_eq!(read(&[]), (false, vec![]));
+        // The last one lacks its label.
+        assert_eq!(
+            read(&["a", " One ", "default", "", "b", "", "c"]),
+            (true, vec!["One".into(), "b".into()])
+        );
+        assert_eq!(read(&["inline-reply", "Reply"]), (false, vec![]));
+    }
+
+    #[test]
+    fn actions_belong_to_their_notification() {
+        let history = history_with_actions();
+        let identifier = |index, action| match history.invoke(index, action) {
+            Some(Request::Invoke { key, action, .. }) => Some((key.id, action)),
+            _ => None,
+        };
+        assert_eq!(identifier(0, None), Some((7, "default".into())));
+        assert_eq!(identifier(0, Some(1)), Some((7, "no".into())));
+        assert_eq!(identifier(0, Some(2)), None);
+        assert_eq!(identifier(1, None), None);
     }
 
     #[test]
