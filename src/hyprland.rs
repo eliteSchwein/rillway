@@ -60,6 +60,7 @@ struct Window {
 #[derive(Debug, PartialEq)]
 pub(crate) struct FocusedWindow<'a> {
     pub(crate) name: &'a str,
+    pub(crate) class: &'a str,
     pub(crate) icon: Option<&'a Path>,
 }
 
@@ -126,6 +127,7 @@ impl State {
             .find_map(|name| name.lines().map(str::trim).find(|line| !line.is_empty()))?;
         Some(FocusedWindow {
             name,
+            class: &window.class,
             icon: window.icon.as_deref(),
         })
     }

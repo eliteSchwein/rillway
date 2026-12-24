@@ -88,12 +88,6 @@ pub(crate) fn show_desktops(bar: &TopBar, state: &State, monitor: &str) {
     if !bar.get_desktops().iter().eq(desktops.iter().cloned()) {
         bar.set_desktops(ModelRc::from(desktops.as_slice()));
     }
-    let window = state.focused_window(monitor);
-    bar.set_window_focused(window.is_some());
-    // Otherwise keeps the name, which is still visible while it disappears.
-    if let Some(window) = window {
-        bar.set_focused_window(window.name.into());
-    }
 }
 
 fn percent(value: i32) -> SharedString {

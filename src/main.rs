@@ -1,5 +1,6 @@
 mod apps;
 mod controls;
+mod focus;
 mod gpu;
 mod hyprland;
 mod icons;

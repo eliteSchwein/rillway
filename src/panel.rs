@@ -1,7 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
     error::Error,
-    path::PathBuf,
     rc::Rc,
     sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant},
@@ -15,7 +14,8 @@ use calloop_wayland_source::WaylandSource;
 use slint::{
     ComponentHandle, LogicalPosition, PhysicalSize,
     platform::{
-        Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent, set_platform,
+        Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
+        duration_until_next_timer_update, set_platform,
         software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType},
         update_timers_and_animations,
     },
@@ -58,8 +58,8 @@ use wayland_client::{
 
 use crate::{
     Cursor, Overlay, TopBar, TrayMenu, controls,
+    focus::FocusView,
     hyprland::{self, State},
-    icons,
     status::Status,
     system::{self, Action, Snapshot},
     tray::{self, Request, Update},
@@ -368,6 +368,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let mut next_update = Instant::now() + Duration::from_secs(1);
     loop {
         let mut timeout = next_update.saturating_duration_since(Instant::now());
+        if let Some(timer) = duration_until_next_timer_update() {
+            timeout = timeout.min(timer);
+        }
         if panel.needs_animation_step() {
             timeout = timeout.min(ANIMATION_STEP);
         }
@@ -549,8 +552,7 @@ struct Bar {
     output_name: String,
     ui: TopBar,
     surface: SlintSurface,
-    /// The file and scale of the shown application icon, to load it only when it changes.
-    app_icon: Option<(PathBuf, u32)>,
+    focus: FocusView,
 }
 
 impl Bar {
@@ -559,20 +561,8 @@ impl Bar {
         // The number of desktops can change.
         self.update_input_region(compositor);
 
-        // Without a focused window, the previous icon is still visible while it disappears.
-        let Some(window) = state.focused_window(&self.output_name) else {
-            return;
-        };
-        let icon = window
-            .icon
-            .map(|path| (path.to_owned(), self.surface.scale));
-        if icon != self.app_icon {
-            let image = icon.as_ref().and_then(|(path, scale)| {
-                icons::load(&tray::Icon::File(path.clone()), tray_ui::ICON_SIZE * scale)
-            });
-            self.ui.set_focused_icon(image.unwrap_or_default());
-            self.app_icon = icon;
-        }
+        let window = state.focused_window(&self.output_name);
+        self.focus.show(&self.ui, window, self.surface.scale);
     }
 
     fn show_tray(&self, items: &[tray::Item], compositor: &CompositorState) {
@@ -728,7 +718,7 @@ impl Panel {
             output,
             ui: contents.bar,
             surface: SlintSurface::new(layer, contents.window),
-            app_icon: None,
+            focus: FocusView::default(),
         };
         bar.show_desktops(&self.desktops, &self.compositor);
         bar.show_tray(&self.tray_items, &self.compositor);
@@ -1347,7 +1337,7 @@ mod tests {
     use super::*;
 
     const BAR: BarId = BarId(7);
-    use crate::{DesktopCell, system::Wifi};
+    use crate::{DesktopCell, hyprland::FocusedWindow, system::Wifi};
     use slint::ModelRc;
 
     #[test]
@@ -1388,7 +1378,7 @@ mod tests {
 
     /// Lets all hover and highlight animations finish.
     fn settle(window: &MinimalSoftwareWindow) {
-        std::thread::sleep(Duration::from_millis(350));
+        std::thread::sleep(Duration::from_millis(400));
         update_timers_and_animations();
         // Slint notices the end of an animation while drawing.
         let size = window.size();
@@ -1729,6 +1719,48 @@ mod tests {
         assert!(first > (closed + open) / 2, "{closed} {first} {open}");
         settle(window);
         assert_eq!(end(), closed);
+        Ok(())
+    }
+
+    #[test]
+    fn another_application_waits_until_the_previous_one_is_gone() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let bar = &ui.new_bar()?.bar;
+        let mut focus = FocusView::default();
+        let window = |name, class| {
+            Some(FocusedWindow {
+                name,
+                class,
+                icon: None,
+            })
+        };
+        let wait = || {
+            std::thread::sleep(Duration::from_millis(150));
+            update_timers_and_animations();
+        };
+        focus.show(bar, window("one", "editor"), 1);
+        assert_eq!(bar.get_focused_window(), "one");
+        // The same application only changed its title.
+        focus.show(bar, window("two", "editor"), 1);
+        assert_eq!(bar.get_focused_window(), "two");
+        assert!(!bar.get_window_switching());
+
+        focus.show(bar, window("three", "browser"), 1);
+        focus.show(bar, window("four", "browser"), 1);
+        assert_eq!(bar.get_focused_window(), "two");
+        assert!(bar.get_window_switching());
+        wait();
+        assert_eq!(bar.get_focused_window(), "four");
+        assert!(!bar.get_window_switching());
+
+        // Losing the focus meanwhile cancels the change.
+        focus.show(bar, window("five", "editor"), 1);
+        focus.show(bar, None, 1);
+        wait();
+        assert_eq!(bar.get_focused_window(), "four");
+        assert!(!bar.get_window_focused() && !bar.get_window_switching());
+        focus.show(bar, window("six", "editor"), 1);
+        assert_eq!(bar.get_focused_window(), "six");
         Ok(())
     }
 
