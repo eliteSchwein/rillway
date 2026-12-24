@@ -53,7 +53,7 @@ use smithay_client_toolkit::{
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop,
     globals::registry_queue_init,
-    protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+    protocol::{wl_callback, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
 };
 
 use crate::{
@@ -345,6 +345,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let switcher = hyprland::start(move |state| desktop_updates.send(state).is_ok())?;
 
     let mut panel = Panel {
+        connection: connection.clone(),
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
         seats: SeatState::new(&globals, &qh),
@@ -634,6 +635,9 @@ struct Overview {
     pictures: Vec<PendingPicture>,
 }
 
+/// The workspace to switch to as soon as the compositor has handled all previous requests.
+struct SwitchAfterSync(i32);
+
 /// A picture that is being taken, and where to show it.
 struct PendingPicture {
     capture: Capture,
@@ -730,6 +734,7 @@ impl Pointer {
 }
 
 struct Panel {
+    connection: Connection,
     registry: RegistryState,
     outputs: OutputState,
     seats: SeatState,
@@ -1065,12 +1070,12 @@ impl Panel {
                         .take_if(|hovered| hovered.bar == bar && hovered.workspace == workspace);
                 }
                 UiEvent::SelectDesktop(workspace) => {
-                    if let Some(switcher) = &self.switcher
-                        && switcher.send(workspace).is_err()
-                    {
-                        eprintln!("rillway: the desktop switcher has stopped");
-                    }
                     self.close_popup();
+                    // Closing returns the keyboard to the last window, which shows its desktop
+                    // again. The switch has to wait until the compositor is done with that.
+                    self.connection
+                        .display()
+                        .sync(&self.qh, SwitchAfterSync(workspace));
                 }
                 UiEvent::MenuBack => {
                     if let Some(menu) = &mut self.menu {
@@ -1634,6 +1639,24 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Panel {
         } = event
         {
             panel.close_popup();
+        }
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, SwitchAfterSync> for Panel {
+    fn event(
+        panel: &mut Self,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        SwitchAfterSync(workspace): &SwitchAfterSync,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event
+            && let Some(switcher) = &panel.switcher
+            && switcher.send(*workspace).is_err()
+        {
+            eprintln!("rillway: the desktop switcher has stopped");
         }
     }
 }
