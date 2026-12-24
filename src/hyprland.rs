@@ -118,6 +118,13 @@ pub(crate) struct Desktop {
     pub(crate) occupied: bool,
 }
 
+impl Desktop {
+    /// The workspace of another desktop on the same monitor.
+    pub(crate) fn sibling(&self, number: i32) -> i32 {
+        self.workspace - self.number + number
+    }
+}
+
 impl State {
     fn monitor(&self, name: &str) -> Option<&Monitor> {
         self.monitors.iter().find(|monitor| monitor.name == name)
@@ -167,6 +174,16 @@ impl State {
             class: &window.class,
             icon: window.icon.as_deref(),
         })
+    }
+
+    /// The names of all monitors from left to right, which is also the order of their workspaces.
+    pub(crate) fn monitor_names(&self) -> Vec<&str> {
+        let mut monitors: Vec<&Monitor> = self.monitors.iter().collect();
+        monitors.sort_by(|a, b| a.x.total_cmp(&b.x));
+        monitors
+            .into_iter()
+            .map(|monitor| monitor.name.as_str())
+            .collect()
     }
 
     /// In logical pixels.

@@ -1773,7 +1773,10 @@ mod tests {
         let (width, height) = view.window_size();
         let window = &ui.overview_window.window;
         render(window, width, height);
-        click(window, 14.0 + 370.0 + 100.0, 150.0);
+        // The middle of the second row, below the title and the names of the monitors.
+        let rows = ui.overview.get_desktops().row_count() as f32;
+        let row = (height as f32 - 57.0) / rows;
+        click(window, width as f32 / 2.0, 57.0 + 1.5 * row);
         assert_eq!(
             events.try_iter().collect::<Vec<_>>(),
             [UiEvent::SelectDesktop(12)]

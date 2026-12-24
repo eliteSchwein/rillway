@@ -4,18 +4,25 @@ use std::path::PathBuf;
 
 use slint::{Image, Model, ModelRc};
 
-use crate::{DesktopOverview, DesktopPreview, OverviewDesktop, PreviewTile, hyprland::State};
+use crate::{
+    DesktopOverview, DesktopPreview, OverviewDesktop, OverviewScreen, PreviewTile, hyprland::State,
+};
 
 const HEADER_HEIGHT: u32 = 30;
 const PREVIEW_WIDTH: u32 = 480;
 /// The space around the desktop.
 const PREVIEW_MARGIN: u32 = 6;
 
-const CARD_WIDTH: u32 = 360;
-const LABEL_HEIGHT: u32 = 24;
-const COLUMNS: u32 = 5;
-const CARD_GAP: u32 = 10;
+/// The width of the widest monitor, if there is enough room.
+const SCREEN_WIDTH: f32 = 360.0;
+/// The space for the number of a desktop.
+const LABEL_WIDTH: u32 = 48;
+/// The height of the line with the names of the monitors.
+const NAMES_HEIGHT: u32 = 20;
+const OVERVIEW_GAP: u32 = 10;
 const OVERVIEW_MARGIN: u32 = 14;
+/// The part of a monitor that is left for bars.
+const RESERVED_HEIGHT: u32 = 100;
 
 /// A desktop scaled to a given width.
 #[derive(Debug, PartialEq)]
@@ -168,53 +175,121 @@ impl PreviewView {
     }
 }
 
-/// All desktops of a monitor.
+/// All desktops, each across all monitors.
 #[derive(Debug, PartialEq)]
 pub(crate) struct OverviewView {
-    /// The size of each miniature.
-    size: (u32, u32),
-    cards: Vec<Card>,
+    rows: Vec<Row>,
 }
 
 #[derive(Debug, PartialEq)]
-struct Card {
+struct Row {
     number: i32,
+    /// The workspace on the monitor that shows the overview. The others follow it.
     workspace: i32,
     active: bool,
+    screens: Vec<Screen>,
+}
+
+/// The part of a desktop on one monitor.
+#[derive(Debug, PartialEq)]
+struct Screen {
+    monitor: String,
+    x: u32,
     miniature: Miniature,
 }
 
 impl OverviewView {
-    /// Returns `None` if the monitor has no desktops.
+    /// Returns `None` if the monitor that shows the overview has no desktops.
     pub(crate) fn new(state: &State, monitor: &str) -> Option<Self> {
-        let (monitor_width, _) = state.monitor_size(monitor)?;
-        let spacing = 2 * OVERVIEW_MARGIN + (COLUMNS - 1) * CARD_GAP;
-        // Small monitors get smaller cards.
-        let room = (monitor_width as u32).saturating_sub(spacing) / COLUMNS;
-        let width = room.clamp(1, CARD_WIDTH);
-        let cards: Vec<Card> = state
-            .desktops(monitor)
+        let (room_width, room_height) = state.monitor_size(monitor)?;
+        // The name, size and desktops of each monitor.
+        let monitors: Vec<_> = state
+            .monitor_names()
             .into_iter()
-            .filter_map(|desktop| {
-                Some(Card {
-                    number: desktop.number,
-                    workspace: desktop.workspace,
-                    active: desktop.active,
-                    miniature: Miniature::new(state, monitor, desktop.workspace, width)?,
+            .filter_map(|name| {
+                let desktops = state.desktops(name);
+                (!desktops.is_empty()).then_some((name, state.monitor_size(name)?, desktops))
+            })
+            .collect();
+        let (_, _, own) = monitors.iter().find(|(name, ..)| *name == monitor)?;
+
+        // A desktop is in use if it is on any monitor.
+        let mut numbers: Vec<i32> = monitors
+            .iter()
+            .flat_map(|(_, _, desktops)| desktops.iter().map(|desktop| desktop.number))
+            .collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+
+        let count = numbers.len() as u32;
+        let gaps = (monitors.len() as u32 - 1) * OVERVIEW_GAP;
+        let width_left = room_width - (2 * OVERVIEW_MARGIN + LABEL_WIDTH + gaps) as f32;
+        let height_left = room_height - (RESERVED_HEIGHT + Self::height(count, 0)) as f32;
+        let widths = monitors.iter().map(|(_, size, _)| size.0);
+        let heights = monitors.iter().map(|(_, size, _)| size.1);
+        // The same for all monitors, so that their sizes can be compared.
+        let scale = (SCREEN_WIDTH / widths.clone().fold(1.0, f32::max))
+            .min(width_left / widths.sum::<f32>())
+            .min(height_left / count as f32 / heights.fold(1.0, f32::max));
+        if scale <= 0.0 {
+            return None;
+        }
+
+        let rows = numbers
+            .into_iter()
+            .filter_map(|number| {
+                let mut x = 0;
+                let mut screens = Vec::new();
+                for (name, size, desktops) in &monitors {
+                    // Rounding down keeps the sum within the room.
+                    let width = ((size.0 * scale) as u32).max(1);
+                    let workspace = desktops.first()?.sibling(number);
+                    screens.push(Screen {
+                        monitor: (*name).to_owned(),
+                        x,
+                        miniature: Miniature::new(state, name, workspace, width)?,
+                    });
+                    x += width + OVERVIEW_GAP;
+                }
+                Some(Row {
+                    number,
+                    workspace: own.first()?.sibling(number),
+                    active: own
+                        .iter()
+                        .any(|desktop| desktop.number == number && desktop.active),
+                    screens,
                 })
             })
             .collect();
-        let size = cards.first()?.miniature.size;
-        Some(Self { size, cards })
+        Some(Self { rows })
+    }
+
+    /// The height of the window for a number of rows.
+    fn height(rows: u32, row_height: u32) -> u32 {
+        let gaps = rows.saturating_sub(1) * OVERVIEW_GAP;
+        HEADER_HEIGHT + NAMES_HEIGHT + rows * row_height + gaps + OVERVIEW_MARGIN * 3 / 2
+    }
+
+    fn row_height(&self) -> u32 {
+        self.screens()
+            .map(|screen| screen.miniature.size.1)
+            .max()
+            .unwrap_or_default()
+    }
+
+    /// The screens of any row, because their sizes are the same in all of them.
+    fn screens(&self) -> impl Iterator<Item = &Screen> {
+        self.rows.iter().take(1).flat_map(|row| &row.screens)
     }
 
     pub(crate) fn window_size(&self) -> (u32, u32) {
-        let count = self.cards.len() as u32;
-        let (columns, rows) = (count.min(COLUMNS), count.div_ceil(COLUMNS));
-        let length = |count: u32, card: u32| count * (card + CARD_GAP) - CARD_GAP;
+        let width = self
+            .screens()
+            .last()
+            .map_or(0, |screen| screen.x + screen.miniature.size.0);
         (
-            length(columns, self.size.0) + 2 * OVERVIEW_MARGIN,
-            HEADER_HEIGHT + length(rows, LABEL_HEIGHT + self.size.1) + 2 * OVERVIEW_MARGIN,
+            2 * OVERVIEW_MARGIN + LABEL_WIDTH + width,
+            Self::height(self.rows.len() as u32, self.row_height()),
         )
     }
 
@@ -222,24 +297,36 @@ impl OverviewView {
     pub(crate) fn show(&self, overview: &DesktopOverview) -> Vec<Picture> {
         let mut pictures = Vec::new();
         let desktops: Vec<OverviewDesktop> = self
-            .cards
+            .rows
             .iter()
-            .map(|card| {
-                let tiles = card.miniature.tiles();
-                pictures.extend(card.miniature.pictures(&tiles));
+            .map(|row| {
+                let screens: Vec<OverviewScreen> = row
+                    .screens
+                    .iter()
+                    .map(|screen| {
+                        let tiles = screen.miniature.tiles();
+                        pictures.extend(screen.miniature.pictures(&tiles));
+                        OverviewScreen {
+                            x: screen.x as f32,
+                            width: screen.miniature.size.0 as f32,
+                            height: screen.miniature.size.1 as f32,
+                            monitor: screen.monitor.as_str().into(),
+                            tiles,
+                        }
+                    })
+                    .collect();
                 OverviewDesktop {
-                    number: card.number,
-                    workspace: card.workspace,
-                    active: card.active,
-                    tiles,
+                    number: row.number,
+                    workspace: row.workspace,
+                    active: row.active,
+                    screens: ModelRc::from(screens.as_slice()),
                 }
             })
             .collect();
-        overview.set_columns(COLUMNS as i32);
-        overview.set_card_width(self.size.0 as f32);
-        overview.set_card_height((LABEL_HEIGHT + self.size.1) as f32);
-        overview.set_label_height(LABEL_HEIGHT as f32);
-        overview.set_gap(CARD_GAP as f32);
+        overview.set_row_height(self.row_height() as f32);
+        overview.set_label_width(LABEL_WIDTH as f32);
+        overview.set_names_height(NAMES_HEIGHT as f32);
+        overview.set_gap(OVERVIEW_GAP as f32);
         overview.set_header_height(HEADER_HEIGHT as f32);
         overview.set_margin(OVERVIEW_MARGIN as f32);
         overview.set_desktops(ModelRc::from(desktops.as_slice()));
@@ -291,54 +378,55 @@ mod tests {
     }
 
     #[test]
-    fn overview_contains_all_desktops_of_a_monitor() {
+    fn overview_rows_span_all_monitors() {
         let state = state();
         let view = OverviewView::new(&state, "DP-5").unwrap();
-        let expected: Vec<_> = state
-            .desktops("DP-5")
-            .iter()
-            .map(|desktop| (desktop.number, desktop.workspace, desktop.active))
-            .collect();
-        let cards: Vec<_> = view
-            .cards
-            .iter()
-            .map(|card| (card.number, card.workspace, card.active))
-            .collect();
-        assert!(cards.len() >= 5);
-        assert_eq!(cards, expected);
+        let monitors = state.monitor_names();
+        // Number 8 is active on another monitor, and number 10 has a window on this one.
+        let numbers: Vec<_> = view.rows.iter().map(|row| row.number).collect();
+        assert_eq!(numbers, [1, 2, 3, 4, 5, 8, 10]);
+        for row in &view.rows {
+            assert_eq!(row.workspace, 10 + row.number);
+            assert_eq!(row.active, row.workspace == 13);
+            let shown = row.screens.iter().map(|screen| screen.monitor.as_str());
+            assert!(
+                shown.eq(monitors
+                    .iter()
+                    .copied()
+                    .filter(|name| !state.desktops(name).is_empty()))
+            );
+        }
         // Visible and empty desktops are included as well.
         let windows: Vec<_> = view
-            .cards
+            .rows
             .iter()
-            .map(|card| card.miniature.windows.len())
+            .map(|row| {
+                let screens = row.screens.iter();
+                screens
+                    .filter(|screen| screen.monitor == "DP-5")
+                    .map(|screen| screen.miniature.windows.len())
+                    .sum::<usize>()
+            })
             .collect();
         assert_eq!(windows[..5], [0, 2, 1, 0, 0]);
         assert_eq!(OverviewView::new(&state, "unknown"), None);
     }
 
     #[test]
-    fn overview_fits_on_its_monitor() {
-        let miniature = || Miniature {
-            size: (360, 203),
-            windows: Vec::new(),
-        };
-        let cards = |count| OverviewView {
-            size: (360, 203),
-            cards: (1..=count)
-                .map(|number| Card {
-                    number,
-                    workspace: number,
-                    active: false,
-                    miniature: miniature(),
-                })
-                .collect(),
-        };
-        assert_eq!(cards(5).window_size(), (1868, 30 + 227 + 28));
-        // The sixth one starts another row.
-        assert_eq!(cards(6).window_size(), (1868, 30 + 2 * 227 + 10 + 28));
-
-        // 1080 pixels wide because it is rotated.
-        let small = OverviewView::new(&state(), "HDMI-A-3").unwrap();
-        assert!(small.window_size().0 <= 1080);
+    fn overview_fits_on_every_monitor() {
+        let state = state();
+        for monitor in state.monitor_names() {
+            let Some(view) = OverviewView::new(&state, monitor) else {
+                assert!(state.desktops(monitor).is_empty());
+                continue;
+            };
+            let (width, height) = view.window_size();
+            let room = state.monitor_size(monitor).unwrap();
+            assert!(width as f32 <= room.0, "{monitor}: {width} wide");
+            assert!(
+                (height + RESERVED_HEIGHT) as f32 <= room.1 + view.rows.len() as f32,
+                "{monitor}: {height} high"
+            );
+        }
     }
 }

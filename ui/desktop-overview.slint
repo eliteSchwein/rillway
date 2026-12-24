@@ -2,83 +2,82 @@ import { BarText, ClickArea, Theme } from "common.slint";
 import { DesktopTiles, PreviewTile, TileClock } from "desktop-tiles.slint";
 import { PopupFrame, Unfold } from "popup.slint";
 
+// The part of a desktop on one monitor.
+export struct OverviewScreen {
+    x: length,
+    width: length,
+    height: length,
+    monitor: string,
+    tiles: [PreviewTile],
+}
+
+// A desktop across all monitors.
 export struct OverviewDesktop {
     number: int,
     workspace: int,
     active: bool,
-    tiles: [PreviewTile],
+    screens: [OverviewScreen],
 }
 
-component DesktopCard inherits Rectangle {
+component DesktopRow inherits Rectangle {
     in property <OverviewDesktop> desktop;
-    in property <length> label-height;
+    in property <length> label-width;
     in property <duration> time;
     callback clicked;
 
-    private property <length> tab-width: min(name.preferred-width + 32px, root.width);
-    private property <color> tab-color: root.desktop.active || touch.has-hover ? Theme.red : Theme.outline;
+    private property <bool> highlighted: root.desktop.active || touch.has-hover;
+    private property <color> accent: root.highlighted ? Theme.red : Theme.outline;
 
-    animate tab-color { duration: Theme.hover-time; }
+    animate accent { duration: Theme.hover-time; }
 
     Path {
         x: 0px;
         y: 0px;
-        width: root.tab-width;
-        height: root.label-height;
+        width: root.label-width - 8px;
+        height: root.height;
         viewbox-width: self.width / 1px;
         viewbox-height: self.height / 1px;
-        commands: "M 0 0 L " + (self.width / 1px - 14) + " 0 L " + (self.width / 1px) + " " + (self.height / 1px) + " L 0 " + (self.height / 1px) + " Z";
-        fill: root.tab-color;
+        commands: "M 0 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px) + " " + (self.height / 1px - 12) + " L " + (self.width / 1px - 12) + " " + (self.height / 1px) + " L 0 " + (self.height / 1px) + " Z";
+        fill: root.accent;
     }
 
-    name := BarText {
-        x: 10px;
-        y: 0px;
-        width: root.tab-width - 24px;
-        height: root.label-height;
-        text: "DESKTOP " + root.desktop.number;
-        overflow: elide;
-        color: root.desktop.active || touch.has-hover ? Theme.ink : Theme.text;
-        font-size: 14px;
-        letter-spacing: 1px;
+    BarText {
+        x: 0px;
+        width: root.label-width - 8px;
+        height: 100%;
+        horizontal-alignment: center;
+        text: root.desktop.number;
+        color: root.highlighted ? Theme.ink : Theme.text;
+        font-size: min(28px, root.height * 0.5);
     }
 
-    if root.width >= root.tab-width + 70px: BarText {
-        x: root.tab-width;
-        y: 0px;
-        width: root.width - root.tab-width - 2px;
-        height: root.label-height;
-        horizontal-alignment: right;
-        text: root.desktop.active ? "ACTIVE" : "";
-        color: Theme.cyan;
-        font-size: 13px;
-        letter-spacing: 1px;
-    }
-
-    Rectangle {
-        y: root.label-height;
-        height: root.height - root.label-height;
+    for screen in root.desktop.screens: Rectangle {
+        x: root.label-width + screen.x;
+        // Smaller monitors stand on the same line as the others.
+        y: root.height - self.height;
+        width: screen.width;
+        height: screen.height;
         background: Theme.ink;
 
-        if root.desktop.tiles.length == 0: BarText {
+        if screen.tiles.length == 0 && screen.width >= 60px: BarText {
             horizontal-alignment: center;
             text: "EMPTY";
             color: Theme.text-muted.with-alpha(45%);
-            font-size: 14px;
+            font-size: 13px;
             letter-spacing: 2px;
         }
 
         DesktopTiles {
             width: 100%;
             height: 100%;
-            tiles: root.desktop.tiles;
+            tiles: screen.tiles;
             time: root.time;
         }
 
         Rectangle {
             background: Theme.red.with-alpha(touch.has-hover ? 14% : 0%);
             border-width: root.desktop.active ? 2px : 1px;
-            border-color: root.tab-color;
+            border-color: root.accent;
             animate background { duration: Theme.hover-time; }
         }
     }
@@ -89,14 +88,13 @@ component DesktopCard inherits Rectangle {
     }
 }
 
-// Shows all desktops of a screen. The panel sets the sizes, which depend on the screen.
+// Shows all desktops, one in each row. The panel sets the sizes, which depend on the monitors.
 export component DesktopOverview inherits Window {
     in property <string> overview-title;
     in property <[OverviewDesktop]> desktops;
-    in property <int> columns: 1;
-    in property <length> card-width;
-    in property <length> card-height;
-    in property <length> label-height;
+    in property <length> row-height;
+    in property <length> label-width;
+    in property <length> names-height;
     in property <length> gap;
     in property <length> header-height;
     in property <length> margin;
@@ -119,16 +117,29 @@ export component DesktopOverview inherits Window {
         PopupFrame {
             width: 100%;
             height: 100%;
-            cut: 16px;
+            cut: 12px;
             mirrored: true;
             popup-title: root.overview-title;
 
-            for desktop[i] in root.desktops: DesktopCard {
-                x: root.margin + mod(i, root.columns) * (root.card-width + root.gap);
-                y: root.header-height + root.margin + floor(i / root.columns) * (root.card-height + root.gap);
-                width: root.card-width;
-                height: root.card-height;
-                label-height: root.label-height;
+            // The monitors are the same in every row.
+            for screen in root.desktops[0].screens: BarText {
+                x: root.margin + root.label-width + screen.x;
+                y: root.header-height + 4px;
+                width: screen.width;
+                height: root.names-height;
+                text: screen.monitor;
+                overflow: elide;
+                color: Theme.text-muted;
+                font-size: 13px;
+                letter-spacing: 1px;
+            }
+
+            for desktop[i] in root.desktops: DesktopRow {
+                x: root.margin;
+                y: root.header-height + root.names-height + root.margin / 2 + i * (root.row-height + root.gap);
+                width: root.width - 2 * root.margin;
+                height: root.row-height;
+                label-width: root.label-width;
                 desktop: desktop;
                 time: clock.time;
                 clicked => { root.select-desktop(desktop.workspace); }
