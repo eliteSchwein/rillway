@@ -36,8 +36,6 @@ const SAMPLES: usize = 4;
 
 /// A picture that is being taken.
 pub(crate) struct Capture {
-    /// The address of the window.
-    pub(crate) window: String,
     frame: HyprlandToplevelExportFrameV1,
     /// The size of the picture.
     size: (u32, u32),
@@ -68,7 +66,7 @@ impl Drop for Capture {
 }
 
 impl Capture {
-    /// Returns `None` if the address is invalid.
+    /// `window` is its address. Returns `None` if that is invalid.
     pub(crate) fn start<D>(
         manager: &HyprlandToplevelExportManagerV1,
         qh: &QueueHandle<D>,
@@ -80,7 +78,6 @@ impl Capture {
     {
         let address = u64::from_str_radix(window.trim_start_matches("0x"), 16).ok()?;
         Some(Self {
-            window: window.to_owned(),
             // The protocol only uses the lower half of the address.
             frame: manager.capture_toplevel(0, address as u32, qh, ()),
             size,

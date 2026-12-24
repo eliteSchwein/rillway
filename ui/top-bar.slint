@@ -232,6 +232,7 @@ export component TopBar inherits Window {
     callback nudge-volume(int);
     // Receives the workspace.
     callback select-desktop(int);
+    callback toggle-overview();
     // Receives the workspace, whether the pointer is over it, and the middle of its cell.
     callback hover-desktop(int, bool, length);
     // The second argument is the middle of the icon.
@@ -367,6 +368,11 @@ export component TopBar inherits Window {
             enabled: i < root.desktops-shown;
             accessible-label: "Desktop " + desktop.number;
             clicked => { root.select-desktop(desktop.workspace); }
+            pressed-with(button) => {
+                if button == PointerEventButton.right {
+                    root.toggle-overview();
+                }
+            }
             changed has-hover => {
                 root.hover-desktop(desktop.workspace, self.has-hover, parent.x + parent.width / 2);
             }

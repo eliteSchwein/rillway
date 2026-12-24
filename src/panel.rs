@@ -12,7 +12,7 @@ use calloop::{
 };
 use calloop_wayland_source::WaylandSource;
 use slint::{
-    ComponentHandle, LogicalPosition, PhysicalSize,
+    ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize,
     platform::{
         Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
         duration_until_next_timer_update, set_platform,
@@ -57,7 +57,7 @@ use wayland_client::{
 };
 
 use crate::{
-    Cursor, DesktopPreview, Overlay, TopBar, TrayMenu,
+    Cursor, DesktopOverview, DesktopPreview, Overlay, TopBar, TrayMenu,
     capture::{
         Capture, Progress,
         protocol::{
@@ -68,7 +68,7 @@ use crate::{
     controls,
     focus::FocusView,
     hyprland::{self, State},
-    preview::PreviewView,
+    preview::{OverviewView, Picture, PreviewView, Tile},
     status::Status,
     system::{self, Action, Snapshot},
     tray::{self, Request, Update},
@@ -80,6 +80,7 @@ pub(crate) const APPS: &str = "APPS";
 pub(crate) const CONTROL_CENTER: &str = "CONTROL CENTER";
 pub(crate) const SYSTEM: &str = "SYSTEM";
 pub(crate) const CALENDAR: &str = "CALENDAR";
+const DESKTOPS: &str = "DESKTOPS";
 const OVERLAY_SIZE: (u32, u32) = (440, 444);
 const POPUP_GAP: i32 = 6;
 const OPEN_TIME: Duration = Duration::from_millis(220);
@@ -104,6 +105,8 @@ enum UiEvent {
     /// Contains the bar, the workspace and the middle of its cell.
     EnterDesktop(BarId, i32, f32),
     LeaveDesktop(BarId, i32),
+    /// Contains the workspace that was chosen in the overview.
+    SelectDesktop(i32),
     MenuBack,
 }
 
@@ -231,6 +234,7 @@ impl BarUi {
         self.bar.on_toggle_control_center(toggle(CONTROL_CENTER));
         self.bar.on_toggle_system(toggle(SYSTEM));
         self.bar.on_toggle_calendar(toggle(CALENDAR));
+        self.bar.on_toggle_overview(toggle(DESKTOPS));
         self.bar.on_hover_desktop({
             let events = events.clone();
             move |workspace, is_over, middle| {
@@ -254,6 +258,8 @@ struct Ui {
     menu_window: UiWindow,
     preview: DesktopPreview,
     preview_window: UiWindow,
+    overview: DesktopOverview,
+    overview_window: UiWindow,
 }
 
 impl Ui {
@@ -266,6 +272,9 @@ impl Ui {
         let menu_window = UiWindow::new(&menu, &windows)?;
         let preview = DesktopPreview::new()?;
         let preview_window = UiWindow::new(&preview, &windows)?;
+        let overview = DesktopOverview::new()?;
+        overview.set_overview_title(DESKTOPS.into());
+        let overview_window = UiWindow::new(&overview, &windows)?;
         Ok(Self {
             windows,
             overlay,
@@ -274,6 +283,8 @@ impl Ui {
             menu_window,
             preview,
             preview_window,
+            overview,
+            overview_window,
         })
     }
 
@@ -287,6 +298,10 @@ impl Ui {
         self.menu.on_back({
             let events = events.clone();
             move || emit(&events, UiEvent::MenuBack)
+        });
+        self.overview.on_select_desktop({
+            let events = events.clone();
+            move |workspace| emit(&events, UiEvent::SelectDesktop(workspace))
         });
         self.menu.on_selected({
             let events = events.clone();
@@ -353,6 +368,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         reveal: Reveal::default(),
         hovered: None,
         preview: None,
+        overview: None,
         click_catchers: Vec::new(),
         ui,
         ui_event_sender,
@@ -401,6 +417,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
                         panel.hovered = None;
                     }
                 }
+                panel.update_overview();
             }
         })
         .map_err(|error| error.error)?;
@@ -608,8 +625,19 @@ struct Preview {
     bar: BarId,
     view: PreviewView,
     left: i32,
-    /// The pictures of its windows that are still missing.
-    captures: Vec<Capture>,
+    pictures: Vec<PendingPicture>,
+}
+
+/// The contents of the popup that shows all desktops.
+struct Overview {
+    view: OverviewView,
+    pictures: Vec<PendingPicture>,
+}
+
+/// A picture that is being taken, and where to show it.
+struct PendingPicture {
+    capture: Capture,
+    tile: Tile,
 }
 
 /// The bar of one output.
@@ -727,6 +755,8 @@ struct Panel {
     reveal: Reveal,
     hovered: Option<Hovered>,
     preview: Option<Preview>,
+    /// Set while `popup` shows the desktops.
+    overview: Option<Overview>,
     /// One for each output while a popup is open.
     click_catchers: Vec<ClickCatcher>,
     ui: Ui,
@@ -870,6 +900,11 @@ impl Panel {
         if !self.reveal.is_moving() {
             self.closing = None;
         }
+        let is_overview_gone = self.overview.is_none() && self.closing.is_none();
+        if is_overview_gone && self.ui.overview.get_desktops().row_count() > 0 {
+            // Stops the animation of locked windows and frees the pictures.
+            self.ui.overview.set_desktops(ModelRc::default());
+        }
     }
 
     /// How long to wait until the hovered desktop may get a preview.
@@ -935,14 +970,9 @@ impl Panel {
                 preview.reveal.reopen();
             }
             if preview.view != view || preview.left != left {
-                view.show(&self.ui.preview);
-                preview.captures = start_captures(
-                    self.window_capture.as_ref(),
-                    &self.qh,
-                    &self.ui.preview,
-                    &view,
-                    scale,
-                );
+                let pictures = view.show(&self.ui.preview);
+                preview.pictures =
+                    take_pictures(self.window_capture.as_ref(), &self.qh, pictures, scale);
                 let layer = &preview.surface.layer;
                 layer.set_size(size.0, size.1);
                 layer.set_margin(POPUP_GAP, 0, 0, left);
@@ -955,7 +985,7 @@ impl Panel {
 
         // Released first because the window can only be shown once.
         self.preview = None;
-        view.show(&self.ui.preview);
+        let pictures = view.show(&self.ui.preview);
         self.ui.preview.set_reveal(0.0);
         let surface = self.compositor.create_surface(&self.qh);
         match Region::new(&self.compositor) {
@@ -977,15 +1007,9 @@ impl Panel {
         layer.commit();
         let mut surface = SlintSurface::new(layer, self.ui.preview_window.clone());
         surface.scale = scale;
-        let captures = start_captures(
-            self.window_capture.as_ref(),
-            &self.qh,
-            &self.ui.preview,
-            &view,
-            scale,
-        );
+        let pictures = take_pictures(self.window_capture.as_ref(), &self.qh, pictures, scale);
         self.preview = Some(Preview {
-            captures,
+            pictures,
             surface,
             reveal: Reveal::open(),
             bar: hovered.bar,
@@ -999,6 +1023,7 @@ impl Panel {
         let visible = self.reveal.visible();
         self.ui.overlay.set_reveal(visible);
         self.ui.menu.set_reveal(visible);
+        self.ui.overview.set_reveal(visible);
     }
 
     fn handle_ui_events(&mut self) {
@@ -1007,7 +1032,9 @@ impl Panel {
                 UiEvent::ToggleOverlay(bar, title) => {
                     let was_open = self.popup_bar == Some(bar) && self.overlay == Some(title);
                     self.close_popup();
-                    if !was_open {
+                    if !was_open && title == DESKTOPS {
+                        self.open_overview(bar);
+                    } else if !was_open {
                         self.open_overlay(bar, title);
                     }
                 }
@@ -1036,6 +1063,14 @@ impl Panel {
                     // The next desktop may already have reported itself.
                     self.hovered
                         .take_if(|hovered| hovered.bar == bar && hovered.workspace == workspace);
+                }
+                UiEvent::SelectDesktop(workspace) => {
+                    if let Some(switcher) = &self.switcher
+                        && switcher.send(workspace).is_err()
+                    {
+                        eprintln!("rillway: the desktop switcher has stopped");
+                    }
+                    self.close_popup();
                 }
                 UiEvent::MenuBack => {
                     if let Some(menu) = &mut self.menu {
@@ -1070,6 +1105,52 @@ impl Panel {
             placement,
             "rillway-overlay",
         );
+    }
+
+    fn open_overview(&mut self, id: BarId) {
+        let Some(bar) = self.bar(id) else {
+            return;
+        };
+        let scale = bar.surface.scale;
+        let Some(view) = OverviewView::new(&self.desktops, &bar.output_name) else {
+            return;
+        };
+        let size = view.window_size();
+        let pictures = view.show(&self.ui.overview);
+        let pictures = take_pictures(self.window_capture.as_ref(), &self.qh, pictures, scale);
+        self.overlay = Some(DESKTOPS);
+        self.overview = Some(Overview { view, pictures });
+        self.open_popup(
+            id,
+            self.ui.overview_window.clone(),
+            size,
+            Placement::Left,
+            "rillway-desktops",
+        );
+    }
+
+    /// Follows windows that open, close or move while the overview is open.
+    fn update_overview(&mut self) {
+        let Some(bar) = self.popup_bar.and_then(|id| self.bar(id)) else {
+            return;
+        };
+        let (Some(overview), Some(popup)) = (&self.overview, &self.popup) else {
+            return;
+        };
+        let Some(view) = OverviewView::new(&self.desktops, &bar.output_name) else {
+            self.close_popup();
+            return;
+        };
+        if view == overview.view {
+            return;
+        }
+        let (width, height) = view.window_size();
+        popup.layer.set_size(width, height);
+        popup.layer.commit();
+        let pictures = view.show(&self.ui.overview);
+        let scale = popup.scale;
+        let pictures = take_pictures(self.window_capture.as_ref(), &self.qh, pictures, scale);
+        self.overview = Some(Overview { view, pictures });
     }
 
     fn show_tray(&mut self, update: Update) {
@@ -1200,6 +1281,7 @@ impl Panel {
         self.click_catchers.clear();
         self.menu = None;
         self.overlay = None;
+        self.overview = None;
         if let Some(bar) = self.popup_bar.take().and_then(|id| self.bar(id)) {
             bar.ui.set_open_overlay("".into());
         }
@@ -1274,26 +1356,24 @@ impl Panel {
 
 /// Windows that must not be shared are shown as locked, and all of them if the compositor
 /// cannot capture windows.
-fn start_captures(
+fn take_pictures(
     manager: Option<&HyprlandToplevelExportManagerV1>,
     qh: &QueueHandle<Panel>,
-    ui: &DesktopPreview,
-    view: &PreviewView,
+    pictures: Vec<Picture>,
     scale: u32,
-) -> Vec<Capture> {
-    let mut captures = Vec::new();
-    for (window, (width, height)) in view.pictures() {
+) -> Vec<PendingPicture> {
+    let mut pending = Vec::new();
+    for Picture { window, size, tile } in pictures {
+        let size = (size.0 * scale, size.1 * scale);
         let capture = manager
-            .filter(|_| hyprland::may_capture(window))
-            .and_then(|manager| {
-                Capture::start(manager, qh, window, (width * scale, height * scale))
-            });
+            .filter(|_| hyprland::may_capture(&window))
+            .and_then(|manager| Capture::start(manager, qh, &window, size));
         match capture {
-            Some(capture) => captures.push(capture),
-            None => view.show_locked(ui, window),
+            Some(capture) => pending.push(PendingPicture { capture, tile }),
+            None => tile.show_locked(),
         }
     }
-    captures
+    pending
 }
 
 /// Wayland expects ARGB buffers as premultiplied little-endian words.
@@ -1567,28 +1647,24 @@ impl Dispatch<HyprlandToplevelExportFrameV1, ()> for Panel {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(preview) = &mut panel.preview else {
-            return;
-        };
-        let Some(index) = preview
-            .captures
-            .iter()
-            .position(|capture| capture.belongs_to(frame))
-        else {
-            return;
-        };
-        match preview.captures[index].handle(event, &panel.shm) {
-            Progress::Waiting => {}
-            Progress::Done(picture) => {
-                let capture = preview.captures.swap_remove(index);
-                preview
-                    .view
-                    .show_picture(&panel.ui.preview, &capture.window, picture);
+        let preview = panel.preview.as_mut().map(|preview| &mut preview.pictures);
+        let overview = panel
+            .overview
+            .as_mut()
+            .map(|overview| &mut overview.pictures);
+        for pictures in preview.into_iter().chain(overview) {
+            let Some(index) = pictures
+                .iter()
+                .position(|picture| picture.capture.belongs_to(frame))
+            else {
+                continue;
+            };
+            match pictures[index].capture.handle(event, &panel.shm) {
+                Progress::Waiting => {}
+                Progress::Done(image) => pictures.swap_remove(index).tile.show_picture(image),
+                Progress::Failed => pictures.swap_remove(index).tile.show_locked(),
             }
-            Progress::Failed => {
-                let capture = preview.captures.swap_remove(index);
-                preview.view.show_locked(&panel.ui.preview, &capture.window);
-            }
+            return;
         }
     }
 }
@@ -1624,7 +1700,6 @@ mod tests {
 
     const BAR: BarId = BarId(7);
     use crate::{DesktopCell, hyprland::WindowInfo, system::Wifi};
-    use slint::ModelRc;
 
     #[test]
     fn argb8888_keeps_alpha_in_the_high_byte() {
@@ -1673,17 +1748,51 @@ mod tests {
     }
 
     #[test]
+    fn overview_opens_with_a_right_click_and_reports_the_chosen_desktop()
+    -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
+        let state = hyprland::tests::state();
+
+        let bar = ui.new_bar()?;
+        bar.connect(BAR, &sender);
+        controls::show_desktops(&bar.bar, &state, "DP-5");
+        let window = &bar.window.window;
+        render(window, 1600, BAR_HEIGHT);
+        let first = bar.bar.get_desktops_x() + 23.0;
+        click_with(window, first, 17.0, PointerEventButton::Right);
+        assert!(
+            events
+                .try_iter()
+                .any(|event| event == UiEvent::ToggleOverlay(BAR, DESKTOPS))
+        );
+
+        let view = OverviewView::new(&state, "DP-5").ok_or("no overview")?;
+        view.show(&ui.overview);
+        let (width, height) = view.window_size();
+        let window = &ui.overview_window.window;
+        render(window, width, height);
+        click(window, 14.0 + 370.0 + 100.0, 150.0);
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [UiEvent::SelectDesktop(12)]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn locked_windows_are_animated() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         let state = hyprland::tests::state();
         let view = PreviewView::new(&state, "DP-5", 12).ok_or("no preview")?;
-        view.show(&ui.preview);
+        let pictures = view.show(&ui.preview);
         let (width, height) = view.window_size();
         let window = &ui.preview_window.window;
         render(window, width, height);
         settle(window);
 
-        view.show_locked(&ui.preview, "0x1");
+        pictures[0].tile.show_locked();
         let frame = || {
             std::thread::sleep(Duration::from_millis(50));
             update_timers_and_animations();

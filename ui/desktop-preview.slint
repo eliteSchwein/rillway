@@ -1,39 +1,19 @@
-import { Theme } from "common.slint";
-import { LockedWindow } from "locked-window.slint";
+import { DesktopTiles, PreviewTile, TileClock } from "desktop-tiles.slint";
 import { PopupFrame, Unfold } from "popup.slint";
-
-// A window at its place on the desktop.
-export struct PreviewTile {
-    x: length,
-    y: length,
-    width: length,
-    height: length,
-    icon: image,
-    picture: image,
-    has-picture: bool,
-    // Whether there will be no picture.
-    locked: bool,
-}
 
 // Shows a desktop in miniature. Its size is set by the panel, which knows the output.
 export component DesktopPreview inherits Window {
     in property <string> desktop-title;
-    // The last ones are on top.
     in property <[PreviewTile]> tiles;
     in property <length> header-height;
     in property <length> margin;
     in property <float> reveal: 1;
 
-    // Moves on in steps, because redrawing at the rate of a fast screen is expensive.
-    private property <duration> time;
-
     title: "Rillway desktop preview";
     background: transparent;
 
-    Timer {
-        interval: 33ms;
+    clock := TileClock {
         running: root.reveal > 0;
-        triggered => { root.time = mod(root.time + self.interval, 3600s); }
     }
 
     Unfold {
@@ -48,52 +28,13 @@ export component DesktopPreview inherits Window {
             mirrored: true;
             popup-title: root.desktop-title;
 
-            Rectangle {
+            DesktopTiles {
                 x: root.margin;
                 y: root.header-height + root.margin;
                 width: root.width - 2 * root.margin;
                 height: root.height - root.header-height - 2 * root.margin;
-                clip: true;
-
-                for tile in root.tiles: Rectangle {
-                    x: tile.x;
-                    y: tile.y;
-                    width: tile.width;
-                    height: tile.height;
-                    background: Theme.ink;
-
-                    if tile.locked: LockedWindow {
-                        width: 100%;
-                        height: 100%;
-                        // Keeps neighbouring windows from moving in step.
-                        time: root.time + tile.x / 1px * 7ms + tile.y / 1px * 3ms;
-                        icon-size: icon.height;
-                    }
-
-                    Image {
-                        width: 100%;
-                        height: 100%;
-                        image-fit: fill;
-                        source: tile.picture;
-                        // Dimmed, so that the icon stands out.
-                        opacity: tile.has-picture ? 0.7 : 0;
-                        animate opacity { duration: 160ms; }
-                    }
-
-                    Rectangle {
-                        width: 100%;
-                        height: 100%;
-                        border-width: 1px;
-                        border-color: Theme.outline;
-                    }
-
-                    icon := Image {
-                        width: min(36px, tile.width * 0.6, tile.height * 0.6);
-                        height: self.width;
-                        image-fit: contain;
-                        source: tile.icon;
-                    }
-                }
+                tiles: root.tiles;
+                time: clock.time;
             }
         }
     }

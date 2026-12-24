@@ -27,3 +27,11 @@ zbus = "5.19"
 
 [build-dependencies]
 slint-build = "1.19.1"
+
+# Drawing without optimizations is far too slow for animations. Slint's generic renderer is
+# compiled as part of this crate.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

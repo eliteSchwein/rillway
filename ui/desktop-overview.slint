@@ -1,0 +1,138 @@
+import { BarText, ClickArea, Theme } from "common.slint";
+import { DesktopTiles, PreviewTile, TileClock } from "desktop-tiles.slint";
+import { PopupFrame, Unfold } from "popup.slint";
+
+export struct OverviewDesktop {
+    number: int,
+    workspace: int,
+    active: bool,
+    tiles: [PreviewTile],
+}
+
+component DesktopCard inherits Rectangle {
+    in property <OverviewDesktop> desktop;
+    in property <length> label-height;
+    in property <duration> time;
+    callback clicked;
+
+    private property <length> tab-width: min(name.preferred-width + 32px, root.width);
+    private property <color> tab-color: root.desktop.active || touch.has-hover ? Theme.red : Theme.outline;
+
+    animate tab-color { duration: Theme.hover-time; }
+
+    Path {
+        x: 0px;
+        y: 0px;
+        width: root.tab-width;
+        height: root.label-height;
+        viewbox-width: self.width / 1px;
+        viewbox-height: self.height / 1px;
+        commands: "M 0 0 L " + (self.width / 1px - 14) + " 0 L " + (self.width / 1px) + " " + (self.height / 1px) + " L 0 " + (self.height / 1px) + " Z";
+        fill: root.tab-color;
+    }
+
+    name := BarText {
+        x: 10px;
+        y: 0px;
+        width: root.tab-width - 24px;
+        height: root.label-height;
+        text: "DESKTOP " + root.desktop.number;
+        overflow: elide;
+        color: root.desktop.active || touch.has-hover ? Theme.ink : Theme.text;
+        font-size: 14px;
+        letter-spacing: 1px;
+    }
+
+    if root.width >= root.tab-width + 70px: BarText {
+        x: root.tab-width;
+        y: 0px;
+        width: root.width - root.tab-width - 2px;
+        height: root.label-height;
+        horizontal-alignment: right;
+        text: root.desktop.active ? "ACTIVE" : "";
+        color: Theme.cyan;
+        font-size: 13px;
+        letter-spacing: 1px;
+    }
+
+    Rectangle {
+        y: root.label-height;
+        height: root.height - root.label-height;
+        background: Theme.ink;
+
+        if root.desktop.tiles.length == 0: BarText {
+            horizontal-alignment: center;
+            text: "EMPTY";
+            color: Theme.text-muted.with-alpha(45%);
+            font-size: 14px;
+            letter-spacing: 2px;
+        }
+
+        DesktopTiles {
+            width: 100%;
+            height: 100%;
+            tiles: root.desktop.tiles;
+            time: root.time;
+        }
+
+        Rectangle {
+            background: Theme.red.with-alpha(touch.has-hover ? 14% : 0%);
+            border-width: root.desktop.active ? 2px : 1px;
+            border-color: root.tab-color;
+            animate background { duration: Theme.hover-time; }
+        }
+    }
+
+    touch := ClickArea {
+        accessible-label: "Switch to desktop " + root.desktop.number;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Shows all desktops of a screen. The panel sets the sizes, which depend on the screen.
+export component DesktopOverview inherits Window {
+    in property <string> overview-title;
+    in property <[OverviewDesktop]> desktops;
+    in property <int> columns: 1;
+    in property <length> card-width;
+    in property <length> card-height;
+    in property <length> label-height;
+    in property <length> gap;
+    in property <length> header-height;
+    in property <length> margin;
+    in property <float> reveal: 1;
+    // Receives the workspace.
+    callback select-desktop(int);
+
+    title: "Rillway desktops";
+    background: transparent;
+
+    clock := TileClock {
+        running: root.reveal > 0 && root.desktops.length > 0;
+    }
+
+    Unfold {
+        width: 100%;
+        height: 100%;
+        reveal: root.reveal;
+
+        PopupFrame {
+            width: 100%;
+            height: 100%;
+            cut: 16px;
+            mirrored: true;
+            popup-title: root.overview-title;
+
+            for desktop[i] in root.desktops: DesktopCard {
+                x: root.margin + mod(i, root.columns) * (root.card-width + root.gap);
+                y: root.header-height + root.margin + floor(i / root.columns) * (root.card-height + root.gap);
+                width: root.card-width;
+                height: root.card-height;
+                label-height: root.label-height;
+                desktop: desktop;
+                time: clock.time;
+                clicked => { root.select-desktop(desktop.workspace); }
+            }
+        }
+    }
+}
