@@ -8,7 +8,7 @@ use crate::{
 };
 
 /// Matches the icon size in `top-bar.slint`.
-const ICON_SIZE: u32 = 18;
+pub(crate) const ICON_SIZE: u32 = 18;
 pub(crate) const MENU_WIDTH: u32 = 260;
 const HEADER_HEIGHT: u32 = 30;
 const ROW_HEIGHT: u32 = 28;

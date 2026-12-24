@@ -11,6 +11,8 @@ use std::{
 
 use serde::{Deserialize, de::DeserializeOwned};
 
+use crate::apps::AppIcons;
+
 /// Every monitor owns a block of this many workspaces: 1 to 10, 11 to 20, and so on.
 const DESKTOPS_PER_MONITOR: i32 = 10;
 /// These are always shown; the others only while they are in use.
@@ -50,6 +52,15 @@ struct Window {
     monitor: i32,
     title: String,
     class: String,
+    #[serde(skip)]
+    icon: Option<PathBuf>,
+}
+
+/// What a bar shows about the focused window.
+#[derive(Debug, PartialEq)]
+pub(crate) struct FocusedWindow<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) icon: Option<&'a Path>,
 }
 
 /// Hyprland answers with an empty object when no window has the focus.
@@ -103,17 +114,20 @@ impl State {
             .collect()
     }
 
-    /// The name of the focused window if it is on this monitor.
-    pub(crate) fn focused_window(&self, monitor: &str) -> Option<&str> {
+    /// The focused window if it is on this monitor and has a name.
+    pub(crate) fn focused_window(&self, monitor: &str) -> Option<FocusedWindow<'_>> {
         let window = self.window.as_ref()?;
         if window.monitor != self.monitor(monitor)?.id {
             return None;
         }
         // Some applications put line breaks into their titles.
-        [&window.title, &window.class]
+        let name = [&window.title, &window.class]
             .into_iter()
-            .filter_map(|name| name.lines().map(str::trim).find(|line| !line.is_empty()))
-            .next()
+            .find_map(|name| name.lines().map(str::trim).find(|line| !line.is_empty()))?;
+        Some(FocusedWindow {
+            name,
+            icon: window.icon.as_deref(),
+        })
     }
 
     /// Whether an event such as `workspacev2>>3,3` can change the state.
@@ -172,6 +186,7 @@ pub(crate) fn start(
 fn watch(directory: &Path, mut publish: impl FnMut(State) -> bool) -> io::Result<()> {
     // Connected first so that no change after the first reading is missed.
     let mut events = BufReader::new(UnixStream::connect(directory.join(".socket2.sock"))?);
+    let mut icons = AppIcons::new();
     let mut state = State::default();
     let mut is_outdated = true;
     let mut event = Vec::new();
@@ -179,7 +194,7 @@ fn watch(directory: &Path, mut publish: impl FnMut(State) -> bool) -> io::Result
         // One action causes several events, which usually arrive together.
         if is_outdated && !events.buffer().contains(&b'\n') {
             is_outdated = false;
-            match read_state(directory) {
+            match read_state(directory, &mut icons) {
                 Ok(new) if new != state => {
                     if !publish(new.clone()) {
                         return Ok(());
@@ -198,12 +213,15 @@ fn watch(directory: &Path, mut publish: impl FnMut(State) -> bool) -> io::Result
     }
 }
 
-fn read_state(directory: &Path) -> io::Result<State> {
+fn read_state(directory: &Path, icons: &mut AppIcons) -> io::Result<State> {
     Ok(State {
         monitors: query(directory, "monitors")?,
         workspaces: query(directory, "workspaces")?,
         window: match query(directory, "activewindow")? {
-            ActiveWindow::Focused(window) => Some(window),
+            ActiveWindow::Focused(mut window) => {
+                window.icon = icons.find(&window.class);
+                Some(window)
+            }
             ActiveWindow::None {} => None,
         },
     })
@@ -291,13 +309,17 @@ mod tests {
     #[test]
     fn focused_window_is_only_shown_on_its_monitor() {
         let mut state = state();
-        assert_eq!(state.focused_window("DP-5"), Some("notes"));
+        let name = |state: &State| {
+            let window = state.focused_window("DP-5");
+            window.map(|window| window.name.to_owned())
+        };
+        assert_eq!(name(&state).as_deref(), Some("notes"));
         assert_eq!(state.focused_window("DP-3"), None);
 
         if let Some(window) = &mut state.window {
             window.title.clear();
         }
-        assert_eq!(state.focused_window("DP-5"), Some("editor"));
+        assert_eq!(name(&state).as_deref(), Some("editor"));
         state.window = None;
         assert_eq!(state.focused_window("DP-5"), None);
     }

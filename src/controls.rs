@@ -88,7 +88,8 @@ pub(crate) fn show_desktops(bar: &TopBar, state: &State, monitor: &str) {
     if !bar.get_desktops().iter().eq(desktops.iter().cloned()) {
         bar.set_desktops(ModelRc::from(desktops.as_slice()));
     }
-    bar.set_focused_window(state.focused_window(monitor).unwrap_or_default().into());
+    let window = state.focused_window(monitor);
+    bar.set_focused_window(window.map_or_else(SharedString::default, |window| window.name.into()));
 }
 
 fn percent(value: i32) -> SharedString {

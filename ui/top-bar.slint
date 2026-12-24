@@ -206,6 +206,7 @@ export component TopBar inherits Window {
     in property <[DesktopCell]> desktops;
     // Empty unless the focused window is on this monitor.
     in property <string> focused-window;
+    in property <image> focused-icon;
     // The title of the open overlay.
     in property <string> open-overlay;
     // The panel only accepts input on the menu, the desktops, the clock and from `interactive-x` to the right edge;
@@ -221,7 +222,7 @@ export component TopBar inherits Window {
     out property <length> desktops-width: root.desktops-shown > 0 ? root.desktops-shown * 26px + 20px : 0px;
     // The space between the usage section and the right edge.
     out property <length> usage-margin: 218px;
-    callback toggle-menu;
+    callback toggle-apps;
     callback toggle-control-center;
     callback toggle-system;
     callback toggle-calendar;
@@ -240,7 +241,8 @@ export component TopBar inherits Window {
     private property <int> desktops-shown: root.wide ? min(root.desktops.length, floor((root.left-room - 26px) / 26px)) : 0;
     private property <length> window-x: root.desktops-x + root.desktops-width + 14px;
     private property <length> window-room: min(420px, clock-area.x - 12px - 20px - root.window-x);
-    private property <bool> window-shown: root.desktops-shown > 0 && root.focused-window != "" && root.window-room >= 60px;
+    private property <length> icon-room: root.focused-icon.width > 0 ? 26px : 0px;
+    private property <bool> window-shown: root.desktops-shown > 0 && root.focused-window != "" && root.window-room >= 60px + root.icon-room;
 
     // From right to left: status, usage, tray. A divider with its margins takes
     // 38px, the start of the group 28px. Usage leaves room for a few tray icons.
@@ -277,9 +279,9 @@ export component TopBar inherits Window {
         x: 0px;
         // Reaches the middle of the divider, or follows the cut corner of the plate.
         width: root.desktops-shown > 0 ? 64px : 56px;
-        hovered: menu-touch.has-hover;
-        open: root.open-overlay == "MENU";
-        pointer: menu-touch.mouse-x;
+        hovered: apps-touch.has-hover;
+        open: root.open-overlay == "APPS";
+        pointer: apps-touch.mouse-x;
         line-end: root.desktops-shown > 0 ? 44px : 42px;
         outline: root.desktops-shown > 0 ? "M 0 0 L 64 0 L 44 33 L 0 33 Z" : "M 0 0 L 56 0 L 56 19 L 42 33 L 0 33 Z";
     }
@@ -288,7 +290,7 @@ export component TopBar inherits Window {
     for line in 3: Rectangle {
         x: 16px;
         y: 10px + line * 6px;
-        width: line != 1 || menu-touch.has-hover || root.open-overlay == "MENU" ? 18px : 11px;
+        width: line != 1 || apps-touch.has-hover || root.open-overlay == "APPS" ? 18px : 11px;
         height: 2px;
         background: Theme.text;
         animate width { duration: Theme.hover-time; easing: ease-out; }
@@ -298,12 +300,12 @@ export component TopBar inherits Window {
         x: 39px;
     }
 
-    menu-touch := ClickArea {
+    apps-touch := ClickArea {
         x: 0px;
         width: 54px;
         height: 100%;
-        accessible-label: "Menu";
-        clicked => { root.toggle-menu(); }
+        accessible-label: "Apps";
+        clicked => { root.toggle-apps(); }
     }
 
     for desktop[i] in root.desktops: Rectangle {
@@ -348,9 +350,19 @@ export component TopBar inherits Window {
         x: root.window-x - 20px;
     }
 
+    Image {
+        x: root.window-x + 8px;
+        y: 8px;
+        width: 18px;
+        height: 18px;
+        visible: root.window-shown;
+        image-fit: contain;
+        source: root.focused-icon;
+    }
+
     window-title := BarText {
-        x: root.window-x + 10px;
-        width: min(self.preferred-width, root.window-room - 10px);
+        x: root.window-x + 10px + root.icon-room;
+        width: min(self.preferred-width, root.window-room - 10px - root.icon-room);
         height: 100%;
         visible: root.window-shown;
         text: root.focused-window;

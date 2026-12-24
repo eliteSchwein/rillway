@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     error::Error,
+    path::PathBuf,
     rc::Rc,
     sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant},
@@ -58,6 +59,7 @@ use wayland_client::{
 use crate::{
     Cursor, Overlay, TopBar, TrayMenu, controls,
     hyprland::{self, State},
+    icons,
     status::Status,
     system::{self, Action, Snapshot},
     tray::{self, Request, Update},
@@ -65,7 +67,7 @@ use crate::{
 };
 
 const BAR_HEIGHT: u32 = 34;
-pub(crate) const MENU: &str = "MENU";
+pub(crate) const APPS: &str = "APPS";
 pub(crate) const CONTROL_CENTER: &str = "CONTROL CENTER";
 pub(crate) const SYSTEM: &str = "SYSTEM";
 pub(crate) const CALENDAR: &str = "CALENDAR";
@@ -205,7 +207,7 @@ impl BarUi {
             let events = events.clone();
             move || emit(&events, UiEvent::ToggleOverlay(id, title))
         };
-        self.bar.on_toggle_menu(toggle(MENU));
+        self.bar.on_toggle_apps(toggle(APPS));
         self.bar.on_toggle_control_center(toggle(CONTROL_CENTER));
         self.bar.on_toggle_system(toggle(SYSTEM));
         self.bar.on_toggle_calendar(toggle(CALENDAR));
@@ -353,7 +355,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         .insert_source(desktop_source, |event, _, panel: &mut Panel| {
             if let ChannelEvent::Msg(state) = event {
                 panel.desktops = state;
-                for bar in &panel.bars {
+                for bar in &mut panel.bars {
                     bar.show_desktops(&panel.desktops, &panel.compositor);
                 }
             }
@@ -547,11 +549,24 @@ struct Bar {
     output_name: String,
     ui: TopBar,
     surface: SlintSurface,
+    /// The file and scale of the shown application icon, to load it only when it changes.
+    app_icon: Option<(PathBuf, u32)>,
 }
 
 impl Bar {
-    fn show_desktops(&self, state: &State, compositor: &CompositorState) {
+    fn show_desktops(&mut self, state: &State, compositor: &CompositorState) {
         controls::show_desktops(&self.ui, state, &self.output_name);
+        let icon = state
+            .focused_window(&self.output_name)
+            .and_then(|window| window.icon)
+            .map(|path| (path.to_owned(), self.surface.scale));
+        if icon != self.app_icon {
+            let image = icon.as_ref().and_then(|(path, scale)| {
+                icons::load(&tray::Icon::File(path.clone()), tray_ui::ICON_SIZE * scale)
+            });
+            self.ui.set_focused_icon(image.unwrap_or_default());
+            self.app_icon = icon;
+        }
         // The number of desktops can change.
         self.update_input_region(compositor);
     }
@@ -699,7 +714,7 @@ impl Panel {
         layer.set_exclusive_zone(BAR_HEIGHT as i32);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.commit();
-        let bar = Bar {
+        let mut bar = Bar {
             id,
             output_name: self
                 .outputs
@@ -709,6 +724,7 @@ impl Panel {
             output,
             ui: contents.bar,
             surface: SlintSurface::new(layer, contents.window),
+            app_icon: None,
         };
         bar.show_desktops(&self.desktops, &self.compositor);
         bar.show_tray(&self.tray_items, &self.compositor);
@@ -821,13 +837,16 @@ impl Panel {
             return;
         };
         let placement = match title {
-            MENU => Placement::Left,
+            APPS => Placement::Left,
             CALENDAR => Placement::Center,
             SYSTEM => Placement::Right(bar.ui.get_usage_margin() as i32),
             _ => Placement::Right(0),
         };
         bar.ui.set_open_overlay(title.into());
         self.ui.overlay.set_overlay_title(title.into());
+        self.ui
+            .overlay
+            .set_mirrored(matches!(placement, Placement::Left));
         self.overlay = Some(title);
         self.open_popup(
             id,
@@ -1053,7 +1072,13 @@ impl CompositorHandler for Panel {
         if let Some(surface) = self.slint_surface(surface) {
             surface.set_scale(factor.max(1) as u32);
         }
-        if let Some(bar) = self.bar_of(surface) {
+        let bar = self
+            .bars
+            .iter_mut()
+            .find(|bar| bar.surface.layer.wl_surface() == surface);
+        if let Some(bar) = bar {
+            // Loads the icons in the new resolution.
+            bar.show_desktops(&self.desktops, &self.compositor);
             bar.show_tray(&self.tray_items, &self.compositor);
         }
     }
@@ -1413,6 +1438,21 @@ mod tests {
     }
 
     #[test]
+    fn overlays_can_have_the_cut_corner_on_either_side() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (width, height) = OVERLAY_SIZE;
+        for mirrored in [false, true] {
+            ui.overlay.set_mirrored(mirrored);
+            let pixels = render(&ui.overlay_window.window, width, height);
+            let row = &pixels[((height - 5) * width) as usize..][..width as usize];
+            let (left, right) = (row[5].alpha, row[width as usize - 6].alpha);
+            assert_eq!(left == 0, !mirrored);
+            assert_eq!(right == 0, mirrored);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn hovering_fades_in_a_highlight() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         let bar = ui.new_bar()?;
@@ -1670,6 +1710,10 @@ mod tests {
         for (count, width) in [(5, 700), (5, 1024), (10, 1600), (10, 700)] {
             bar.bar.set_desktops(ModelRc::from(cells(count).as_slice()));
             bar.bar
+                .set_focused_icon(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(
+                    18, 18,
+                )));
+            bar.bar
                 .set_focused_window("A window title ".repeat(30).into());
             let pixels = render(&bar.window.window, width, BAR_HEIGHT);
             let (left, total) = (bar.bar.get_desktops_x(), bar.bar.get_desktops_width());
@@ -1717,7 +1761,7 @@ mod tests {
         }
         assert_eq!(
             events.try_iter().collect::<Vec<_>>(),
-            [MENU, CALENDAR, SYSTEM, CONTROL_CENTER, CONTROL_CENTER]
+            [APPS, CALENDAR, SYSTEM, CONTROL_CENTER, CONTROL_CENTER]
                 .map(|title| UiEvent::ToggleOverlay(BAR, title))
         );
 

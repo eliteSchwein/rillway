@@ -44,6 +44,8 @@ export component Unfold inherits Rectangle {
 export component PopupFrame inherits Rectangle {
     in property <string> popup-title;
     in property <length> cut: 40px;
+    // Puts the cut corner on the right instead of the left.
+    in property <bool> mirrored;
     in property <bool> title-clickable;
     callback title-clicked;
 
@@ -57,7 +59,9 @@ export component PopupFrame inherits Rectangle {
         height: 100%;
         viewbox-width: root.w;
         viewbox-height: root.h;
-        commands: "M 0 0 L " + root.w + " 0 L " + root.w + " " + root.h + " L " + root.c + " " + root.h + " L 0 " + (root.h - root.c) + " Z";
+        commands: root.mirrored
+            ? "M 0 0 L " + root.w + " 0 L " + root.w + " " + (root.h - root.c) + " L " + (root.w - root.c) + " " + root.h + " L 0 " + root.h + " Z"
+            : "M 0 0 L " + root.w + " 0 L " + root.w + " " + root.h + " L " + root.c + " " + root.h + " L 0 " + (root.h - root.c) + " Z";
         fill: Theme.surface.with-alpha(94%);
         stroke: Theme.red-muted;
         stroke-width: 1px;
@@ -132,13 +136,15 @@ export component PopupFrame inherits Rectangle {
 
     // The heavy edge along the cut corner.
     Path {
-        x: 0px;
+        x: root.mirrored ? root.width - self.width : 0px;
         y: root.height - self.height;
         width: root.cut + 8px;
         height: root.cut + 8px;
         viewbox-width: root.c + 8;
         viewbox-height: root.c + 8;
-        commands: "M 0 8 L " + root.c + " " + (root.c + 8) + " L " + (root.c + 8) + " " + (root.c + 8) + " L 0 0 Z";
+        commands: root.mirrored
+            ? "M " + (root.c + 8) + " 8 L 8 " + (root.c + 8) + " L 0 " + (root.c + 8) + " L " + (root.c + 8) + " 0 Z"
+            : "M 0 8 L " + root.c + " " + (root.c + 8) + " L " + (root.c + 8) + " " + (root.c + 8) + " L 0 0 Z";
         fill: Theme.red;
     }
 
@@ -149,6 +155,8 @@ export component PopupFrame inherits Rectangle {
 export component Overlay inherits Window {
     in property <string> overlay-title;
     in property <float> reveal: 1;
+    // For overlays at the left edge of the screen.
+    in property <bool> mirrored;
 
     title: "Rillway";
     width: 440px;
@@ -164,10 +172,11 @@ export component Overlay inherits Window {
             width: 100%;
             height: 100%;
             popup-title: root.overlay-title;
+            mirrored: root.mirrored;
 
             Bracket { x: 16px; y: 46px; }
             Bracket { x: root.width - 28px; y: 46px; right: true; }
-            Bracket { x: root.width - 28px; y: root.height - 28px; right: true; bottom: true; }
+            Bracket { x: root.mirrored ? 16px : root.width - 28px; y: root.height - 28px; right: !root.mirrored; bottom: true; }
         }
     }
 }

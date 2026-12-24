@@ -69,21 +69,32 @@ impl IconFinder {
 }
 
 fn icon_roots() -> Vec<PathBuf> {
-    let home = env::var_os("HOME").map(PathBuf::from);
+    home()
+        .map(|home| home.join(".icons"))
+        .into_iter()
+        .chain(
+            data_directories()
+                .into_iter()
+                .map(|directory| directory.join("icons")),
+        )
+        .collect()
+}
+
+fn home() -> Option<PathBuf> {
+    env::var_os("HOME").map(PathBuf::from)
+}
+
+/// Where applications install their data, the user's own directory first.
+pub(crate) fn data_directories() -> Vec<PathBuf> {
     let data_home = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
-        .or_else(|| home.as_ref().map(|home| home.join(".local/share")));
+        .or_else(|| home().map(|home| home.join(".local/share")));
     let data_dirs = env::var_os("XDG_DATA_DIRS")
         .filter(|directories| !directories.is_empty())
         .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    home.map(|home| home.join(".icons"))
+    data_home
         .into_iter()
-        .chain(
-            data_home
-                .into_iter()
-                .chain(env::split_paths(&data_dirs))
-                .map(|directory| directory.join("icons")),
-        )
+        .chain(env::split_paths(&data_dirs))
         .collect()
 }
 

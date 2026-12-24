@@ -1,3 +1,4 @@
+mod apps;
 mod controls;
 mod gpu;
 mod hyprland;
@@ -49,6 +50,7 @@ fn preview() -> Result<(), Box<dyn Error>> {
             };
             let is_open = overlay.window().is_visible() && overlay.get_overlay_title() == title;
             overlay.set_overlay_title(title.into());
+            overlay.set_mirrored(title == panel::APPS);
             let result = if is_open {
                 overlay.hide()
             } else {
@@ -59,9 +61,9 @@ fn preview() -> Result<(), Box<dyn Error>> {
             }
         }
     };
-    bar.on_toggle_menu({
+    bar.on_toggle_apps({
         let toggle = toggle.clone();
-        move || toggle(panel::MENU)
+        move || toggle(panel::APPS)
     });
     bar.on_toggle_control_center({
         let toggle = toggle.clone();
