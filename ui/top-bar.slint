@@ -210,12 +210,16 @@ export component TopBar inherits Window {
     in property <bool> window-switching;
     in property <string> focused-window;
     in property <image> focused-icon;
+    // How many notifications arrived since the center was opened.
+    in property <int> unread;
     // The title of the open overlay.
     in property <string> open-overlay;
     // The panel only accepts input on the menu, the desktops, the clock and from `interactive-x` to the right edge;
     // other clicks pass through.
     out property <length> clock-x: clock-area.x;
     out property <length> clock-width: clock-area.width;
+    // Where the section with the bell starts.
+    out property <length> bell-x: clock-area.x + root.bell-divider + 14px;
     out property <length> interactive-x: !root.wide ? root.width
         : root.tray-shown > 0 ? root.tray-x - 6px
         : root.meters > 0 ? root.usage-x - 19px
@@ -229,6 +233,7 @@ export component TopBar inherits Window {
     callback toggle-control-center;
     callback toggle-system;
     callback toggle-calendar;
+    callback toggle-notifications;
     callback nudge-volume(int);
     // Receives the workspace.
     callback select-desktop(int);
@@ -241,6 +246,10 @@ export component TopBar inherits Window {
     callback tray-activate-secondary(string);
     // Narrower bars only have room for the menu button and the time.
     private property <bool> wide: root.width >= 700px;
+    // Whether the desktops still fit next to the date and the bell.
+    private property <bool> has-bell: root.width >= 800px;
+    // Relative to the clock's plate. The date takes as much room on the other side.
+    private property <length> bell-divider: 215px;
     private property <length> clock-right: clock-area.x + clock-area.width + 12px;
 
     private property <length> left-room: clock-area.x - 12px - root.desktops-x;
@@ -414,42 +423,88 @@ export component TopBar inherits Window {
     clock-area := Rectangle {
         x: root.width < 430px ? root.width - self.width : (root.width - self.width) / 2;
         y: 0px;
-        width: root.wide ? 248px : 112px;
+        width: root.has-bell ? 340px : 112px;
         height: 34px;
 
         Plate {
             width: 100%;
-            commands: root.wide
-                ? "M 0 -2 L 247 -2 L 247 19 L 233 33 L 14 33 L 0 19 Z"
+            commands: root.has-bell
+                ? "M 0 -2 L 339 -2 L 339 19 L 325 33 L 14 33 L 0 19 Z"
                 : "M 0 -2 L 111 -2 L 111 19 L 97 33 L 14 33 L 0 19 Z";
         }
 
         Highlight {
-            width: 100%;
+            x: 0px;
+            width: root.has-bell ? root.bell-divider + 24px : parent.width;
             hovered: clock-touch.has-hover;
             pointer: clock-touch.mouse-x;
             open: root.open-overlay == "CALENDAR";
             line-start: 14px;
+            line-end: self.width - (root.has-bell ? 20px : 14px);
+            outline: root.has-bell
+                ? "M 0 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 20) + " 33 L 14 33 L 0 19 Z"
+                : "M 0 0 L 112 0 L 112 19 L 98 33 L 14 33 L 0 19 Z";
+        }
+
+        if root.has-bell: Highlight {
+            x: root.bell-divider + 4px;
+            width: parent.width - self.x;
+            hovered: bell-touch.has-hover;
+            pointer: bell-touch.mouse-x + 10px;
+            open: root.open-overlay == "NOTIFICATIONS";
             line-end: self.width - 14px;
-            outline: "M 0 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px) + " 19 L " + (self.width / 1px - 14) + " 33 L 14 33 L 0 19 Z";
+            outline: "M 20 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px) + " 19 L " + (self.width / 1px - 14) + " 33 L 0 33 Z";
         }
     }
 
-    // The time keeps the exact middle because both sides are equally wide.
+    if root.has-bell: SectionDivider {
+        x: clock-area.x + clock-area.width - root.bell-divider - self.width;
+    }
+
+    if root.has-bell: SectionDivider {
+        x: clock-area.x + root.bell-divider;
+    }
+
+    if root.has-bell: BarText {
+        x: clock-area.x + 8px;
+        width: 96px;
+        height: 100%;
+        text: root.weekday + " " + root.date;
+        horizontal-alignment: center;
+        color: Theme.text-muted;
+        font-size: 15px;
+        letter-spacing: 1px;
+    }
+
+    if root.has-bell: HorizontalLayout {
+        x: clock-area.x + clock-area.width - 104px;
+        width: 96px;
+        height: 100%;
+        alignment: center;
+        spacing: 7px;
+
+        Rectangle {
+            width: 14px;
+
+            Icon {
+                y: 10px;
+                commands: Icons.bell;
+                stroke: root.unread > 0 ? Theme.cyan : Theme.text-muted;
+            }
+        }
+
+        if root.unread > 0: BarText {
+            text: root.unread;
+            color: Theme.text;
+            font-size: 15px;
+        }
+    }
+
     HorizontalLayout {
         x: clock-area.x;
         width: clock-area.width;
         height: 100%;
         alignment: center;
-
-        if root.wide: BarText {
-            width: 66px;
-            text: root.weekday;
-            letter-spacing: 2px;
-            horizontal-alignment: center;
-            color: Theme.text-muted;
-            font-size: 15px;
-        }
 
         for glyph in root.clock: BarText {
             width: glyph == ":" ? 7px : 12px;
@@ -457,14 +512,6 @@ export component TopBar inherits Window {
             horizontal-alignment: center;
             color: Theme.cyan;
             font-size: 21px;
-        }
-
-        if root.wide: BarText {
-            width: 66px;
-            text: root.date;
-            horizontal-alignment: center;
-            color: Theme.text-muted;
-            font-size: 15px;
         }
     }
 
@@ -478,10 +525,20 @@ export component TopBar inherits Window {
 
     clock-touch := ClickArea {
         x: clock-area.x;
-        width: clock-area.width;
+        width: root.has-bell ? root.bell-x - self.x : clock-area.width;
         height: 100%;
         accessible-label: "Calendar";
         clicked => { root.toggle-calendar(); }
+    }
+
+    bell-touch := ClickArea {
+        x: root.bell-x;
+        width: clock-area.x + clock-area.width - self.x;
+        height: 100%;
+        enabled: root.has-bell;
+        visible: root.has-bell;
+        accessible-label: root.unread + " new notifications";
+        clicked => { root.toggle-notifications(); }
     }
 
     // Extends past the window so that its right stroke stays off screen.

@@ -35,6 +35,12 @@ The section left of the CPU shows the tray icons of running applications on outp
 
 If another shell already provides the tray service (`org.kde.StatusNotifierWatcher`), Rillway uses it. Otherwise Rillway provides it. Icons come from the application or the icon theme set in GNOME's `org.gnome.desktop.interface icon-theme` setting. The windowed preview has no tray.
 
+## Notifications
+
+The bell next to the clock counts new notifications on outputs at least 800 pixels wide. Click it to open the notification center, which keeps the last 50 until Rillway stops. Critical ones are marked in yellow.
+
+If another shell already provides the notification service (`org.freedesktop.Notifications`), Rillway reads along on the session bus and shows the same notifications. Dismissing one in Rillway does not affect the other shell. Otherwise Rillway provides the service. It does not show notifications on the screen when they arrive, and it does not support their actions yet.
+
 ## Overlays
 
 Click a section to open its overlay: the menu icon on the left opens the future app launcher, the clock opens the calendar, the usage lines open the system overlay, and the status section opens the control center. It opens on the output that was clicked. Click the section again, click outside on any output, or press Escape to close it. Overlays and tray menus unfold from the bar and fold back up when closed. The overlays are currently empty.

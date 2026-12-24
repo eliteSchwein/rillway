@@ -57,7 +57,7 @@ use wayland_client::{
 };
 
 use crate::{
-    Cursor, DesktopOverview, DesktopPreview, Overlay, TopBar, TrayMenu,
+    Cursor, DesktopOverview, DesktopPreview, NotificationCenter, Overlay, TopBar, TrayMenu,
     capture::{
         Capture, Progress,
         protocol::{
@@ -68,6 +68,7 @@ use crate::{
     controls,
     focus::FocusView,
     hyprland::{self, State},
+    notifications::{self, History, Key},
     preview::{OverviewView, Picture, PreviewView, Tile},
     status::Status,
     system::{self, Action, Snapshot},
@@ -81,6 +82,10 @@ pub(crate) const CONTROL_CENTER: &str = "CONTROL CENTER";
 pub(crate) const SYSTEM: &str = "SYSTEM";
 pub(crate) const CALENDAR: &str = "CALENDAR";
 const DESKTOPS: &str = "DESKTOPS";
+const NOTIFICATIONS: &str = "NOTIFICATIONS";
+const NOTIFICATIONS_SIZE: (u32, u32) = (440, 560);
+/// The part of an output that popups leave free, for bars and the gap below them.
+const RESERVED_HEIGHT: u32 = 100;
 const OVERLAY_SIZE: (u32, u32) = (440, 444);
 const POPUP_GAP: i32 = 6;
 const OPEN_TIME: Duration = Duration::from_millis(220);
@@ -107,6 +112,9 @@ enum UiEvent {
     LeaveDesktop(BarId, i32),
     /// Contains the workspace that was chosen in the overview.
     SelectDesktop(i32),
+    /// Contains the position in the list.
+    DismissNotification(usize),
+    ClearNotifications,
     MenuBack,
 }
 
@@ -234,6 +242,7 @@ impl BarUi {
         self.bar.on_toggle_control_center(toggle(CONTROL_CENTER));
         self.bar.on_toggle_system(toggle(SYSTEM));
         self.bar.on_toggle_calendar(toggle(CALENDAR));
+        self.bar.on_toggle_notifications(toggle(NOTIFICATIONS));
         self.bar.on_toggle_overview(toggle(DESKTOPS));
         self.bar.on_hover_desktop({
             let events = events.clone();
@@ -260,6 +269,8 @@ struct Ui {
     preview_window: UiWindow,
     overview: DesktopOverview,
     overview_window: UiWindow,
+    notifications: NotificationCenter,
+    notifications_window: UiWindow,
 }
 
 impl Ui {
@@ -275,6 +286,8 @@ impl Ui {
         let overview = DesktopOverview::new()?;
         overview.set_overview_title(DESKTOPS.into());
         let overview_window = UiWindow::new(&overview, &windows)?;
+        let notifications = NotificationCenter::new()?;
+        let notifications_window = UiWindow::new(&notifications, &windows)?;
         Ok(Self {
             windows,
             overlay,
@@ -285,6 +298,8 @@ impl Ui {
             preview_window,
             overview,
             overview_window,
+            notifications,
+            notifications_window,
         })
     }
 
@@ -298,6 +313,18 @@ impl Ui {
         self.menu.on_back({
             let events = events.clone();
             move || emit(&events, UiEvent::MenuBack)
+        });
+        self.notifications.on_dismissed({
+            let events = events.clone();
+            move |index| {
+                if let Ok(index) = usize::try_from(index) {
+                    emit(&events, UiEvent::DismissNotification(index));
+                }
+            }
+        });
+        self.notifications.on_cleared({
+            let events = events.clone();
+            move || emit(&events, UiEvent::ClearNotifications)
         });
         self.overview.on_select_desktop({
             let events = events.clone();
@@ -341,6 +368,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let (tray_updates, tray_source) = channel::channel();
     let tray = tray::start(move |update| tray_updates.send(update).is_ok())?;
 
+    let (notification_updates, notification_source) = channel::channel();
+    let dismissed = notifications::start(move |update| notification_updates.send(update).is_ok())?;
+
     let (desktop_updates, desktop_source) = channel::channel();
     let switcher = hyprland::start(move |state| desktop_updates.send(state).is_ok())?;
 
@@ -381,6 +411,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         desktops: State::default(),
         tray,
         tray_items: Vec::new(),
+        history: History::default(),
+        dismissed,
         menu: None,
         overlay: None,
         menu_anchor: Rc::default(),
@@ -404,6 +436,16 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         .insert_source(tray_source, |event, _, panel: &mut Panel| {
             if let ChannelEvent::Msg(update) = event {
                 panel.show_tray(update);
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
+        .insert_source(notification_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg(update) = event {
+                let scales = panel.bars.iter().map(|bar| bar.surface.scale);
+                panel.history.apply(update, scales.max().unwrap_or(1));
+                panel.show_notifications();
             }
         })
         .map_err(|error| error.error)?;
@@ -775,6 +817,9 @@ struct Panel {
     desktops: State,
     tray: Sender<Request>,
     tray_items: Vec<tray::Item>,
+    history: History,
+    /// Tells applications which notifications were dismissed.
+    dismissed: Sender<Key>,
     menu: Option<MenuView>,
     /// The title of the open overlay.
     overlay: Option<&'static str>,
@@ -801,6 +846,7 @@ impl Panel {
             });
         }
         self.status.show(&contents.bar);
+        contents.bar.set_unread(self.history.unread());
         controls::show(&contents.bar, &self.snapshot);
 
         let surface = self.compositor.create_surface(&self.qh);
@@ -1029,6 +1075,7 @@ impl Panel {
         self.ui.overlay.set_reveal(visible);
         self.ui.menu.set_reveal(visible);
         self.ui.overview.set_reveal(visible);
+        self.ui.notifications.set_reveal(visible);
     }
 
     fn handle_ui_events(&mut self) {
@@ -1037,10 +1084,11 @@ impl Panel {
                 UiEvent::ToggleOverlay(bar, title) => {
                     let was_open = self.popup_bar == Some(bar) && self.overlay == Some(title);
                     self.close_popup();
-                    if !was_open && title == DESKTOPS {
-                        self.open_overview(bar);
-                    } else if !was_open {
-                        self.open_overlay(bar, title);
+                    match title {
+                        _ if was_open => {}
+                        DESKTOPS => self.open_overview(bar),
+                        NOTIFICATIONS => self.open_notifications(bar),
+                        _ => self.open_overlay(bar, title),
                     }
                 }
                 UiEvent::SelectMenuRow(row) => {
@@ -1077,6 +1125,14 @@ impl Panel {
                         .display()
                         .sync(&self.qh, SwitchAfterSync(workspace));
                 }
+                UiEvent::DismissNotification(index) => {
+                    let key = self.history.dismiss(index);
+                    self.announce_dismissed(key);
+                }
+                UiEvent::ClearNotifications => {
+                    let keys = self.history.clear();
+                    self.announce_dismissed(keys);
+                }
                 UiEvent::MenuBack => {
                     if let Some(menu) = &mut self.menu {
                         menu.back();
@@ -1110,6 +1166,49 @@ impl Panel {
             placement,
             "rillway-overlay",
         );
+    }
+
+    fn open_notifications(&mut self, id: BarId) {
+        let Some(bar) = self.bar(id) else {
+            return;
+        };
+        let (width, height) = NOTIFICATIONS_SIZE;
+        let room = self
+            .outputs
+            .info(&bar.output)
+            .and_then(|info| info.logical_size)
+            .and_then(|(_, height)| u32::try_from(height).ok())
+            .map_or(height, |height| height.saturating_sub(RESERVED_HEIGHT));
+        bar.ui.set_open_overlay(NOTIFICATIONS.into());
+        self.overlay = Some(NOTIFICATIONS);
+        self.show_notifications();
+        self.open_popup(
+            id,
+            self.ui.notifications_window.clone(),
+            (width, height.min(room).max(1)),
+            Placement::Center,
+            "rillway-notifications",
+        );
+    }
+
+    fn show_notifications(&mut self) {
+        if self.overlay == Some(NOTIFICATIONS) {
+            self.history.mark_read();
+            self.history.show(&self.ui.notifications);
+        }
+        for bar in &self.bars {
+            bar.ui.set_unread(self.history.unread());
+        }
+    }
+
+    fn announce_dismissed(&mut self, keys: impl IntoIterator<Item = Key>) {
+        for key in keys {
+            if self.dismissed.send(key).is_err() {
+                eprintln!("rillway: the notification service has stopped");
+                break;
+            }
+        }
+        self.show_notifications();
     }
 
     fn open_overview(&mut self, id: BarId) {
@@ -1808,6 +1907,59 @@ mod tests {
     }
 
     #[test]
+    fn notifications_can_be_opened_dismissed_and_cleared() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
+        let bar = ui.new_bar()?;
+        bar.connect(BAR, &sender);
+        let window = &bar.window.window;
+        let clicked = |window: &MinimalSoftwareWindow, x, y| {
+            click(window, x, y);
+            events.try_iter().collect::<Vec<_>>()
+        };
+        render(window, 1600, BAR_HEIGHT);
+        let bell = bar.bar.get_bell_x();
+        let clock_end = bar.bar.get_clock_x() + bar.bar.get_clock_width();
+        assert_eq!(
+            clicked(window, bell + 2.0, 17.0),
+            [UiEvent::ToggleOverlay(BAR, NOTIFICATIONS)]
+        );
+        assert_eq!(clicked(window, clock_end + 2.0, 17.0), []);
+        assert_eq!(
+            clicked(window, bell - 2.0, 17.0),
+            [UiEvent::ToggleOverlay(BAR, CALENDAR)]
+        );
+        // There is no room for the bell.
+        render(window, 600, BAR_HEIGHT);
+        assert_eq!(
+            clicked(window, 340.0, 17.0),
+            [UiEvent::ToggleOverlay(BAR, CALENDAR)]
+        );
+
+        let mut history = History::default();
+        for id in 0..3 {
+            history.apply(notifications::tests::shown(id, "Hello"), 1);
+        }
+        history.show(&ui.notifications);
+        let (width, height) = NOTIFICATIONS_SIZE;
+        let window = &ui.notifications_window.window;
+        render(window, width, height);
+        let right = width as f32 - 30.0;
+        assert_eq!(
+            clicked(window, right, 80.0),
+            [UiEvent::DismissNotification(0)]
+        );
+        assert_eq!(clicked(window, right, 48.0), [UiEvent::ClearNotifications]);
+
+        history.clear();
+        history.show(&ui.notifications);
+        render(window, width, height);
+        assert_eq!(clicked(window, right, 48.0), []);
+        Ok(())
+    }
+
+    #[test]
     fn locked_windows_are_animated() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         let state = hyprland::tests::state();
@@ -2073,7 +2225,7 @@ mod tests {
 
         tray_ui::show_items(&bar.bar, &tray_items(100), 1);
         render(&bar.window.window, 1600, BAR_HEIGHT);
-        let clock_right = 1600.0 / 2.0 + 248.0 / 2.0;
+        let clock_right = 1600.0 / 2.0 + 340.0 / 2.0;
         assert!(bar.bar.get_interactive_x() >= clock_right);
         Ok(())
     }
@@ -2416,7 +2568,7 @@ mod tests {
         let none = left_edge(Vec::new(), 3840);
         let two = left_edge(vec![Usage::Percent(11), Usage::Asleep], 3840);
         assert_eq!(none - two, 2.0 * 88.0);
-        let clock_right = 1600.0 / 2.0 + 248.0 / 2.0;
+        let clock_right = 1600.0 / 2.0 + 340.0 / 2.0;
         assert!(left_edge(vec![Usage::Unknown; 8], 1600) >= clock_right);
         Ok(())
     }

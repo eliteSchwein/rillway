@@ -1,0 +1,248 @@
+import { BarText, ClickArea, Theme } from "common.slint";
+import { PopupFrame, Unfold } from "popup.slint";
+
+export struct NotificationRow {
+    application: string,
+    summary: string,
+    body: string,
+    time: string,
+    critical: bool,
+    has-icon: bool,
+    icon: image,
+}
+
+component NotificationCard inherits Rectangle {
+    in property <NotificationRow> notification;
+    callback dismissed;
+
+    private property <bool> hovered: touch.has-hover || dismiss.has-hover;
+    private property <color> accent: root.notification.critical ? Theme.yellow : Theme.red;
+
+    background: Theme.red.with-alpha(root.hovered ? 16% : 7%);
+    animate background { duration: Theme.hover-time; }
+
+    touch := TouchArea { }
+
+    Rectangle {
+        x: 0px;
+        width: root.hovered ? 4px : 2px;
+        background: root.accent;
+        animate width { duration: Theme.hover-time; easing: ease-out; }
+    }
+
+    HorizontalLayout {
+        padding: 8px;
+        padding-left: 14px;
+        spacing: 12px;
+
+        VerticalLayout {
+            alignment: start;
+            padding-top: 4px;
+
+            if root.notification.has-icon: Image {
+                width: 32px;
+                height: 32px;
+                image-fit: contain;
+                source: root.notification.icon;
+            }
+
+            // Stands in for a missing icon.
+            if !root.notification.has-icon: Rectangle {
+                width: 32px;
+                height: 32px;
+                border-width: 1px;
+                border-color: Theme.red-muted;
+
+                BarText {
+                    text: "!";
+                    color: root.accent;
+                    font-size: 20px;
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: start;
+
+            HorizontalLayout {
+                height: 18px;
+                spacing: 8px;
+
+                BarText {
+                    horizontal-stretch: 1;
+                    text: root.notification.application;
+                    overflow: elide;
+                    color: Theme.cyan;
+                    font-size: 13px;
+                    letter-spacing: 1px;
+                }
+
+                BarText {
+                    text: root.notification.time;
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    // Makes room for the cross.
+                    opacity: root.hovered ? 0 : 1;
+                }
+            }
+
+            if root.notification.summary != "": BarText {
+                text: root.notification.summary;
+                overflow: elide;
+                color: Theme.text;
+                font-size: 16px;
+            }
+
+            if root.notification.body != "": Rectangle {
+                // At most three lines.
+                height: min(body.preferred-height, 55px);
+
+                body := BarText {
+                    width: 100%;
+                    height: 100%;
+                    text: root.notification.body;
+                    wrap: word-wrap;
+                    vertical-alignment: top;
+                    overflow: elide;
+                    color: Theme.text-muted;
+                    font-size: 14px;
+                }
+            }
+        }
+    }
+
+    dismiss := ClickArea {
+        x: root.width - self.width;
+        y: 0px;
+        width: 34px;
+        height: 32px;
+        accessible-label: "Dismiss";
+        clicked => { root.dismissed(); }
+
+        Path {
+            width: 10px;
+            height: 10px;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            commands: "M 1 1 L 9 9 M 9 1 L 1 9";
+            stroke: dismiss.has-hover ? Theme.red : Theme.text;
+            stroke-width: 2px;
+            opacity: root.hovered ? 1 : 0;
+        }
+    }
+}
+
+// Lists the notifications, newest first. Its height is set by the panel.
+export component NotificationCenter inherits Window {
+    in property <[NotificationRow]> notifications;
+    in property <float> reveal: 1;
+    callback dismissed(int);
+    callback cleared;
+
+    title: "Rillway notifications";
+    background: transparent;
+
+    Unfold {
+        width: 100%;
+        height: 100%;
+        reveal: root.reveal;
+
+        PopupFrame {
+            width: 100%;
+            height: 100%;
+            cut: 16px;
+            popup-title: "NOTIFICATIONS";
+
+            if root.notifications.length == 0: VerticalLayout {
+                y: 30px;
+                height: root.height - 30px;
+                alignment: center;
+                spacing: 4px;
+
+                BarText {
+                    text: "NO SIGNAL";
+                    horizontal-alignment: center;
+                    color: Theme.red-muted;
+                    font-size: 24px;
+                    letter-spacing: 4px;
+                }
+
+                BarText {
+                    text: "Nothing new";
+                    horizontal-alignment: center;
+                    color: Theme.text-muted;
+                    font-size: 14px;
+                }
+            }
+
+            if root.notifications.length > 0: BarText {
+                x: 16px;
+                y: 34px;
+                height: 28px;
+                text: root.notifications.length + (root.notifications.length == 1 ? " MESSAGE" : " MESSAGES");
+                color: Theme.text-muted;
+                font-size: 13px;
+                letter-spacing: 1px;
+            }
+
+            if root.notifications.length > 0: Rectangle {
+                x: root.width - self.width - 14px;
+                y: 37px;
+                width: 88px;
+                height: 22px;
+
+                Path {
+                    width: 100%;
+                    height: 100%;
+                    viewbox-width: 88;
+                    viewbox-height: 22;
+                    commands: "M 8 0 L 88 0 L 80 22 L 0 22 Z";
+                    fill: clear.has-hover ? Theme.red : Theme.red-faint;
+                    animate fill { duration: Theme.hover-time; }
+                }
+
+                BarText {
+                    text: "CLEAR ALL";
+                    color: clear.has-hover ? Theme.ink : Theme.text;
+                    font-size: 13px;
+                    letter-spacing: 1px;
+                }
+
+                clear := ClickArea {
+                    accessible-label: "Clear all notifications";
+                    clicked => { root.cleared(); }
+                }
+            }
+
+            list := Flickable {
+                x: 14px;
+                y: 66px;
+                width: root.width - 28px;
+                height: root.height - self.y - 18px;
+                content-width: self.width;
+                content-height: cards.preferred-height;
+
+                cards := VerticalLayout {
+                    width: list.width;
+                    spacing: 6px;
+                    alignment: start;
+
+                    for notification[i] in root.notifications: NotificationCard {
+                        notification: notification;
+                        dismissed => { root.dismissed(i); }
+                    }
+                }
+            }
+
+            // Shows the position while there is more than fits.
+            if list.content-height > list.height: Rectangle {
+                x: root.width - 9px;
+                y: list.y + (-list.content-y / list.content-height) * list.height;
+                width: 3px;
+                height: list.height * (list.height / list.content-height);
+                background: Theme.red-muted;
+            }
+        }
+    }
+}

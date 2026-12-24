@@ -47,6 +47,14 @@ impl AppIcons {
         icon
     }
 
+    /// `name` is the name or the path of an icon.
+    pub(crate) fn find_name(&self, name: &str) -> Option<PathBuf> {
+        if name.is_empty() {
+            return None;
+        }
+        self.icons.find(name, None)
+    }
+
     /// Forgets all other classes, so that an application that was installed or updated
     /// meanwhile gets its icon when it is opened again.
     pub(crate) fn retain(&mut self, is_open: impl Fn(&str) -> bool) {
