@@ -556,9 +556,15 @@ struct Bar {
 impl Bar {
     fn show_desktops(&mut self, state: &State, compositor: &CompositorState) {
         controls::show_desktops(&self.ui, state, &self.output_name);
-        let icon = state
-            .focused_window(&self.output_name)
-            .and_then(|window| window.icon)
+        // The number of desktops can change.
+        self.update_input_region(compositor);
+
+        // Without a focused window, the previous icon is still visible while it disappears.
+        let Some(window) = state.focused_window(&self.output_name) else {
+            return;
+        };
+        let icon = window
+            .icon
             .map(|path| (path.to_owned(), self.surface.scale));
         if icon != self.app_icon {
             let image = icon.as_ref().and_then(|(path, scale)| {
@@ -567,8 +573,6 @@ impl Bar {
             self.ui.set_focused_icon(image.unwrap_or_default());
             self.app_icon = icon;
         }
-        // The number of desktops can change.
-        self.update_input_region(compositor);
     }
 
     fn show_tray(&self, items: &[tray::Item], compositor: &CompositorState) {
@@ -1689,6 +1693,46 @@ mod tests {
     }
 
     #[test]
+    fn focused_window_slides_in_and_out() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let bar = ui.new_bar()?;
+        let window = &bar.window.window;
+        // Where the left plate ends.
+        let end = || {
+            update_timers_and_animations();
+            let pixels = render(window, 1600, BAR_HEIGHT);
+            let row = &pixels[17 * 1600..18 * 1600];
+            row.iter()
+                .position(|pixel| pixel.alpha == 0)
+                .unwrap_or(row.len())
+        };
+        let cells = [1, 2, 3, 4, 5].map(|number| DesktopCell {
+            number,
+            ..DesktopCell::default()
+        });
+        bar.bar.set_desktops(ModelRc::from(cells.as_slice()));
+        bar.bar.set_focused_window("A window title".into());
+        end();
+        settle(window);
+        let closed = end();
+
+        bar.bar.set_window_focused(true);
+        let first = end();
+        settle(window);
+        let open = end();
+        assert!(open > closed + 100, "{closed} {open}");
+        // Starts from the closed plate instead of jumping.
+        assert!(first < (closed + open) / 2, "{closed} {first} {open}");
+
+        bar.bar.set_window_focused(false);
+        let first = end();
+        assert!(first > (closed + open) / 2, "{closed} {first} {open}");
+        settle(window);
+        assert_eq!(end(), closed);
+        Ok(())
+    }
+
+    #[test]
     fn desktops_can_be_selected_and_never_reach_the_clock() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         let bar = ui.new_bar()?;
@@ -1715,6 +1759,9 @@ mod tests {
                 )));
             bar.bar
                 .set_focused_window("A window title ".repeat(30).into());
+            bar.bar.set_window_focused(true);
+            render(&bar.window.window, width, BAR_HEIGHT);
+            settle(&bar.window.window);
             let pixels = render(&bar.window.window, width, BAR_HEIGHT);
             let (left, total) = (bar.bar.get_desktops_x(), bar.bar.get_desktops_width());
             let shown = ((total - 20.0) / 26.0) as i32;

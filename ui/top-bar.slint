@@ -204,7 +204,8 @@ export component TopBar inherits Window {
     in property <bool> muted;
     in property <[TrayItem]> tray;
     in property <[DesktopCell]> desktops;
-    // Empty unless the focused window is on this monitor.
+    // Whether the focused window is on this monitor. The other two stay while it disappears.
+    in property <bool> window-focused;
     in property <string> focused-window;
     in property <image> focused-icon;
     // The title of the open overlay.
@@ -242,7 +243,16 @@ export component TopBar inherits Window {
     private property <length> window-x: root.desktops-x + root.desktops-width + 14px;
     private property <length> window-room: min(420px, clock-area.x - 12px - 20px - root.window-x);
     private property <length> icon-room: root.focused-icon.width > 0 ? 26px : 0px;
-    private property <bool> window-shown: root.desktops-shown > 0 && root.focused-window != "" && root.window-room >= 60px + root.icon-room;
+    private property <bool> window-shown: root.desktops-shown > 0 && root.window-focused && root.window-room >= 60px + root.icon-room;
+
+    // How far the focused window has slid out of the desktops.
+    private property <float> window-reveal: root.window-shown ? 1 : 0;
+    private property <length> window-width: window-title.width + root.icon-room + 30px;
+    private property <length> desktops-end: root.desktops-shown > 0 ? root.desktops-x + root.desktops-width + 6px : 56px;
+    private property <length> plate-end: root.desktops-end + (root.window-x + root.window-width - root.desktops-end) * root.window-reveal;
+
+    animate window-reveal { duration: 260ms; easing: ease-in-out; }
+    animate window-width { duration: 200ms; easing: ease-out; }
 
     // From right to left: status, usage, tray. A divider with its margins takes
     // 38px, the start of the group 28px. Usage leaves room for a few tray icons.
@@ -269,9 +279,7 @@ export component TopBar inherits Window {
     // Extends past the window so that its left stroke stays off screen.
     Plate {
         x: -8px;
-        width: (root.window-shown ? window-title.x + window-title.width + 20px
-            : root.desktops-shown > 0 ? root.desktops-x + root.desktops-width + 6px
-            : 56px) - self.x;
+        width: root.plate-end - self.x;
         commands: "M 0 -2 L " + (self.width / 1px - 1) + " -2 L " + (self.width / 1px - 1) + " 19 L " + (self.width / 1px - 15) + " 33 L 0 33 Z";
     }
 
@@ -346,29 +354,42 @@ export component TopBar inherits Window {
         }
     }
 
-    if root.window-shown: SectionDivider {
+    Rectangle {
         x: root.window-x - 20px;
-    }
-
-    Image {
-        x: root.window-x + 8px;
-        y: 8px;
-        width: 18px;
-        height: 18px;
-        visible: root.window-shown;
-        image-fit: contain;
-        source: root.focused-icon;
-    }
-
-    window-title := BarText {
-        x: root.window-x + 10px + root.icon-room;
-        width: min(self.preferred-width, root.window-room - 10px - root.icon-room);
+        width: max(0px, root.plate-end - 8px - self.x);
         height: 100%;
-        visible: root.window-shown;
-        text: root.focused-window;
-        overflow: elide;
-        color: Theme.text;
-        font-size: 15px;
+        clip: true;
+        visible: root.window-reveal > 0;
+
+        Rectangle {
+            x: -16px * (1 - root.window-reveal);
+            width: root.window-room + 20px;
+            height: 100%;
+            opacity: root.window-reveal;
+
+            SectionDivider {
+                x: 0px;
+            }
+
+            Image {
+                x: 28px;
+                y: 8px;
+                width: 18px;
+                height: 18px;
+                image-fit: contain;
+                source: root.focused-icon;
+            }
+
+            window-title := BarText {
+                x: 30px + root.icon-room;
+                width: min(self.preferred-width, root.window-room - 10px - root.icon-room);
+                height: 100%;
+                text: root.focused-window;
+                overflow: elide;
+                color: Theme.text;
+                font-size: 15px;
+            }
+        }
     }
 
     clock-area := Rectangle {
