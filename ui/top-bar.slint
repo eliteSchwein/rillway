@@ -307,11 +307,14 @@ export component TopBar inherits Window {
     out property <length> desktops-width: root.desktops-shown > 0 ? root.desktops-shown * 26px + 20px : 0px;
     // The space between the usage section and the right edge.
     out property <length> usage-margin: 218px;
+    // The middle of the section with the media controls.
+    out property <length> media-middle: (root.media-x + root.media-right) / 2;
     callback toggle-apps;
     callback toggle-control-center;
     callback toggle-system;
     callback toggle-calendar;
     callback toggle-notifications;
+    callback toggle-radio;
     callback media-toggle;
     callback media-previous;
     callback media-next;
@@ -660,6 +663,15 @@ export component TopBar inherits Window {
         commands: "M 0 -2 L " + (self.width / 1px - 1) + " -2 L " + (self.width / 1px - 1) + " 33 L 14 33 L 0 19 Z";
     }
 
+    if root.media-shown: SectionHighlight {
+        first: true;
+        x: root.media-x - 19px;
+        width: root.media-right + 30px - self.x;
+        hovered: media-touch.has-hover;
+        pointer: media-touch.mouse-x;
+        open: root.open-overlay == "RADIO";
+    }
+
     if root.meters > 0: SectionHighlight {
         first: root.tray-shown == 0 && !root.media-shown;
         x: root.usage-x - (self.first ? 19px : 28px);
@@ -717,6 +729,16 @@ export component TopBar inherits Window {
         font-size: 15px;
     }
 
+    media-touch := ClickArea {
+        x: root.media-x - 19px;
+        width: root.media-right - 76px - self.x;
+        height: 100%;
+        enabled: root.media-shown;
+        visible: root.media-shown;
+        accessible-label: "Radio";
+        clicked => { root.toggle-radio(); }
+    }
+
     if root.media-shown: HorizontalLayout {
         x: root.media-right - 72px;
         y: 0px;
@@ -725,14 +747,14 @@ export component TopBar inherits Window {
 
         MediaButton {
             label: "Previous";
-            commands: "M 1.5 2 L 3.5 2 L 3.5 12 L 1.5 12 Z M 12.5 2 L 12.5 12 L 4.5 7 Z";
+            commands: Icons.previous;
             enabled: root.media-can-go-back;
             clicked => { root.media-previous(); }
         }
 
         MediaButton {
             label: root.media-playing ? "Pause" : "Play";
-            commands: root.media-playing ? "M 2.5 2 L 5.8 2 L 5.8 12 L 2.5 12 Z M 8.2 2 L 11.5 2 L 11.5 12 L 8.2 12 Z" : "M 3 1.5 L 12.5 7 L 3 12.5 Z";
+            commands: root.media-playing ? Icons.pause : Icons.play;
             tint: Theme.cyan;
             enabled: root.media-can-toggle;
             clicked => { root.media-toggle(); }
@@ -740,7 +762,7 @@ export component TopBar inherits Window {
 
         MediaButton {
             label: "Next";
-            commands: "M 10.5 2 L 12.5 2 L 12.5 12 L 10.5 12 Z M 1.5 2 L 9.5 7 L 1.5 12 Z";
+            commands: Icons.next;
             enabled: root.media-can-skip;
             clicked => { root.media-next(); }
         }

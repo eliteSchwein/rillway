@@ -9,6 +9,7 @@ mod media;
 mod notifications;
 mod panel;
 mod preview;
+mod radio;
 mod status;
 mod system;
 mod tray;

@@ -43,6 +43,8 @@ pub(crate) struct Audio {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Action {
     NudgeVolume(i32),
+    /// Contains the new volume in percent.
+    SetVolume(i32),
 }
 
 /// Samples and runs actions on its own thread because system services may respond slowly.
@@ -87,6 +89,10 @@ fn perform(action: Action) -> io::Result<()> {
             let sign = if change < 0 { '-' } else { '+' };
             let step = format!("{}%{sign}", change.abs());
             command_output("wpctl", &["set-volume", "--limit", "1.0", OUTPUT, &step]).map(drop)
+        }
+        Action::SetVolume(percent) => {
+            let volume = format!("{}%", percent.clamp(0, 100));
+            command_output("wpctl", &["set-volume", OUTPUT, &volume]).map(drop)
         }
     }
 }

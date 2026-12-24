@@ -1,4 +1,4 @@
-import { BarText, ClickArea, Icon, Icons, Theme } from "common.slint";
+import { BarText, ClickArea, Icon, Icons, Tag, Theme } from "common.slint";
 import { PopupFrame, Unfold } from "popup.slint";
 
 export struct NotificationRow {
@@ -15,30 +15,6 @@ export struct NotificationRow {
     is-new: bool,
     has-icon: bool,
     icon: image,
-}
-
-component Tag inherits Rectangle {
-    in property <string> text;
-    in property <color> fill;
-
-    width: label.preferred-width + 16px;
-    height: 14px;
-
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: self.width / 1px;
-        viewbox-height: 14;
-        commands: "M 6 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 6) + " 14 L 0 14 Z";
-        fill: root.fill;
-    }
-
-    label := BarText {
-        text: root.text;
-        color: Theme.ink;
-        font-size: 11px;
-        letter-spacing: 1px;
-    }
 }
 
 component SlantedButton inherits Rectangle {

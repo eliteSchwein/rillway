@@ -57,7 +57,8 @@ use wayland_client::{
 };
 
 use crate::{
-    Cursor, DesktopOverview, DesktopPreview, NotificationCenter, Overlay, TopBar, TrayMenu,
+    Cursor, DesktopOverview, DesktopPreview, NotificationCenter, Overlay, RadioWindow, TopBar,
+    TrayMenu,
     capture::{
         Capture, Progress,
         protocol::{
@@ -68,9 +69,10 @@ use crate::{
     controls,
     focus::FocusView,
     hyprland::{self, State},
-    media::{self, Media},
+    media::{self, Artwork, Players},
     notifications::{self, History, Key},
     preview::{OverviewView, Picture, PreviewView, Tile},
+    radio,
     status::Status,
     system::{self, Action, Snapshot},
     tray::{self, Request, Update},
@@ -85,6 +87,7 @@ pub(crate) const SYSTEM: &str = "SYSTEM";
 pub(crate) const CALENDAR: &str = "CALENDAR";
 const DESKTOPS: &str = "DESKTOPS";
 const NOTIFICATIONS: &str = "NOTIFICATIONS";
+const RADIO: &str = "RADIO";
 const NOTIFICATIONS_SIZE: (u32, u32) = (460, 600);
 /// The part of an output that popups leave free, for bars and the gap below them.
 const RESERVED_HEIGHT: u32 = 100;
@@ -248,6 +251,7 @@ impl BarUi {
         self.bar.on_toggle_system(toggle(SYSTEM));
         self.bar.on_toggle_calendar(toggle(CALENDAR));
         self.bar.on_toggle_notifications(toggle(NOTIFICATIONS));
+        self.bar.on_toggle_radio(toggle(RADIO));
         self.bar.on_toggle_overview(toggle(DESKTOPS));
         self.bar.on_hover_desktop({
             let events = events.clone();
@@ -276,6 +280,8 @@ struct Ui {
     overview_window: UiWindow,
     notifications: NotificationCenter,
     notifications_window: UiWindow,
+    radio: RadioWindow,
+    radio_window: UiWindow,
 }
 
 impl Ui {
@@ -293,6 +299,8 @@ impl Ui {
         let overview_window = UiWindow::new(&overview, &windows)?;
         let notifications = NotificationCenter::new()?;
         let notifications_window = UiWindow::new(&notifications, &windows)?;
+        let radio = RadioWindow::new()?;
+        let radio_window = UiWindow::new(&radio, &windows)?;
         Ok(Self {
             windows,
             overlay,
@@ -305,6 +313,8 @@ impl Ui {
             overview_window,
             notifications,
             notifications_window,
+            radio,
+            radio_window,
         })
     }
 
@@ -398,13 +408,17 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         notifications::start(move |update| notification_updates.send(update).is_ok())?;
 
     let (media_updates, media_source) = channel::channel();
-    let media_requests = media::start(move |media| media_updates.send(media).is_ok())?;
+    let media_requests = media::start(move |update| media_updates.send(update).is_ok())?;
+    radio::connect(&ui.radio, &media_requests, &actions);
 
     let (level_updates, level_source) = channel::channel();
     let visualizer = visualizer::start(move |update| level_updates.send(update).is_ok())?;
 
     let (desktop_updates, desktop_source) = channel::channel();
     let switcher = hyprland::start(move |state| desktop_updates.send(state).is_ok())?;
+
+    let levels = Rc::new(VecModel::from(vec![0; visualizer::BARS]));
+    ui.radio.set_levels(ModelRc::from(levels.clone()));
 
     let mut panel = Panel {
         connection: connection.clone(),
@@ -446,10 +460,11 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         history: History::default(),
         notification_requests,
         do_not_disturb: false,
-        media: None,
+        players: Players::default(),
+        artwork: None,
         media_requests,
         visualizer,
-        levels: Rc::new(VecModel::from(vec![0; visualizer::BARS])),
+        levels,
         menu: None,
         overlay: None,
         menu_anchor: Rc::default(),
@@ -464,6 +479,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
                     // The number of graphics cards can change the layout.
                     bar.update_input_region(&panel.compositor);
                 }
+                radio::show_volume(&panel.ui.radio, &snapshot);
                 panel.snapshot = snapshot;
             }
         })
@@ -491,17 +507,13 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         .map_err(|error| error.error)?;
     event_loop
         .handle()
-        .insert_source(media_source, |event, _, panel: &mut Panel| {
-            if let ChannelEvent::Msg(media) = event {
-                panel.media = media;
-                let is_playing = panel.media.as_ref().is_some_and(Media::is_playing);
-                // Fails if cava is missing, which was already reported.
-                let _ = panel.visualizer.send(is_playing);
-                for bar in &panel.bars {
-                    media::show(&bar.ui, panel.media.as_ref());
-                    bar.update_input_region(&panel.compositor);
-                }
+        .insert_source(media_source, |event, _, panel: &mut Panel| match event {
+            ChannelEvent::Msg(media::Update::Players(players)) => panel.show_players(players),
+            ChannelEvent::Msg(media::Update::Artwork(artwork)) => {
+                panel.artwork = artwork;
+                panel.show_artwork();
             }
+            ChannelEvent::Closed => {}
         })
         .map_err(|error| error.error)?;
     event_loop
@@ -891,7 +903,9 @@ struct Panel {
     history: History,
     notification_requests: Sender<notifications::Request>,
     do_not_disturb: bool,
-    media: Option<Media>,
+    players: Players,
+    /// The picture of the current title.
+    artwork: Option<Artwork>,
     media_requests: Sender<media::Request>,
     /// Starts and stops the visualizer.
     visualizer: Sender<bool>,
@@ -924,7 +938,7 @@ impl Panel {
         }
         self.status.show(&contents.bar);
         media::connect(&contents.bar, &self.media_requests);
-        media::show(&contents.bar, self.media.as_ref());
+        media::show(&contents.bar, self.players.current());
         contents
             .bar
             .set_media_levels(ModelRc::from(self.levels.clone()));
@@ -1158,6 +1172,7 @@ impl Panel {
         self.ui.menu.set_reveal(visible);
         self.ui.overview.set_reveal(visible);
         self.ui.notifications.set_reveal(visible);
+        self.ui.radio.set_reveal(visible);
     }
 
     fn handle_ui_events(&mut self) {
@@ -1170,6 +1185,7 @@ impl Panel {
                         _ if was_open => {}
                         DESKTOPS => self.open_overview(bar),
                         NOTIFICATIONS => self.open_notifications(bar),
+                        RADIO => self.open_radio(bar),
                         _ => self.open_overlay(bar, title),
                     }
                 }
@@ -1273,12 +1289,7 @@ impl Panel {
             return;
         };
         let (width, height) = NOTIFICATIONS_SIZE;
-        let room = self
-            .outputs
-            .info(&bar.output)
-            .and_then(|info| info.logical_size)
-            .and_then(|(_, height)| u32::try_from(height).ok())
-            .map_or(height, |height| height.saturating_sub(RESERVED_HEIGHT));
+        let height = self.limit_height(bar, height);
         bar.ui.set_open_overlay(NOTIFICATIONS.into());
         self.overlay = Some(NOTIFICATIONS);
         self.history.open();
@@ -1287,10 +1298,87 @@ impl Panel {
         self.open_popup(
             id,
             self.ui.notifications_window.clone(),
-            (width, height.min(room).max(1)),
+            (width, height),
             Placement::Left,
             "rillway-notifications",
         );
+    }
+
+    /// Returns how much of `height` fits below the bar.
+    fn limit_height(&self, bar: &Bar, height: u32) -> u32 {
+        self.outputs
+            .info(&bar.output)
+            .and_then(|info| info.logical_size)
+            .and_then(|(_, height)| u32::try_from(height).ok())
+            .map_or(height, |output| {
+                height.min(output.saturating_sub(RESERVED_HEIGHT)).max(1)
+            })
+    }
+
+    fn open_radio(&mut self, id: BarId) {
+        let Some(bar) = self.bar(id) else {
+            return;
+        };
+        // The last player may have quit since the click.
+        if self.players.current().is_none() {
+            return;
+        }
+        let size = (
+            radio::WIDTH,
+            self.limit_height(bar, radio::height(&self.players)),
+        );
+        let bar_width = bar
+            .surface
+            .logical_size
+            .map_or(0, |(width, _)| width as i32);
+        let width = radio::WIDTH as i32;
+        let right = bar_width - bar.ui.get_media_middle() as i32 - width / 2;
+        let right = right.clamp(0, (bar_width - width).max(0));
+        bar.ui.set_open_overlay(RADIO.into());
+        self.overlay = Some(RADIO);
+        self.open_popup(
+            id,
+            self.ui.radio_window.clone(),
+            size,
+            Placement::Right(right),
+            "rillway-radio",
+        );
+        radio::show(&self.ui.radio, &self.players);
+        self.show_artwork();
+        self.request_media(media::Request::Watch(true));
+    }
+
+    fn show_players(&mut self, players: Players) {
+        let is_playing = players.current().is_some_and(|media| media.playing);
+        self.players = players;
+        // Fails if cava is missing, which was already reported.
+        let _ = self.visualizer.send(is_playing);
+        for bar in &self.bars {
+            media::show(&bar.ui, self.players.current());
+            bar.update_input_region(&self.compositor);
+        }
+        if self.overlay == Some(RADIO) {
+            if self.players.current().is_none() {
+                self.close_popup();
+                return;
+            }
+            radio::show(&self.ui.radio, &self.players);
+        }
+    }
+
+    fn show_artwork(&self) {
+        let scales = self.bars.iter().map(|bar| bar.surface.scale);
+        radio::show_artwork(
+            &self.ui.radio,
+            self.artwork.as_ref(),
+            scales.max().unwrap_or(1),
+        );
+    }
+
+    fn request_media(&self, request: media::Request) {
+        if self.media_requests.send(request).is_err() {
+            eprintln!("rillway: the media controls have stopped");
+        }
     }
 
     fn show_notifications(&mut self) {
@@ -1499,7 +1587,9 @@ impl Panel {
     fn close_popup(&mut self) {
         self.click_catchers.clear();
         self.menu = None;
-        self.overlay = None;
+        if self.overlay.take() == Some(RADIO) {
+            self.request_media(media::Request::Watch(false));
+        }
         self.overview = None;
         if let Some(bar) = self.popup_bar.take().and_then(|id| self.bar(id)) {
             bar.ui.set_open_overlay("".into());
@@ -2060,6 +2150,58 @@ mod tests {
     }
 
     #[test]
+    fn radio_controls_send_requests() -> Result<(), Box<dyn Error>> {
+        use media::{Request, tests::player};
+
+        let ui = Ui::new()?;
+        let (requests, received) = mpsc::channel();
+        let (actions, performed) = mpsc::channel();
+        radio::connect(&ui.radio, &requests, &actions);
+        let mut players = Players {
+            list: vec![player("a", true), player("b", false)],
+            selected: 0,
+        };
+        radio::show(&ui.radio, &players);
+        radio::show_volume(
+            &ui.radio,
+            &Snapshot {
+                output: Some(system::Audio {
+                    percent: 40,
+                    muted: false,
+                }),
+                ..Snapshot::default()
+            },
+        );
+        let window = &ui.radio_window.window;
+        let height = radio::height(&players);
+        let clicked = |x, y| {
+            render(window, radio::WIDTH, height);
+            click(window, x, y);
+            received.try_iter().collect::<Vec<_>>()
+        };
+        // Neither shuffling nor going back is possible in the test data.
+        assert_eq!(clicked(58.0, 376.0), []);
+        assert_eq!(clicked(136.0, 376.0), []);
+        assert_eq!(clicked(230.0, 376.0), [Request::Toggle]);
+        assert_eq!(clicked(324.0, 376.0), [Request::Next]);
+        assert_eq!(clicked(402.0, 376.0), [Request::CycleRepeat]);
+        assert_eq!(clicked(230.0, 322.0), [Request::Seek(0.5)]);
+        // The second station.
+        assert_eq!(clicked(230.0, 519.0), [Request::Select("b".into())]);
+
+        assert_eq!(clicked(217.0, 414.0), []);
+        assert_eq!(performed.try_iter().last(), Some(Action::SetVolume(50)));
+
+        // Live streams cannot be searched.
+        players.list[0].length = None;
+        players.list[0].can_seek = false;
+        radio::show(&ui.radio, &players);
+        assert_eq!(clicked(230.0, 322.0), []);
+        assert_eq!(ui.radio.get_length(), "LIVE");
+        Ok(())
+    }
+
+    #[test]
     fn media_controls_appear_while_there_is_room() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         let bar = ui.new_bar()?;
@@ -2081,6 +2223,14 @@ mod tests {
         // The buttons end 34 pixels before the first tray icon, which starts 6 pixels after
         // the previous edge. Going back is not possible in the test data.
         let buttons = without_media + 6.0 - 34.0 - 72.0;
+        let (events, opened) = mpsc::channel();
+        bar.connect(BAR, &events);
+        click(window, bar.bar.get_interactive_x() + 30.0, 17.0);
+        click(window, buttons - 20.0, 17.0);
+        assert_eq!(
+            opened.try_iter().collect::<Vec<_>>(),
+            [UiEvent::ToggleOverlay(BAR, RADIO); 2]
+        );
         for index in 0..3 {
             click(window, buttons + 12.0 + index as f32 * 24.0, 17.0);
         }

@@ -54,7 +54,16 @@ dms ipc call plugins enable rillway
 
 ## Media
 
-While a media player with MPRIS support is running, such as a browser or Spotify, the right group starts with the current title and buttons for the previous title, play or pause, and the next title. Players that are playing come first. While something is playing, `cava` drives a small visualizer in front of the title; without it, a note is shown instead. The section is left out if there is not enough room next to the tray.
+While a media player with MPRIS support is running, such as a browser or Spotify, the right group starts with the current title and buttons for the previous title, play or pause, and the next title. Players that are playing come first. While something is playing, `cava` drives a small visualizer in front of the title; without it, a note is shown instead.
+
+Click the visualizer or the title to open the radio, where every player is a station with its own frequency:
+
+- the cover, title and artist, and a slider for the position; live streams show `LIVE` instead of their length
+- shuffle, previous, play or pause, next and repeat, as far as the player supports them
+- the volume of the default audio output
+- all running players; choosing one, in the list or on the dial, pauses the current one and continues the other
+
+Covers with an `https` address, as sent by streaming services, are downloaded with `curl` while the radio is open. The section is left out if there is not enough room next to the tray.
 
 ## Overlays
 

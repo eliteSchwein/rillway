@@ -1,0 +1,678 @@
+import { BarText, ClickArea, Icon, Icons, Tag, Theme } from "common.slint";
+import { PopupFrame, Unfold } from "popup.slint";
+
+export struct Station {
+    // Identifies the media player.
+    player: string,
+    name: string,
+    title: string,
+    frequency: string,
+    // The position on the dial, from 0 to 1.
+    dial: float,
+    playing: bool,
+    selected: bool,
+}
+
+// The scale from 87 to 109 MHz with a needle at the current station.
+component Dial inherits Rectangle {
+    in property <[Station]> stations;
+    in property <float> position;
+    callback tune(string);
+
+    // Two for every megahertz.
+    private property <length> pitch: root.width / 44;
+    private property <length> needle: root.position * root.width;
+
+    animate needle { duration: 450ms; easing: ease-in-out; }
+
+    Rectangle {
+        background: Theme.ink;
+        border-color: Theme.outline;
+        border-width: 1px;
+    }
+
+    for tick in 43: Rectangle {
+        private property <bool> is-major: mod(tick + 1, 4) == 2;
+
+        x: (tick + 1) * root.pitch;
+        y: 1px;
+        width: 1px;
+        height: self.is-major ? 14px : mod(tick + 1, 2) == 0 ? 9px : 5px;
+        background: self.is-major ? Theme.red : Theme.red-muted;
+    }
+
+    for label in 11: BarText {
+        x: (label * 4 + 2) * root.pitch - self.width / 2;
+        y: 15px;
+        width: 30px;
+        height: 14px;
+        text: 88 + label * 2;
+        horizontal-alignment: center;
+        color: Theme.text-muted;
+        font-size: 12px;
+    }
+
+    for station in root.stations: Rectangle {
+        x: station.dial * root.width - self.width / 2;
+        y: 28px;
+        width: 20px;
+        height: root.height - self.y;
+
+        Path {
+            y: 5px;
+            width: 10px;
+            height: 10px;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            commands: "M 5 0 L 10 5 L 5 10 L 0 5 Z";
+            fill: station.selected || marker-touch.has-hover ? Theme.cyan : Theme.red-muted;
+        }
+
+        marker-touch := ClickArea {
+            accessible-label: station.name;
+            clicked => { root.tune(station.player); }
+        }
+    }
+
+    // Glows a little to both sides.
+    Rectangle {
+        x: root.needle - self.width / 2;
+        y: 1px;
+        width: 22px;
+        height: root.height - 2px;
+        background: @linear-gradient(90deg, Theme.cyan.with-alpha(0%) 0%, Theme.cyan.with-alpha(30%) 50%, Theme.cyan.with-alpha(0%) 100%);
+    }
+
+    Rectangle {
+        x: root.needle - 1px;
+        y: 1px;
+        width: 2px;
+        height: root.height - 2px;
+        background: Theme.cyan;
+    }
+}
+
+component SlantedSlider inherits Rectangle {
+    // From 0 to 1.
+    in property <float> value;
+    in property <bool> enabled: true;
+    in property <color> tint: Theme.cyan;
+    in property <string> label;
+    // Reports every step instead of only the final value.
+    in property <bool> live;
+    callback moved(float);
+
+    // Stays where it was released until the new value arrives.
+    private property <float> shown: root.value;
+
+    height: 20px;
+
+    changed value => {
+        if !touch.pressed {
+            root.shown = root.value;
+        }
+    }
+
+    Path {
+        y: 6px;
+        width: 100%;
+        height: 8px;
+        viewbox-width: self.width / 1px;
+        viewbox-height: 8;
+        commands: "M 4 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 4) + " 8 L 0 8 Z";
+        fill: Theme.red-faint;
+    }
+
+    Rectangle {
+        x: 0px;
+        y: 6px;
+        width: root.width * root.shown;
+        height: 8px;
+        clip: true;
+
+        Path {
+            x: 0px;
+            width: root.width;
+            height: 8px;
+            viewbox-width: self.width / 1px;
+            viewbox-height: 8;
+            commands: "M 4 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 4) + " 8 L 0 8 Z";
+            fill: root.tint;
+        }
+    }
+
+    if root.enabled: Path {
+        x: (root.width - self.width) * root.shown;
+        y: 1px;
+        width: 13px;
+        height: 18px;
+        viewbox-width: 13;
+        viewbox-height: 18;
+        commands: "M 8 0 L 13 0 L 5 18 L 0 18 Z";
+        fill: touch.has-hover || touch.pressed ? Theme.red : Theme.text;
+        animate fill { duration: Theme.hover-time; }
+    }
+
+    touch := ClickArea {
+        function follow() {
+            root.shown = clamp(self.mouse-x / self.width, 0, 1);
+        }
+
+        enabled: root.enabled;
+        accessible-role: slider;
+        accessible-label: root.label;
+        accessible-value: round(root.shown * 100);
+        pressed-with => { self.follow(); }
+        moved => {
+            self.follow();
+            if root.live {
+                root.moved(root.shown);
+            }
+        }
+        clicked => { root.moved(root.shown); }
+    }
+}
+
+component RadioButton inherits Rectangle {
+    in property <string> commands;
+    in property <string> label;
+    in property <bool> enabled: true;
+    // Draws the symbol as lines instead of a shape.
+    in property <bool> outlined;
+    in property <bool> active;
+    in property <string> badge;
+    callback clicked;
+
+    private property <bool> lit: touch.has-hover && root.enabled;
+    private property <color> tint: root.lit ? Theme.ink : root.active ? Theme.cyan : Theme.text;
+
+    height: 36px;
+    opacity: root.enabled ? 1 : 0.3;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: self.width / 1px;
+        viewbox-height: 36;
+        commands: "M 14 0.5 L " + (self.width / 1px - 0.5) + " 0.5 L " + (self.width / 1px - 14) + " 35.5 L 0.5 35.5 Z";
+        fill: root.lit ? Theme.red : Theme.ink;
+        stroke: root.active ? Theme.cyan : Theme.red-muted;
+        stroke-width: 1px;
+        animate fill { duration: Theme.hover-time; }
+    }
+
+    Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 14;
+        viewbox-height: 14;
+        commands: root.commands;
+        fill: root.outlined ? transparent : root.tint;
+        stroke: root.outlined ? root.tint : transparent;
+        stroke-width: root.outlined ? 1.5px : 0px;
+    }
+
+    BarText {
+        x: root.width / 2 + 11px;
+        y: 4px;
+        text: root.badge;
+        color: root.tint;
+        font-size: 12px;
+    }
+
+    touch := ClickArea {
+        enabled: root.enabled;
+        accessible-label: root.label;
+        clicked => { root.clicked(); }
+    }
+}
+
+component StationRow inherits Rectangle {
+    in property <Station> station;
+    callback tune;
+
+    // Matches `STATION_HEIGHT` in `radio.rs`.
+    height: 44px;
+
+    Path {
+        y: 0px;
+        width: 100%;
+        height: 38px;
+        // Without the width of the stroke, as for the plates of the bar.
+        viewbox-width: self.width / 1px - 1;
+        viewbox-height: 37;
+        commands: "M 0 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 1) + " 25 L " + (self.width / 1px - 13) + " 37 L 0 37 Z";
+        fill: root.station.selected ? Theme.red-faint : Theme.ink;
+        stroke: root.station.selected || touch.has-hover ? Theme.red : Theme.outline;
+        stroke-width: 1px;
+    }
+
+    // Sweeps in from the left.
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.station.selected ? 4px : touch.has-hover ? root.width : 0px;
+        height: 38px;
+        background: root.station.selected ? Theme.red : Theme.red.with-alpha(16%);
+        animate width { duration: Theme.hover-time * 1.4; easing: ease-out; }
+    }
+
+    BarText {
+        x: 14px;
+        y: 0px;
+        width: 58px;
+        height: 38px;
+        text: root.station.frequency;
+        color: root.station.selected ? Theme.cyan : Theme.text-muted;
+        font-size: 22px;
+    }
+
+    BarText {
+        x: 78px;
+        y: 3px;
+        width: root.width - 78px - 40px;
+        height: 16px;
+        text: root.station.name;
+        overflow: elide;
+        color: root.station.selected ? Theme.red : Theme.text-muted;
+        font-size: 13px;
+        letter-spacing: 1px;
+    }
+
+    BarText {
+        x: 78px;
+        y: 18px;
+        width: root.width - 78px - 40px;
+        height: 18px;
+        text: root.station.title;
+        overflow: elide;
+        color: Theme.text;
+        font-size: 15px;
+    }
+
+    Path {
+        x: root.width - 30px;
+        y: 12px;
+        width: 14px;
+        height: 14px;
+        viewbox-width: 14;
+        viewbox-height: 14;
+        commands: root.station.playing ? Icons.speaker : Icons.pause;
+        fill: root.station.playing ? transparent : Theme.text-muted.with-alpha(50%);
+        stroke: root.station.playing ? Theme.cyan : transparent;
+        stroke-width: root.station.playing ? 1.4px : 0px;
+    }
+
+    touch := ClickArea {
+        height: 38px;
+        y: 0px;
+        accessible-label: root.station.name;
+        clicked => { root.tune(); }
+    }
+}
+
+// Shows what is playing, and all media players as stations. Its height is set by the panel.
+export component RadioWindow inherits Window {
+    in property <[Station]> stations;
+    // The one that is shown and controlled.
+    in property <Station> station;
+    in property <string> artist;
+    in property <bool> has-cover;
+    in property <image> cover;
+    // Between 0 and 18, or empty if there is no visualizer.
+    in property <[int]> levels;
+    in property <string> position;
+    in property <string> length;
+    in property <float> progress;
+    in property <bool> can-seek;
+    in property <bool> can-toggle;
+    in property <bool> can-go-back;
+    in property <bool> can-skip;
+    in property <bool> has-shuffle;
+    in property <bool> shuffle;
+    in property <bool> has-repeat;
+    in property <bool> repeat;
+    in property <bool> repeat-track;
+    in property <bool> has-volume;
+    in property <int> volume;
+    in property <bool> muted;
+    in property <float> reveal: 1;
+    callback toggle;
+    callback previous;
+    callback next;
+    callback toggle-shuffle;
+    callback cycle-repeat;
+    callback seek(float);
+    callback set-volume(float);
+    // Receives the media player.
+    callback tune(string);
+
+    title: "Rillway radio";
+    background: transparent;
+
+    Unfold {
+        width: 100%;
+        height: 100%;
+        reveal: root.reveal;
+
+        PopupFrame {
+            width: 100%;
+            height: 100%;
+            cut: 16px;
+            popup-title: "RADIO";
+
+            Dial {
+                x: 16px;
+                y: 42px;
+                width: root.width - 32px;
+                height: 48px;
+                stations: root.stations;
+                position: root.station.dial;
+                tune(player) => { root.tune(player); }
+            }
+
+            // The cover, with a cut corner.
+            Rectangle {
+                x: 16px;
+                y: 104px;
+                width: 148px;
+                height: 148px;
+                background: Theme.ink;
+
+                if root.has-cover: Image {
+                    width: 100%;
+                    height: 100%;
+                    image-fit: ImageFit.cover;
+                    source: root.cover;
+                }
+
+                if !root.has-cover: Icon {
+                    width: 56px;
+                    commands: Icons.note;
+                    stroke: Theme.red-muted;
+                    stroke-width: 2px;
+                }
+
+                for line in 37: Rectangle {
+                    y: line * 4px;
+                    height: 1px;
+                    background: Theme.ink.with-alpha(28%);
+                }
+
+                Path {
+                    x: parent.width - self.width;
+                    y: parent.height - self.height;
+                    width: 24px;
+                    height: 24px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M 24 0 L 24 24 L 0 24 Z";
+                    fill: Theme.surface;
+                }
+
+                Path {
+                    width: 100%;
+                    height: 100%;
+                    viewbox-width: 148;
+                    viewbox-height: 148;
+                    commands: "M 0.5 0.5 L 147.5 0.5 L 147.5 124 L 124 147.5 L 0.5 147.5 Z";
+                    stroke: Theme.red;
+                    stroke-width: 1px;
+                }
+            }
+
+            frequency := BarText {
+                x: 180px;
+                y: 98px;
+                width: self.preferred-width;
+                height: 46px;
+                text: root.station.frequency;
+                color: Theme.cyan;
+                font-size: 46px;
+            }
+
+            BarText {
+                x: frequency.x + frequency.width + 8px;
+                y: 121px;
+                height: 16px;
+                text: "MHZ";
+                color: Theme.text-muted;
+                font-size: 14px;
+                letter-spacing: 1px;
+            }
+
+            Tag {
+                x: root.width - self.width - 16px;
+                y: 108px;
+                text: root.station.playing ? "ON AIR" : "PAUSED";
+                fill: root.station.playing ? Theme.red : Theme.text-muted;
+            }
+
+            BarText {
+                x: 180px;
+                y: 146px;
+                width: root.width - self.x - 16px;
+                height: 18px;
+                text: root.station.name;
+                overflow: elide;
+                color: Theme.red;
+                font-size: 14px;
+                letter-spacing: 2px;
+            }
+
+            VerticalLayout {
+                x: 180px;
+                y: 168px;
+                width: root.width - self.x - 16px;
+                height: 84px;
+                alignment: start;
+                spacing: 4px;
+
+                Rectangle {
+                    // At most two lines.
+                    height: min(track-title.preferred-height, 54px);
+
+                    track-title := BarText {
+                        width: 100%;
+                        height: 100%;
+                        text: root.station.title;
+                        wrap: word-wrap;
+                        vertical-alignment: top;
+                        overflow: elide;
+                        color: Theme.text;
+                        font-size: 20px;
+                    }
+                }
+
+                if root.artist != "": BarText {
+                    text: root.artist;
+                    overflow: elide;
+                    color: Theme.text-muted;
+                    font-size: 15px;
+                }
+            }
+
+            // The levels, mirrored around the middle.
+            for column in root.levels.length * 2: Rectangle {
+                private property <int> level: root.levels[column < root.levels.length ? root.levels.length - 1 - column : column - root.levels.length];
+                private property <length> pitch: (root.width - 32px + 3px) / (root.levels.length * 2);
+
+                x: 16px + column * self.pitch;
+                y: 264px;
+                width: self.pitch - 3px;
+                height: 40px;
+
+                Rectangle {
+                    y: parent.height - self.height;
+                    height: max(1px, parent.level * 2px);
+                    background: root.station.playing ? @linear-gradient(0deg, Theme.red 0%, Theme.cyan 100%) : Theme.text-muted.with-alpha(40%);
+                }
+
+                Rectangle {
+                    y: parent.height - parent.level * 2px - 4px;
+                    height: 2px;
+                    visible: root.station.playing && parent.level > 0;
+                    background: Theme.text;
+                }
+            }
+
+            SlantedSlider {
+                x: 16px;
+                y: 312px;
+                width: root.width - 32px;
+                label: "Position";
+                value: root.progress;
+                enabled: root.can-seek;
+                tint: root.can-seek ? Theme.cyan : Theme.red-muted;
+                moved(share) => { root.seek(share); }
+            }
+
+            BarText {
+                x: 16px;
+                y: 332px;
+                text: root.position;
+                color: Theme.text-muted;
+                font-size: 14px;
+            }
+
+            BarText {
+                x: root.width - self.width - 16px;
+                y: 332px;
+                text: root.length;
+                color: Theme.text-muted;
+                font-size: 14px;
+            }
+
+            // The slanted edges of the buttons reach into each other.
+            RadioButton {
+                x: 16px;
+                y: 358px;
+                width: 84px;
+                label: "Shuffle";
+                outlined: true;
+                commands: Icons.shuffle;
+                enabled: root.has-shuffle;
+                active: root.shuffle;
+                clicked => { root.toggle-shuffle(); }
+            }
+
+            RadioButton {
+                x: 94px;
+                y: 358px;
+                width: 84px;
+                label: "Previous";
+                commands: Icons.previous;
+                enabled: root.can-go-back;
+                clicked => { root.previous(); }
+            }
+
+            RadioButton {
+                x: 172px;
+                y: 358px;
+                width: 116px;
+                label: root.station.playing ? "Pause" : "Play";
+                commands: root.station.playing ? Icons.pause : Icons.play;
+                enabled: root.can-toggle;
+                active: true;
+                clicked => { root.toggle(); }
+            }
+
+            RadioButton {
+                x: 282px;
+                y: 358px;
+                width: 84px;
+                label: "Next";
+                commands: Icons.next;
+                enabled: root.can-skip;
+                clicked => { root.next(); }
+            }
+
+            RadioButton {
+                x: 360px;
+                y: 358px;
+                width: 84px;
+                label: "Repeat";
+                outlined: true;
+                commands: Icons.repeat;
+                badge: root.repeat-track ? "1" : "";
+                enabled: root.has-repeat;
+                active: root.repeat;
+                clicked => { root.cycle-repeat(); }
+            }
+
+            Icon {
+                x: 16px;
+                y: 407px;
+                commands: root.muted ? Icons.speaker-muted : Icons.speaker;
+                stroke: root.muted ? Theme.red : Theme.text;
+            }
+
+            SlantedSlider {
+                x: 40px;
+                y: 404px;
+                width: root.width - 40px - 66px;
+                label: "Volume";
+                live: true;
+                value: min(1, root.volume / 100);
+                enabled: root.has-volume;
+                tint: root.muted ? Theme.red-muted : Theme.red;
+                moved(share) => { root.set-volume(share); }
+            }
+
+            BarText {
+                x: root.width - self.width - 16px;
+                y: 404px;
+                width: 44px;
+                height: 20px;
+                horizontal-alignment: right;
+                text: !root.has-volume ? "—" : root.muted ? "MUTE" : root.volume + "%";
+                color: Theme.text;
+                font-size: 15px;
+            }
+
+            stations-title := BarText {
+                x: 16px;
+                y: 432px;
+                width: self.preferred-width;
+                height: 18px;
+                text: "STATIONS";
+                color: Theme.red;
+                font-size: 14px;
+                letter-spacing: 2px;
+            }
+
+            Rectangle {
+                x: stations-title.x + stations-title.width + 8px;
+                y: 441px;
+                width: root.width - self.x - 16px;
+                height: 1px;
+                background: Theme.outline;
+            }
+
+            list := Flickable {
+                x: 16px;
+                y: 456px;
+                width: root.width - 32px;
+                height: root.height - self.y - 14px;
+                content-width: self.width;
+                content-height: root.stations.length * 44px;
+
+                for station[i] in root.stations: StationRow {
+                    y: i * 44px;
+                    width: list.width;
+                    station: station;
+                    tune => { root.tune(station.player); }
+                }
+            }
+
+            // Shows the position while there is more than fits.
+            if list.content-height > list.height + 6px: Rectangle {
+                x: root.width - 9px;
+                y: list.y + (-list.content-y / list.content-height) * list.height;
+                width: 3px;
+                height: list.height * (list.height / list.content-height);
+                background: Theme.red;
+            }
+        }
+    }
+}
