@@ -68,6 +68,7 @@ use crate::{
     controls,
     focus::FocusView,
     hyprland::{self, State},
+    media::{self, Media},
     notifications::{self, History, Key},
     preview::{OverviewView, Picture, PreviewView, Tile},
     status::Status,
@@ -83,7 +84,7 @@ pub(crate) const SYSTEM: &str = "SYSTEM";
 pub(crate) const CALENDAR: &str = "CALENDAR";
 const DESKTOPS: &str = "DESKTOPS";
 const NOTIFICATIONS: &str = "NOTIFICATIONS";
-const NOTIFICATIONS_SIZE: (u32, u32) = (440, 560);
+const NOTIFICATIONS_SIZE: (u32, u32) = (460, 600);
 /// The part of an output that popups leave free, for bars and the gap below them.
 const RESERVED_HEIGHT: u32 = 100;
 const OVERLAY_SIZE: (u32, u32) = (440, 444);
@@ -115,6 +116,7 @@ enum UiEvent {
     /// Contains the position in the list.
     DismissNotification(usize),
     ClearNotifications,
+    ToggleDoNotDisturb,
     MenuBack,
 }
 
@@ -326,6 +328,10 @@ impl Ui {
             let events = events.clone();
             move || emit(&events, UiEvent::ClearNotifications)
         });
+        self.notifications.on_toggle_do_not_disturb({
+            let events = events.clone();
+            move || emit(&events, UiEvent::ToggleDoNotDisturb)
+        });
         self.overview.on_select_desktop({
             let events = events.clone();
             move |workspace| emit(&events, UiEvent::SelectDesktop(workspace))
@@ -369,7 +375,11 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let tray = tray::start(move |update| tray_updates.send(update).is_ok())?;
 
     let (notification_updates, notification_source) = channel::channel();
-    let dismissed = notifications::start(move |update| notification_updates.send(update).is_ok())?;
+    let notification_requests =
+        notifications::start(move |update| notification_updates.send(update).is_ok())?;
+
+    let (media_updates, media_source) = channel::channel();
+    let media_requests = media::start(move |media| media_updates.send(media).is_ok())?;
 
     let (desktop_updates, desktop_source) = channel::channel();
     let switcher = hyprland::start(move |state| desktop_updates.send(state).is_ok())?;
@@ -412,7 +422,10 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         tray,
         tray_items: Vec::new(),
         history: History::default(),
-        dismissed,
+        notification_requests,
+        do_not_disturb: false,
+        media: None,
+        media_requests,
         menu: None,
         overlay: None,
         menu_anchor: Rc::default(),
@@ -443,9 +456,24 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         .handle()
         .insert_source(notification_source, |event, _, panel: &mut Panel| {
             if let ChannelEvent::Msg(update) = event {
+                if let notifications::Update::DoNotDisturb(is_silent) = update {
+                    panel.do_not_disturb = is_silent;
+                }
                 let scales = panel.bars.iter().map(|bar| bar.surface.scale);
                 panel.history.apply(update, scales.max().unwrap_or(1));
                 panel.show_notifications();
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
+        .insert_source(media_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg(media) = event {
+                panel.media = media;
+                for bar in &panel.bars {
+                    media::show(&bar.ui, panel.media.as_ref());
+                    bar.update_input_region(&panel.compositor);
+                }
             }
         })
         .map_err(|error| error.error)?;
@@ -818,8 +846,10 @@ struct Panel {
     tray: Sender<Request>,
     tray_items: Vec<tray::Item>,
     history: History,
-    /// Tells applications which notifications were dismissed.
-    dismissed: Sender<Key>,
+    notification_requests: Sender<notifications::Request>,
+    do_not_disturb: bool,
+    media: Option<Media>,
+    media_requests: Sender<media::Request>,
     menu: Option<MenuView>,
     /// The title of the open overlay.
     overlay: Option<&'static str>,
@@ -846,7 +876,9 @@ impl Panel {
             });
         }
         self.status.show(&contents.bar);
-        contents.bar.set_unread(self.history.unread());
+        media::connect(&contents.bar, &self.media_requests);
+        media::show(&contents.bar, self.media.as_ref());
+        self.show_notification_count(&contents.bar);
         controls::show(&contents.bar, &self.snapshot);
 
         let surface = self.compositor.create_surface(&self.qh);
@@ -1133,6 +1165,11 @@ impl Panel {
                     let keys = self.history.clear();
                     self.announce_dismissed(keys);
                 }
+                UiEvent::ToggleDoNotDisturb => {
+                    self.request_notifications(notifications::Request::SetDoNotDisturb(
+                        !self.do_not_disturb,
+                    ));
+                }
                 UiEvent::MenuBack => {
                     if let Some(menu) = &mut self.menu {
                         menu.back();
@@ -1181,7 +1218,9 @@ impl Panel {
             .map_or(height, |height| height.saturating_sub(RESERVED_HEIGHT));
         bar.ui.set_open_overlay(NOTIFICATIONS.into());
         self.overlay = Some(NOTIFICATIONS);
+        self.history.open();
         self.show_notifications();
+        self.request_notifications(notifications::Request::ReadDoNotDisturb);
         self.open_popup(
             id,
             self.ui.notifications_window.clone(),
@@ -1196,17 +1235,29 @@ impl Panel {
             self.history.mark_read();
             self.history.show(&self.ui.notifications);
         }
+        self.ui
+            .notifications
+            .set_do_not_disturb(self.do_not_disturb);
         for bar in &self.bars {
-            bar.ui.set_unread(self.history.unread());
+            self.show_notification_count(&bar.ui);
+        }
+    }
+
+    fn show_notification_count(&self, bar: &TopBar) {
+        bar.set_notification_count(self.history.count());
+        bar.set_unread(self.history.unread());
+        bar.set_do_not_disturb(self.do_not_disturb);
+    }
+
+    fn request_notifications(&self, request: notifications::Request) {
+        if self.notification_requests.send(request).is_err() {
+            eprintln!("rillway: the notification service has stopped");
         }
     }
 
     fn announce_dismissed(&mut self, keys: impl IntoIterator<Item = Key>) {
         for key in keys {
-            if self.dismissed.send(key).is_err() {
-                eprintln!("rillway: the notification service has stopped");
-                break;
-            }
+            self.request_notifications(notifications::Request::Dismissed(key));
         }
         self.show_notifications();
     }
@@ -1907,6 +1958,46 @@ mod tests {
     }
 
     #[test]
+    fn media_controls_appear_while_there_is_room() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let bar = ui.new_bar()?;
+        let (sender, requests) = mpsc::channel();
+        media::connect(&bar.bar, &sender);
+        tray_ui::show_items(&bar.bar, &tray_items(2), 1);
+        let window = &bar.window.window;
+        render(window, 1920, BAR_HEIGHT);
+        let without_media = bar.bar.get_interactive_x();
+
+        media::show(
+            &bar.bar,
+            Some(&media::tests::media(&"Long title ".repeat(20))),
+        );
+        render(window, 1920, BAR_HEIGHT);
+        let left = bar.bar.get_interactive_x();
+        let clock_end = bar.bar.get_clock_x() + bar.bar.get_clock_width();
+        assert!(left < without_media && left >= clock_end + 8.0);
+        // The buttons end 34 pixels before the first tray icon, which starts 6 pixels after
+        // the previous edge. Going back is not possible in the test data.
+        let buttons = without_media + 6.0 - 34.0 - 72.0;
+        for index in 0..3 {
+            click(window, buttons + 12.0 + index as f32 * 24.0, 17.0);
+        }
+        assert_eq!(
+            requests.try_iter().collect::<Vec<_>>(),
+            [media::Request::Toggle, media::Request::Next]
+        );
+
+        render(window, 1024, BAR_HEIGHT);
+        let narrow = bar.bar.get_interactive_x();
+        media::show(&bar.bar, None);
+        render(window, 1024, BAR_HEIGHT);
+        assert_eq!(bar.bar.get_interactive_x(), narrow);
+        render(window, 1920, BAR_HEIGHT);
+        assert_eq!(bar.bar.get_interactive_x(), without_media);
+        Ok(())
+    }
+
+    #[test]
     fn notifications_can_be_opened_dismissed_and_cleared() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         let (sender, events) = mpsc::channel();
@@ -1945,17 +2036,18 @@ mod tests {
         let (width, height) = NOTIFICATIONS_SIZE;
         let window = &ui.notifications_window.window;
         render(window, width, height);
-        let right = width as f32 - 30.0;
+        let right = width as f32 - 34.0;
         assert_eq!(
-            clicked(window, right, 80.0),
+            clicked(window, right, 122.0),
             [UiEvent::DismissNotification(0)]
         );
-        assert_eq!(clicked(window, right, 48.0), [UiEvent::ClearNotifications]);
+        assert_eq!(clicked(window, right, 79.0), [UiEvent::ClearNotifications]);
+        assert_eq!(clicked(window, right, 51.0), [UiEvent::ToggleDoNotDisturb]);
 
         history.clear();
         history.show(&ui.notifications);
         render(window, width, height);
-        assert_eq!(clicked(window, right, 48.0), []);
+        assert_eq!(clicked(window, right, 79.0), []);
         Ok(())
     }
 

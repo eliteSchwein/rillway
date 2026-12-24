@@ -37,9 +37,15 @@ If another shell already provides the tray service (`org.kde.StatusNotifierWatch
 
 ## Notifications
 
-The bell next to the clock counts new notifications on outputs at least 800 pixels wide. Click it to open the notification center, which keeps the last 50 until Rillway stops. Critical ones are marked in yellow.
+The bell next to the clock shows the number of notifications on outputs at least 800 pixels wide and lights up for new ones. Click it to open the notification center, which keeps the last 50 until Rillway stops. Critical ones are marked in yellow.
+
+The `DND` switch turns on "do not disturb". While DankMaterialShell is running, this switches its setting, which silences its popups. Rillway keeps collecting notifications either way.
 
 If another shell already provides the notification service (`org.freedesktop.Notifications`), Rillway reads along on the session bus and shows the same notifications. Dismissing one in Rillway does not affect the other shell. Otherwise Rillway provides the service. It does not show notifications on the screen when they arrive, and it does not support their actions yet.
+
+## Media
+
+While a media player with MPRIS support is running, such as a browser or Spotify, the right group starts with the current title and buttons for the previous title, play or pause, and the next title. Players that are playing come first. The section is left out if there is not enough room next to the tray.
 
 ## Overlays
 

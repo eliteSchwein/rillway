@@ -5,6 +5,7 @@ mod focus;
 mod gpu;
 mod hyprland;
 mod icons;
+mod media;
 mod notifications;
 mod panel;
 mod preview;

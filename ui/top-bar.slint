@@ -103,6 +103,44 @@ component Plate inherits Path {
     stroke-width: 1px;
 }
 
+// A button of the media controls, with a filled shape on a 14 x 14 grid.
+component MediaButton inherits Rectangle {
+    in property <string> commands;
+    in property <string> label;
+    in property <bool> enabled;
+    in property <color> tint: Theme.text;
+    callback clicked;
+
+    width: 24px;
+    height: 34px;
+
+    Path {
+        y: 10px;
+        width: 14px;
+        height: 14px;
+        viewbox-width: 14;
+        viewbox-height: 14;
+        commands: root.commands;
+        fill: !root.enabled ? Theme.text-muted.with-alpha(30%) : touch.has-hover ? Theme.red : root.tint;
+        animate fill { duration: Theme.hover-time; }
+    }
+
+    // The same as below the tray icons.
+    Rectangle {
+        y: 31px;
+        width: touch.has-hover && root.enabled ? 18px : 0px;
+        height: 3px;
+        background: Theme.cyan;
+        animate width { duration: Theme.hover-time; easing: ease-out; }
+    }
+
+    touch := ClickArea {
+        enabled: root.enabled;
+        accessible-label: root.label;
+        clicked => { root.clicked(); }
+    }
+}
+
 // Separates sections with two thin lines, at the angle of the usage lines.
 component SectionDivider inherits Path {
     y: 0px;
@@ -210,8 +248,18 @@ export component TopBar inherits Window {
     in property <bool> window-switching;
     in property <string> focused-window;
     in property <image> focused-icon;
-    // How many notifications arrived since the center was opened.
+    in property <int> notification-count;
+    // How many of them arrived since the center was opened.
     in property <int> unread;
+    in property <bool> do-not-disturb;
+    // Whether a media player is running. The others describe what it plays.
+    in property <bool> has-media;
+    in property <string> media-title;
+    in property <string> media-artist;
+    in property <bool> media-playing;
+    in property <bool> media-can-toggle;
+    in property <bool> media-can-go-back;
+    in property <bool> media-can-skip;
     // The title of the open overlay.
     in property <string> open-overlay;
     // The panel only accepts input on the menu, the desktops, the clock and from `interactive-x` to the right edge;
@@ -221,6 +269,7 @@ export component TopBar inherits Window {
     // Where the section with the bell starts.
     out property <length> bell-x: clock-area.x + root.bell-divider + 14px;
     out property <length> interactive-x: !root.wide ? root.width
+        : root.media-shown ? root.media-x - 19px
         : root.tray-shown > 0 ? root.tray-x - 6px
         : root.meters > 0 ? root.usage-x - 19px
         : root.width - root.usage-margin;
@@ -234,6 +283,9 @@ export component TopBar inherits Window {
     callback toggle-system;
     callback toggle-calendar;
     callback toggle-notifications;
+    callback media-toggle;
+    callback media-previous;
+    callback media-next;
     callback nudge-volume(int);
     // Receives the workspace.
     callback select-desktop(int);
@@ -280,7 +332,7 @@ export component TopBar inherits Window {
         delay: root.window-shown && !root.window-switching ? 160ms : 0ms;
     }
 
-    // From right to left: status, usage, tray. A divider with its margins takes
+    // From right to left: status, usage, tray, media. A divider with its margins takes
     // 38px, the start of the group 28px. Usage leaves room for a few tray icons.
     private property <length> usage-right: root.width - 237px;
     private property <length> usage-room: root.usage-right - root.clock-right - 28px - (root.tray.length > 0 ? 116px : 0px);
@@ -294,6 +346,13 @@ export component TopBar inherits Window {
     // The last slot counts the icons that do not fit.
     private property <int> tray-shown: min(root.tray.length, root.tray-capacity);
     private property <int> tray-icons: root.tray.length > root.tray-capacity ? root.tray-capacity - 1 : root.tray.length;
+
+    // The media controls only get what the others leave. Their icon and buttons take 102px.
+    private property <length> media-right: root.tray-shown > 0 ? root.tray-x - 34px : root.tray-right;
+    private property <length> media-room: root.media-right - root.clock-right - 28px - 102px;
+    private property <bool> media-shown: root.wide && root.has-media && root.media-room >= 60px;
+    private property <length> media-text-width: min(220px, root.media-room, media-label.preferred-width);
+    private property <length> media-x: root.media-right - root.media-text-width - 102px;
 
     title: "Rillway";
     preferred-width: 1600px;
@@ -488,14 +547,14 @@ export component TopBar inherits Window {
 
             Icon {
                 y: 10px;
-                commands: Icons.bell;
-                stroke: root.unread > 0 ? Theme.cyan : Theme.text-muted;
+                commands: root.do-not-disturb ? Icons.bell-muted : Icons.bell;
+                stroke: root.do-not-disturb ? Theme.red : root.unread > 0 ? Theme.cyan : Theme.text-muted;
             }
         }
 
-        if root.unread > 0: BarText {
-            text: root.unread;
-            color: Theme.text;
+        if root.notification-count > 0: BarText {
+            text: root.notification-count;
+            color: root.unread > 0 ? Theme.text : Theme.text-muted;
             font-size: 15px;
         }
     }
@@ -537,13 +596,14 @@ export component TopBar inherits Window {
         height: 100%;
         enabled: root.has-bell;
         visible: root.has-bell;
-        accessible-label: root.unread + " new notifications";
+        accessible-label: root.notification-count + " notifications, " + root.unread + " new";
         clicked => { root.toggle-notifications(); }
     }
 
     // Extends past the window so that its right stroke stays off screen.
     if root.wide: Plate {
-        x: root.tray-shown > 0 ? root.tray-x - 15px
+        x: root.media-shown ? root.media-x - 19px
+            : root.tray-shown > 0 ? root.tray-x - 15px
             : root.meters > 0 ? root.usage-x - 19px
             : root.usage-right + 17px;
         width: root.width + 8px - self.x;
@@ -551,7 +611,7 @@ export component TopBar inherits Window {
     }
 
     if root.meters > 0: SectionHighlight {
-        first: root.tray-shown == 0;
+        first: root.tray-shown == 0 && !root.media-shown;
         x: root.usage-x - (self.first ? 19px : 28px);
         width: root.usage-right + 30px - self.x;
         hovered: usage-touch.has-hover;
@@ -561,7 +621,7 @@ export component TopBar inherits Window {
 
     // Extends past the window so that only its left side looks slanted.
     if root.wide: SectionHighlight {
-        first: root.tray-shown == 0 && root.meters == 0;
+        first: root.tray-shown == 0 && root.meters == 0 && !root.media-shown;
         x: root.usage-right + (self.first ? 17px : 10px);
         width: root.width + 20px - self.x;
         hovered: status-touch.has-hover || volume-touch.has-hover;
@@ -569,12 +629,64 @@ export component TopBar inherits Window {
         open: root.open-overlay == "CONTROL CENTER";
     }
 
-    if root.meters > 0 && root.tray-shown > 0: SectionDivider {
+    if root.meters > 0 && (root.tray-shown > 0 || root.media-shown): SectionDivider {
         x: root.usage-x - 32px;
     }
 
-    if root.meters > 0 || root.tray-shown > 0: SectionDivider {
+    if root.meters > 0 || root.tray-shown > 0 || root.media-shown: SectionDivider {
         x: root.usage-right + 6px;
+    }
+
+    if root.media-shown && root.tray-shown > 0: SectionDivider {
+        x: root.media-right + 6px;
+    }
+
+    if root.media-shown: Icon {
+        x: root.media-x;
+        y: 10px;
+        commands: Icons.note;
+        stroke: root.media-playing ? Theme.cyan : Theme.text-muted;
+    }
+
+    // Also measures the text while it is hidden.
+    media-label := BarText {
+        x: root.media-x + 22px;
+        width: root.media-text-width;
+        height: 34px;
+        visible: root.media-shown;
+        text: root.media-title + (root.media-artist != "" ? "  /  " + root.media-artist : "");
+        overflow: elide;
+        color: root.media-playing ? Theme.text : Theme.text-muted;
+        font-size: 15px;
+    }
+
+    if root.media-shown: HorizontalLayout {
+        x: root.media-right - 72px;
+        y: 0px;
+        width: 72px;
+        height: 34px;
+
+        MediaButton {
+            label: "Previous";
+            commands: "M 1.5 2 L 3.5 2 L 3.5 12 L 1.5 12 Z M 12.5 2 L 12.5 12 L 4.5 7 Z";
+            enabled: root.media-can-go-back;
+            clicked => { root.media-previous(); }
+        }
+
+        MediaButton {
+            label: root.media-playing ? "Pause" : "Play";
+            commands: root.media-playing ? "M 2.5 2 L 5.8 2 L 5.8 12 L 2.5 12 Z M 8.2 2 L 11.5 2 L 11.5 12 L 8.2 12 Z" : "M 3 1.5 L 12.5 7 L 3 12.5 Z";
+            tint: Theme.cyan;
+            enabled: root.media-can-toggle;
+            clicked => { root.media-toggle(); }
+        }
+
+        MediaButton {
+            label: "Next";
+            commands: "M 10.5 2 L 12.5 2 L 12.5 12 L 10.5 12 Z M 1.5 2 L 9.5 7 L 1.5 12 Z";
+            enabled: root.media-can-skip;
+            clicked => { root.media-next(); }
+        }
     }
 
     for item[i] in root.tray: Rectangle {

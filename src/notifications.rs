@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     io,
+    process::{Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread,
 };
@@ -67,26 +68,36 @@ pub(crate) struct Notification {
 pub(crate) enum Update {
     Shown(Key, Notification),
     Closed(Key),
+    DoNotDisturb(bool),
 }
 
-/// Follows all notifications until `publish` returns false. The returned channel tells the
-/// applications which ones were dismissed.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Request {
+    /// Tells the application that its notification was dismissed.
+    Dismissed(Key),
+    SetDoNotDisturb(bool),
+    /// Asks the other shell again, because it can also be changed there.
+    ReadDoNotDisturb,
+}
+
+/// Follows all notifications until `publish` returns false.
 pub(crate) fn start(
-    publish: impl FnMut(Update) -> bool + Send + 'static,
-) -> io::Result<Sender<Key>> {
-    let (sender, dismissed) = mpsc::channel();
+    publish: impl Fn(Update) -> bool + Clone + Send + 'static,
+) -> io::Result<Sender<Request>> {
+    let (sender, requests) = mpsc::channel();
     // Started first, so that it also sees what the service receives right away.
+    let publish_notification = publish.clone();
     thread::Builder::new()
         .name("notifications".into())
         .spawn(move || {
-            if let Err(error) = watch(publish) {
+            if let Err(error) = watch(publish_notification) {
                 eprintln!("rillway: notifications are unavailable: {error}");
             }
         })?;
     thread::Builder::new()
         .name("notification-service".into())
         .spawn(move || {
-            if let Err(error) = serve(&dismissed) {
+            if let Err(error) = serve(&requests, publish) {
                 eprintln!("rillway: could not provide the notification service: {error}");
             }
         })?;
@@ -94,7 +105,7 @@ pub(crate) fn start(
 }
 
 /// Reads along on the bus, which works no matter which program provides the service.
-fn watch(mut publish: impl FnMut(Update) -> bool) -> zbus::Result<()> {
+fn watch(publish: impl Fn(Update) -> bool) -> zbus::Result<()> {
     let connection = Connection::session()?;
     let messages = MessageIterator::from(&connection);
     let rules = [
@@ -295,27 +306,66 @@ fn plain_text(text: &str) -> String {
     .to_owned()
 }
 
-/// Provides the service whenever no other program does, and announces dismissals.
-fn serve(dismissed: &Receiver<Key>) -> zbus::Result<()> {
+/// Provides the service whenever no other program does, and handles requests.
+fn serve(requests: &Receiver<Request>, publish: impl Fn(Update) -> bool) -> zbus::Result<()> {
     let connection = Builder::session()?
         .serve_at(PATH, Service::default())?
         .build()?;
     // Waits in line behind another shell and lets it take over again.
     connection.request_name_with_flags(SERVICE, RequestNameFlags::AllowReplacement.into())?;
     let own_name = connection.unique_name().map(ToString::to_string);
-    for key in dismissed {
-        // Other services manage their notifications themselves.
-        if Some(key.service) == own_name {
-            connection.emit_signal(
-                None::<&str>,
-                PATH,
-                SERVICE,
-                "NotificationClosed",
-                &(key.id, DISMISSED),
-            )?;
+    let mut is_silent = dank_do_not_disturb().unwrap_or(false);
+    if !publish(Update::DoNotDisturb(is_silent)) {
+        return Ok(());
+    }
+    for request in requests {
+        match request {
+            // Other services manage their notifications themselves.
+            Request::Dismissed(key) if Some(&key.service) == own_name.as_ref() => {
+                connection.emit_signal(
+                    None::<&str>,
+                    PATH,
+                    SERVICE,
+                    "NotificationClosed",
+                    &(key.id, DISMISSED),
+                )?;
+                continue;
+            }
+            Request::Dismissed(_) => continue,
+            Request::SetDoNotDisturb(wanted) => {
+                dank_call(if wanted {
+                    "enableDoNotDisturbIndefinitely"
+                } else {
+                    "disableDoNotDisturb"
+                });
+                // Shows what really happened, unless the other shell is not running.
+                is_silent = dank_do_not_disturb().unwrap_or(wanted);
+            }
+            Request::ReadDoNotDisturb => is_silent = dank_do_not_disturb().unwrap_or(is_silent),
+        }
+        if !publish(Update::DoNotDisturb(is_silent)) {
+            return Ok(());
         }
     }
     Ok(())
+}
+
+/// Returns `None` unless DankMaterialShell, which shows the notifications then, is running.
+fn dank_do_not_disturb() -> Option<bool> {
+    dank_call("getDoNotDisturb")?.trim().parse().ok()
+}
+
+fn dank_call(function: &str) -> Option<String> {
+    let output = Command::new("dms")
+        .args(["ipc", "call", "notifications", function])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Only hands out IDs, because the contents are read from the bus in any case.
@@ -379,6 +429,8 @@ impl Service {
 pub(crate) struct History {
     entries: Vec<Entry>,
     unread: usize,
+    /// How many are marked as new, which they stay until the center is opened again.
+    marked: usize,
 }
 
 struct Entry {
@@ -408,8 +460,10 @@ impl History {
                 );
                 self.entries.truncate(MAX_ENTRIES);
                 self.unread = (self.unread + 1).min(self.entries.len());
+                self.marked = (self.marked + 1).min(self.entries.len());
             }
             Update::Closed(key) => self.remove(&key),
+            Update::DoNotDisturb(_) => {}
         }
     }
 
@@ -424,9 +478,11 @@ impl History {
         if index >= self.entries.len() {
             return None;
         }
-        // The unread ones are always the newest.
-        if index < self.unread {
-            self.unread -= 1;
+        // Those are always the newest.
+        for count in [&mut self.unread, &mut self.marked] {
+            if index < *count {
+                *count -= 1;
+            }
         }
         Some(self.entries.remove(index).key)
     }
@@ -434,15 +490,27 @@ impl History {
     /// Returns the keys of the removed notifications.
     pub(crate) fn clear(&mut self) -> Vec<Key> {
         self.unread = 0;
+        self.marked = 0;
         self.entries.drain(..).map(|entry| entry.key).collect()
     }
 
+    /// Marks what has arrived since the last time. Called when the center opens.
+    pub(crate) fn open(&mut self) {
+        self.marked = self.unread;
+        self.unread = 0;
+    }
+
+    /// Called for notifications that arrive while the center is open.
     pub(crate) fn mark_read(&mut self) {
         self.unread = 0;
     }
 
-    pub(crate) fn unread(&self) -> i32 {
+    pub(crate) fn count(&self) -> i32 {
         // Limited by `MAX_ENTRIES`.
+        self.entries.len() as i32
+    }
+
+    pub(crate) fn unread(&self) -> i32 {
         self.unread as i32
     }
 
@@ -451,7 +519,8 @@ impl History {
         let rows: Vec<NotificationRow> = self
             .entries
             .iter()
-            .map(|entry| {
+            .enumerate()
+            .map(|(index, entry)| {
                 let notification = &entry.notification;
                 let format = if notification.time.date_naive() == today {
                     "%H:%M"
@@ -464,11 +533,14 @@ impl History {
                     body: notification.body.as_str().into(),
                     time: notification.time.format(format).to_string().into(),
                     critical: notification.critical,
+                    is_new: index < self.marked,
                     has_icon: entry.image.is_some(),
                     icon: entry.image.clone().unwrap_or_default(),
                 }
             })
             .collect();
+        // Limited by `MAX_ENTRIES`.
+        center.set_new_count(self.marked as i32);
         center.set_notifications(ModelRc::from(rows.as_slice()));
     }
 }
@@ -613,10 +685,15 @@ pub(crate) mod tests {
         assert_eq!(summaries(&history), ["two", "one"]);
         assert_eq!(history.unread(), 2);
 
-        history.mark_read();
+        history.open();
+        assert_eq!((history.unread(), history.marked), (0, 2));
         history.apply(shown(1, "one again"), 1);
         assert_eq!(summaries(&history), ["one again", "two"]);
-        assert_eq!(history.unread(), 1);
+        assert_eq!((history.count(), history.unread()), (2, 1));
+        // Opened again, only that one is new.
+        history.open();
+        assert_eq!((history.unread(), history.marked), (0, 1));
+        history.apply(shown(1, "one more time"), 1);
 
         // Dismissing one that was seen does not change the number.
         assert_eq!(history.dismiss(1).map(|key| key.id), Some(2));

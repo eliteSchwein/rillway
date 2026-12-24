@@ -1,4 +1,4 @@
-import { BarText, ClickArea, Theme } from "common.slint";
+import { BarText, ClickArea, Icon, Icons, Theme } from "common.slint";
 import { PopupFrame, Unfold } from "popup.slint";
 
 export struct NotificationRow {
@@ -7,8 +7,121 @@ export struct NotificationRow {
     body: string,
     time: string,
     critical: bool,
+    // Whether it arrived after the center was last open.
+    is-new: bool,
     has-icon: bool,
     icon: image,
+}
+
+component Tag inherits Rectangle {
+    in property <string> text;
+    in property <color> fill;
+
+    width: label.preferred-width + 16px;
+    height: 14px;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: self.width / 1px;
+        viewbox-height: 14;
+        commands: "M 6 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 6) + " 14 L 0 14 Z";
+        fill: root.fill;
+    }
+
+    label := BarText {
+        text: root.text;
+        color: Theme.ink;
+        font-size: 11px;
+        letter-spacing: 1px;
+    }
+}
+
+component SlantedButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    width: label.preferred-width + 28px;
+    height: 22px;
+    opacity: root.enabled ? 1 : 0.35;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: self.width / 1px;
+        viewbox-height: 22;
+        commands: "M 9 0.5 L " + (self.width / 1px - 0.5) + " 0.5 L " + (self.width / 1px - 9) + " 21.5 L 0.5 21.5 Z";
+        fill: touch.has-hover && root.enabled ? Theme.red : Theme.ink;
+        stroke: Theme.red-muted;
+        stroke-width: 1px;
+        animate fill { duration: Theme.hover-time; }
+    }
+
+    label := BarText {
+        text: root.text;
+        color: touch.has-hover && root.enabled ? Theme.ink : Theme.text;
+        font-size: 13px;
+        letter-spacing: 1px;
+    }
+
+    touch := ClickArea {
+        enabled: root.enabled;
+        accessible-label: root.text;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A switch whose slanted knob slides to the right and lights up.
+component SlantedSwitch inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    callback toggled;
+
+    private property <length> knob: root.checked ? 24px : 0px;
+
+    width: 108px;
+    height: 22px;
+    animate knob { duration: Theme.hover-time; easing: ease-out; }
+
+    BarText {
+        x: 0px;
+        width: 48px;
+        height: 100%;
+        horizontal-alignment: right;
+        text: root.text;
+        color: root.checked ? Theme.red : touch.has-hover ? Theme.text : Theme.text-muted;
+        font-size: 13px;
+        letter-spacing: 1px;
+    }
+
+    Path {
+        x: 56px;
+        width: 52px;
+        height: 22px;
+        viewbox-width: 52;
+        viewbox-height: 22;
+        commands: "M 9 0.5 L 51.5 0.5 L 43 21.5 L 0.5 21.5 Z";
+        fill: root.checked ? Theme.red-faint : Theme.ink;
+        stroke: root.checked || touch.has-hover ? Theme.red : Theme.red-muted;
+        stroke-width: 1px;
+    }
+
+    Path {
+        x: 59px + root.knob;
+        y: 3px;
+        width: 22px;
+        height: 16px;
+        viewbox-width: 22;
+        viewbox-height: 16;
+        commands: "M 6.5 0 L 22 0 L 15.5 16 L 0 16 Z";
+        fill: root.checked ? Theme.red : Theme.text-muted;
+    }
+
+    touch := ClickArea {
+        accessible-label: "Do not disturb";
+        clicked => { root.toggled(); }
+    }
 }
 
 component NotificationCard inherits Rectangle {
@@ -17,46 +130,92 @@ component NotificationCard inherits Rectangle {
 
     private property <bool> hovered: touch.has-hover || dismiss.has-hover;
     private property <color> accent: root.notification.critical ? Theme.yellow : Theme.red;
-
-    background: Theme.red.with-alpha(root.hovered ? 16% : 7%);
-    animate background { duration: Theme.hover-time; }
+    private property <bool> marked: root.notification.is-new || root.notification.critical;
+    private property <float> w: root.width / 1px;
+    private property <float> h: root.height / 1px;
+    // The upper left and the lower right corner are cut.
+    private property <string> outline: "M 10 0.5 L " + (root.w - 0.5) + " 0.5 L " + (root.w - 0.5) + " " + (root.h - 14) + " L " + (root.w - 14) + " " + (root.h - 0.5) + " L 0.5 " + (root.h - 0.5) + " L 0.5 10 Z";
 
     touch := TouchArea { }
 
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: root.w;
+        viewbox-height: root.h;
+        commands: root.outline;
+        fill: Theme.ink;
+        stroke: root.hovered ? root.accent : root.marked ? Theme.red-muted : Theme.outline;
+        stroke-width: 1px;
+    }
+
+    // Sweeps in from the left.
     Rectangle {
         x: 0px;
-        width: root.hovered ? 4px : 2px;
-        background: root.accent;
-        animate width { duration: Theme.hover-time; easing: ease-out; }
+        width: root.hovered ? root.width : 0px;
+        clip: true;
+        animate width { duration: Theme.hover-time * 1.4; easing: ease-out; }
+
+        Path {
+            x: 0px;
+            width: root.width;
+            height: root.height;
+            viewbox-width: root.w;
+            viewbox-height: root.h;
+            commands: root.outline;
+            fill: @linear-gradient(90deg, Theme.red.with-alpha(28%) 0%, Theme.red.with-alpha(4%) 100%);
+        }
+    }
+
+    // The edge of notifications that were not seen yet.
+    if root.marked: Path {
+        x: 0px;
+        y: 0px;
+        width: 10px;
+        height: root.height;
+        viewbox-width: 10;
+        viewbox-height: root.h;
+        commands: "M 10 0 L 10 4 L 4 10 L 4 " + root.h + " L 0 " + root.h + " L 0 10 Z";
+        fill: root.accent;
     }
 
     HorizontalLayout {
-        padding: 8px;
-        padding-left: 14px;
-        spacing: 12px;
+        padding-left: 16px;
+        padding-right: 14px;
+        padding-top: 10px;
+        padding-bottom: 12px;
+        spacing: 14px;
 
         VerticalLayout {
             alignment: start;
-            padding-top: 4px;
+            padding-top: 2px;
 
-            if root.notification.has-icon: Image {
-                width: 32px;
-                height: 32px;
-                image-fit: contain;
-                source: root.notification.icon;
-            }
+            Rectangle {
+                width: 44px;
+                height: 44px;
 
-            // Stands in for a missing icon.
-            if !root.notification.has-icon: Rectangle {
-                width: 32px;
-                height: 32px;
-                border-width: 1px;
-                border-color: Theme.red-muted;
+                Path {
+                    width: 100%;
+                    height: 100%;
+                    viewbox-width: 44;
+                    viewbox-height: 44;
+                    commands: "M 0.5 0.5 L 43.5 0.5 L 43.5 34 L 34 43.5 L 0.5 43.5 Z";
+                    fill: Theme.surface;
+                    stroke: Theme.outline;
+                    stroke-width: 1px;
+                }
 
-                BarText {
-                    text: "!";
-                    color: root.accent;
-                    font-size: 20px;
+                if root.notification.has-icon: Image {
+                    width: 32px;
+                    height: 32px;
+                    image-fit: contain;
+                    source: root.notification.icon;
+                }
+
+                if !root.notification.has-icon: Icon {
+                    width: 22px;
+                    commands: Icons.bell;
+                    stroke: root.accent;
                 }
             }
         }
@@ -70,12 +229,32 @@ component NotificationCard inherits Rectangle {
                 spacing: 8px;
 
                 BarText {
-                    horizontal-stretch: 1;
                     text: root.notification.application;
+                    max-width: 170px;
                     overflow: elide;
                     color: Theme.cyan;
                     font-size: 13px;
                     letter-spacing: 1px;
+                }
+
+                if root.marked: VerticalLayout {
+                    alignment: center;
+
+                    Tag {
+                        text: root.notification.critical ? "CRITICAL" : "NEW";
+                        fill: root.accent;
+                    }
+                }
+
+                // Leads the eye to the time.
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.outline;
+                    }
                 }
 
                 BarText {
@@ -91,7 +270,7 @@ component NotificationCard inherits Rectangle {
                 text: root.notification.summary;
                 overflow: elide;
                 color: Theme.text;
-                font-size: 16px;
+                font-size: 17px;
             }
 
             if root.notification.body != "": Rectangle {
@@ -115,8 +294,8 @@ component NotificationCard inherits Rectangle {
     dismiss := ClickArea {
         x: root.width - self.width;
         y: 0px;
-        width: 34px;
-        height: 32px;
+        width: 42px;
+        height: 36px;
         accessible-label: "Dismiss";
         clicked => { root.dismissed(); }
 
@@ -136,9 +315,14 @@ component NotificationCard inherits Rectangle {
 // Lists the notifications, newest first. Its height is set by the panel.
 export component NotificationCenter inherits Window {
     in property <[NotificationRow]> notifications;
+    in property <int> new-count;
+    in property <bool> do-not-disturb;
     in property <float> reveal: 1;
     callback dismissed(int);
     callback cleared;
+    callback toggle-do-not-disturb;
+
+    private property <int> count: root.notifications.length;
 
     title: "Rillway notifications";
     background: transparent;
@@ -154,78 +338,109 @@ export component NotificationCenter inherits Window {
             cut: 16px;
             popup-title: "NOTIFICATIONS";
 
-            if root.notifications.length == 0: VerticalLayout {
-                y: 30px;
-                height: root.height - 30px;
-                alignment: center;
-                spacing: 4px;
-
-                BarText {
-                    text: "NO SIGNAL";
-                    horizontal-alignment: center;
-                    color: Theme.red-muted;
-                    font-size: 24px;
-                    letter-spacing: 4px;
-                }
-
-                BarText {
-                    text: "Nothing new";
-                    horizontal-alignment: center;
-                    color: Theme.text-muted;
-                    font-size: 14px;
-                }
+            number := BarText {
+                x: 18px;
+                y: 38px;
+                width: self.preferred-width;
+                height: 52px;
+                text: (root.count < 10 ? "0" : "") + root.count;
+                color: root.count > 0 ? Theme.cyan : Theme.red-muted;
+                font-size: 52px;
             }
 
-            if root.notifications.length > 0: BarText {
-                x: 16px;
-                y: 34px;
-                height: 28px;
-                text: root.notifications.length + (root.notifications.length == 1 ? " MESSAGE" : " MESSAGES");
-                color: Theme.text-muted;
+            BarText {
+                x: number.x + number.width + 14px;
+                y: 45px;
+                height: 20px;
+                text: root.count == 1 ? "MESSAGE" : "MESSAGES";
+                color: Theme.text;
+                font-size: 16px;
+                letter-spacing: 2px;
+            }
+
+            BarText {
+                x: number.x + number.width + 14px;
+                y: 65px;
+                height: 18px;
+                text: root.do-not-disturb ? "SILENCED"
+                    : root.new-count > 0 ? root.new-count + " NEW"
+                    : "ALL SEEN";
+                color: root.do-not-disturb ? Theme.red
+                    : root.new-count > 0 ? Theme.cyan
+                    : Theme.text-muted;
                 font-size: 13px;
                 letter-spacing: 1px;
             }
 
-            if root.notifications.length > 0: Rectangle {
-                x: root.width - self.width - 14px;
-                y: 37px;
-                width: 88px;
-                height: 22px;
+            SlantedSwitch {
+                x: root.width - self.width - 16px;
+                y: 40px;
+                text: "DND";
+                checked: root.do-not-disturb;
+                toggled => { root.toggle-do-not-disturb(); }
+            }
 
-                Path {
-                    width: 100%;
-                    height: 100%;
-                    viewbox-width: 88;
-                    viewbox-height: 22;
-                    commands: "M 8 0 L 88 0 L 80 22 L 0 22 Z";
-                    fill: clear.has-hover ? Theme.red : Theme.red-faint;
-                    animate fill { duration: Theme.hover-time; }
+            SlantedButton {
+                x: root.width - self.width - 16px;
+                y: 68px;
+                text: "CLEAR ALL";
+                enabled: root.count > 0;
+                clicked => { root.cleared(); }
+            }
+
+            Rectangle {
+                x: 16px;
+                y: 98px;
+                width: root.width - 32px;
+                height: 1px;
+                background: Theme.outline;
+            }
+
+            Rectangle {
+                x: 16px;
+                y: 97px;
+                width: 64px;
+                height: 3px;
+                background: Theme.red;
+            }
+
+            if root.count == 0: VerticalLayout {
+                y: 100px;
+                height: root.height - 130px;
+                alignment: center;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    alignment: center;
+
+                    Icon {
+                        width: 52px;
+                        commands: root.do-not-disturb ? Icons.bell-muted : Icons.bell;
+                        stroke: Theme.red-muted;
+                        stroke-width: 2px;
+                    }
                 }
 
                 BarText {
-                    text: "CLEAR ALL";
-                    color: clear.has-hover ? Theme.ink : Theme.text;
-                    font-size: 13px;
-                    letter-spacing: 1px;
-                }
-
-                clear := ClickArea {
-                    accessible-label: "Clear all notifications";
-                    clicked => { root.cleared(); }
+                    text: "ALL CLEAR";
+                    horizontal-alignment: center;
+                    color: Theme.text-muted;
+                    font-size: 18px;
+                    letter-spacing: 4px;
                 }
             }
 
             list := Flickable {
-                x: 14px;
-                y: 66px;
-                width: root.width - 28px;
-                height: root.height - self.y - 18px;
+                x: 16px;
+                y: 110px;
+                width: root.width - 32px;
+                height: root.height - self.y - 20px;
                 content-width: self.width;
                 content-height: cards.preferred-height;
 
                 cards := VerticalLayout {
                     width: list.width;
-                    spacing: 6px;
+                    spacing: 8px;
                     alignment: start;
 
                     for notification[i] in root.notifications: NotificationCard {
@@ -241,7 +456,7 @@ export component NotificationCenter inherits Window {
                 y: list.y + (-list.content-y / list.content-height) * list.height;
                 width: 3px;
                 height: list.height * (list.height / list.content-height);
-                background: Theme.red-muted;
+                background: Theme.red;
             }
         }
     }
