@@ -57,6 +57,7 @@ use wayland_client::{
 
 use crate::{
     Cursor, Overlay, TopBar, TrayMenu, controls,
+    hyprland::{self, State},
     status::Status,
     system::{self, Action, Snapshot},
     tray::{self, Request, Update},
@@ -283,6 +284,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let (tray_updates, tray_source) = channel::channel();
     let tray = tray::start(move |update| tray_updates.send(update).is_ok())?;
 
+    let (desktop_updates, desktop_source) = channel::channel();
+    let switcher = hyprland::start(move |state| desktop_updates.send(state).is_ok())?;
+
     let mut panel = Panel {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
@@ -311,6 +315,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         actions,
         status,
         snapshot: Snapshot::default(),
+        switcher,
+        desktops: State::default(),
         tray,
         tray_items: Vec::new(),
         menu: None,
@@ -336,6 +342,17 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         .insert_source(tray_source, |event, _, panel: &mut Panel| {
             if let ChannelEvent::Msg(update) = event {
                 panel.show_tray(update);
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
+        .insert_source(desktop_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg(state) = event {
+                panel.desktops = state;
+                for bar in &panel.bars {
+                    bar.show_desktops(&panel.desktops, &panel.compositor);
+                }
             }
         })
         .map_err(|error| error.error)?;
@@ -523,11 +540,19 @@ impl SlintSurface {
 struct Bar {
     id: BarId,
     output: wl_output::WlOutput,
+    /// The name of the output, such as `DP-1`.
+    output_name: String,
     ui: TopBar,
     surface: SlintSurface,
 }
 
 impl Bar {
+    fn show_desktops(&self, state: &State, compositor: &CompositorState) {
+        controls::show_desktops(&self.ui, state, &self.output_name);
+        // The number of desktops can change.
+        self.update_input_region(compositor);
+    }
+
     fn show_tray(&self, items: &[tray::Item], compositor: &CompositorState) {
         tray_ui::show_items(&self.ui, items, self.surface.scale);
         // The plate grows and shrinks with the number of icons.
@@ -542,6 +567,9 @@ impl Bar {
             Ok(region) => {
                 let (clock_x, clock_width) = (self.ui.get_clock_x(), self.ui.get_clock_width());
                 region.add(clock_x as i32, 0, clock_width as i32, height as i32);
+                let (desktops_x, desktops_width) =
+                    (self.ui.get_desktops_x(), self.ui.get_desktops_width());
+                region.add(desktops_x as i32, 0, desktops_width as i32, height as i32);
                 let left = self.ui.get_interactive_x().max(0.0) as i32;
                 region.add(left, 0, width as i32 - left, height as i32);
                 // Applied by the commit of the redraw that follows any layout change.
@@ -622,6 +650,9 @@ struct Panel {
     actions: Sender<Action>,
     status: Status,
     snapshot: Snapshot,
+    /// Switches to a workspace; `None` outside of Hyprland.
+    switcher: Option<Sender<i32>>,
+    desktops: State,
     tray: Sender<Request>,
     tray_items: Vec<tray::Item>,
     menu: Option<MenuView>,
@@ -642,6 +673,13 @@ impl Panel {
         tray_ui::connect(&contents.bar, &self.tray, move |middle| {
             anchor.set(Some((id, middle)));
         });
+        if let Some(switcher) = self.switcher.clone() {
+            contents.bar.on_select_desktop(move |workspace| {
+                if switcher.send(workspace).is_err() {
+                    eprintln!("rillway: the desktop switcher has stopped");
+                }
+            });
+        }
         self.status.show(&contents.bar);
         controls::show(&contents.bar, &self.snapshot);
 
@@ -660,10 +698,16 @@ impl Panel {
         layer.commit();
         let bar = Bar {
             id,
+            output_name: self
+                .outputs
+                .info(&output)
+                .and_then(|info| info.name)
+                .unwrap_or_default(),
             output,
             ui: contents.bar,
             surface: SlintSurface::new(layer, contents.window),
         };
+        bar.show_desktops(&self.desktops, &self.compositor);
         bar.show_tray(&self.tray_items, &self.compositor);
         self.bars.push(bar);
         Ok(())
@@ -1269,7 +1313,8 @@ mod tests {
     use super::*;
 
     const BAR: BarId = BarId(7);
-    use crate::system::Wifi;
+    use crate::{DesktopCell, system::Wifi};
+    use slint::ModelRc;
 
     #[test]
     fn argb8888_keeps_alpha_in_the_high_byte() {
@@ -1595,6 +1640,56 @@ mod tests {
             events.try_iter().collect::<Vec<_>>(),
             [BarId(1), BarId(0)].map(|id| UiEvent::ToggleOverlay(id, CALENDAR))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn desktops_can_be_selected_and_never_reach_the_clock() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let bar = ui.new_bar()?;
+        let selected = Rc::new(RefCell::new(Vec::new()));
+        bar.bar.on_select_desktop({
+            let selected = selected.clone();
+            move |workspace| selected.borrow_mut().push(workspace)
+        });
+        let cells = |count| -> Vec<DesktopCell> {
+            (1..=count)
+                .map(|number| DesktopCell {
+                    number,
+                    workspace: 10 + number,
+                    active: number == 1,
+                    occupied: false,
+                })
+                .collect()
+        };
+        for (count, width) in [(5, 700), (5, 1024), (10, 1600), (10, 700)] {
+            bar.bar.set_desktops(ModelRc::from(cells(count).as_slice()));
+            bar.bar
+                .set_focused_window("A window title ".repeat(30).into());
+            let pixels = render(&bar.window.window, width, BAR_HEIGHT);
+            let (left, total) = (bar.bar.get_desktops_x(), bar.bar.get_desktops_width());
+            let shown = ((total - 20.0) / 26.0) as i32;
+            assert!(shown >= 5, "width={width}: {shown}");
+            for index in 0..shown {
+                let x = left + 23.0 + index as f32 * 26.0;
+                click(&bar.window.window, x, 17.0);
+            }
+            assert_eq!(
+                selected.take(),
+                (11..=10 + shown).collect::<Vec<_>>(),
+                "width={width}"
+            );
+            // The gap in front of the clock stays free.
+            let clock = bar.bar.get_clock_x() as usize;
+            let row = BAR_HEIGHT as usize / 2 * width as usize;
+            for x in clock - 8..clock - 2 {
+                assert_eq!(pixels[row + x].alpha, 0, "width={width}, x={x}");
+            }
+        }
+
+        bar.bar.set_desktops(ModelRc::default());
+        render(&bar.window.window, 1600, BAR_HEIGHT);
+        assert_eq!(bar.bar.get_desktops_width(), 0.0);
         Ok(())
     }
 

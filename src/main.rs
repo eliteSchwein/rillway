@@ -1,5 +1,6 @@
 mod controls;
 mod gpu;
+mod hyprland;
 mod icons;
 mod panel;
 mod status;

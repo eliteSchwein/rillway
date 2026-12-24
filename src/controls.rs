@@ -1,10 +1,11 @@
 use std::sync::mpsc::Sender;
 
-use slint::{ModelRc, SharedString};
+use slint::{Model, ModelRc, SharedString};
 
 use crate::{
-    GpuReading, TopBar,
+    DesktopCell, GpuReading, TopBar,
     gpu::Usage,
+    hyprland::State,
     system::{Action, Audio, Bluetooth, Snapshot, Wifi},
 };
 
@@ -70,6 +71,24 @@ pub(crate) fn show(bar: &TopBar, snapshot: &Snapshot) {
         })
         .collect();
     bar.set_gpus(ModelRc::from(gpus.as_slice()));
+}
+
+pub(crate) fn show_desktops(bar: &TopBar, state: &State, monitor: &str) {
+    let desktops: Vec<DesktopCell> = state
+        .desktops(monitor)
+        .into_iter()
+        .map(|desktop| DesktopCell {
+            number: desktop.number,
+            workspace: desktop.workspace,
+            active: desktop.active,
+            occupied: desktop.occupied,
+        })
+        .collect();
+    // Replacing the model would restart the hover effects.
+    if !bar.get_desktops().iter().eq(desktops.iter().cloned()) {
+        bar.set_desktops(ModelRc::from(desktops.as_slice()));
+    }
+    bar.set_focused_window(state.focused_window(monitor).unwrap_or_default().into());
 }
 
 fn percent(value: i32) -> SharedString {

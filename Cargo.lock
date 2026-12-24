@@ -3419,6 +3419,8 @@ dependencies = [
  "calloop 0.14.5",
  "calloop-wayland-source 0.4.2",
  "chrono",
+ "serde",
+ "serde_json",
  "slint",
  "slint-build",
  "smithay-client-toolkit 0.20.0",

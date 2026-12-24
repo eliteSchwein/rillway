@@ -19,6 +19,12 @@ On outputs at least 700 pixels wide, the status section on the right shows:
 
 Bluetooth status needs BlueZ and `busctl`; audio needs WirePlumber's `wpctl`. A dash means the status is unavailable.
 
+## Desktops
+
+Under Hyprland with a Lua configuration, the left group shows the virtual desktops of its output. Click one to switch to it. Every output owns ten workspaces (1 to 10, 11 to 20, and so on). Desktops 1 to 5 are always shown, 6 to 10 while they are active or have windows. Desktops with windows are cyan.
+
+The title next to them is the focused window. It only appears on the output that has the focus. Both need an output at least 700 pixels wide; below 1300 pixels the logo loses its name to make room.
+
 ## Tray
 
 The section left of the CPU shows the tray icons of running applications on outputs at least 700 pixels wide. If there is not enough room, the last slot counts the hidden icons. Icons that need attention are underlined in yellow.

@@ -8,6 +8,14 @@ export struct TrayItem {
     attention: bool,
 }
 
+// A virtual desktop of the bar's monitor.
+export struct DesktopCell {
+    number: int,
+    workspace: int,
+    active: bool,
+    occupied: bool,
+}
+
 export struct GpuReading {
     label: string,
     reading: string,
@@ -195,9 +203,12 @@ export component TopBar inherits Window {
     in property <bool> audio-active;
     in property <bool> muted;
     in property <[TrayItem]> tray;
+    in property <[DesktopCell]> desktops;
+    // Empty unless the focused window is on this monitor.
+    in property <string> focused-window;
     // The title of the open overlay.
     in property <string> open-overlay;
-    // The panel only accepts input on the clock and from `interactive-x` to the right edge;
+    // The panel only accepts input on the desktops, the clock and from `interactive-x` to the right edge;
     // other clicks pass through.
     out property <length> clock-x: clock-area.x;
     out property <length> clock-width: clock-area.width;
@@ -205,12 +216,17 @@ export component TopBar inherits Window {
         : root.tray-shown > 0 ? root.tray-x - 6px
         : root.meters > 0 ? root.usage-x - 19px
         : root.width - root.usage-margin;
+    out property <length> desktops-x: root.compact ? 54px : 139px;
+    // The last slanted cell ends further right at the top.
+    out property <length> desktops-width: root.desktops-shown > 0 ? root.desktops-shown * 26px + 20px : 0px;
     // The space between the usage section and the right edge.
     out property <length> usage-margin: 218px;
     callback toggle-control-center;
     callback toggle-system;
     callback toggle-calendar;
     callback nudge-volume(int);
+    // Receives the workspace.
+    callback select-desktop(int);
     // The second argument is the middle of the icon.
     callback tray-activate(string, length);
     callback tray-menu(string, length);
@@ -218,6 +234,14 @@ export component TopBar inherits Window {
     // Narrower bars only have room for the logo and the time.
     private property <bool> wide: root.width >= 700px;
     private property <length> clock-right: clock-area.x + clock-area.width + 12px;
+
+    // Without the name, smaller screens have room for the focused window.
+    private property <bool> compact: root.wide && root.width < 1300px && root.desktops.length > 0;
+    private property <length> left-room: clock-area.x - 12px - root.desktops-x;
+    private property <int> desktops-shown: root.wide ? min(root.desktops.length, floor((root.left-room - 26px) / 26px)) : 0;
+    private property <length> window-x: root.desktops-x + root.desktops-width + 14px;
+    private property <length> window-room: min(420px, clock-area.x - 12px - 20px - root.window-x);
+    private property <bool> window-shown: root.desktops-shown > 0 && root.focused-window != "" && root.window-room >= 60px;
 
     // From right to left: status, usage, tray. A divider with its margins takes
     // 38px, the start of the group 28px. Usage leaves room for a few tray icons.
@@ -241,14 +265,23 @@ export component TopBar inherits Window {
     max-height: 34px;
     background: transparent;
 
+    // Starts behind the logo.
+    if root.desktops-shown > 0: Plate {
+        x: -8px;
+        width: (root.window-shown ? window-title.x + window-title.width + 20px : root.desktops-x + root.desktops-width + 6px) - self.x;
+        commands: "M 0 -2 L " + (self.width / 1px - 1) + " -2 L " + (self.width / 1px - 1) + " 19 L " + (self.width / 1px - 15) + " 33 L 0 33 Z";
+    }
+
     Path {
+        private property <float> w: root.compact ? 70 : 155;
+
         x: 0px;
         y: 0px;
-        width: 155px;
+        width: self.w * 1px;
         height: 34px;
-        viewbox-width: 155;
+        viewbox-width: self.w;
         viewbox-height: 34;
-        commands: "M 0 0 L 143 0 L 123 34 L 0 34 Z M 149 0 L 155 0 L 135 34 L 129 34 Z";
+        commands: "M 0 0 L " + (self.w - 12) + " 0 L " + (self.w - 32) + " 34 L 0 34 Z M " + (self.w - 6) + " 0 L " + self.w + " 0 L " + (self.w - 20) + " 34 L " + (self.w - 26) + " 34 Z";
         fill: Theme.yellow;
     }
 
@@ -267,9 +300,63 @@ export component TopBar inherits Window {
         x: 40px;
         height: 100%;
         text: "RILLWAY";
+        visible: !root.compact;
         color: Theme.ink;
         font-size: 19px;
         letter-spacing: 2px;
+    }
+
+    for desktop[i] in root.desktops: Rectangle {
+        x: root.desktops-x + i * 26px;
+        y: 0px;
+        width: 46px;
+        height: 34px;
+        visible: i < root.desktops-shown;
+
+        Highlight {
+            width: 100%;
+            hovered: desktop-touch.has-hover;
+            open: desktop.active;
+            pointer: desktop-touch.x + desktop-touch.mouse-x;
+            line-end: self.width - 20px;
+            outline: "M 20 0 L 46 0 L 26 33 L 0 33 Z";
+        }
+
+        BarText {
+            width: 100%;
+            height: 100%;
+            text: desktop.number;
+            horizontal-alignment: center;
+            color: desktop.active ? Theme.text
+                : desktop.occupied ? Theme.cyan
+                : Theme.text-muted.with-alpha(desktop-touch.has-hover ? 100% : 55%);
+            font-size: 16px;
+            animate color { duration: Theme.hover-time; }
+        }
+
+        // Upright, so that neighbors do not overlap.
+        desktop-touch := ClickArea {
+            x: 10px;
+            width: 26px;
+            enabled: i < root.desktops-shown;
+            accessible-label: "Desktop " + desktop.number;
+            clicked => { root.select-desktop(desktop.workspace); }
+        }
+    }
+
+    if root.window-shown: SectionDivider {
+        x: root.window-x - 20px;
+    }
+
+    window-title := BarText {
+        x: root.window-x + 10px;
+        width: min(self.preferred-width, root.window-room - 10px);
+        height: 100%;
+        visible: root.window-shown;
+        text: root.focused-window;
+        overflow: elide;
+        color: Theme.text;
+        font-size: 15px;
     }
 
     clock-area := Rectangle {
