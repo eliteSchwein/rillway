@@ -46,8 +46,8 @@ If another shell already provides the notification service (`org.freedesktop.Not
 Click a notification to run its default action, which usually opens the application, or use the buttons for its other actions. Applications only accept this from the program that provides the service, so next to DankMaterialShell it needs the plugin in `dms-plugin`. Without the plugin, the actions are hidden.
 
 ```sh
-mkdir -p ~/.config/DankMaterialShell/plugins
-cp -r dms-plugin ~/.config/DankMaterialShell/plugins/rillway
+mkdir -p ~/.config/dms/plugins
+cp -r dms-plugin ~/.config/dms/plugins/rillway
 dms ipc call plugin-scan scan
 dms ipc call plugins enable rillway
 ```
