@@ -216,7 +216,7 @@ export component TopBar inherits Window {
         : root.tray-shown > 0 ? root.tray-x - 6px
         : root.meters > 0 ? root.usage-x - 19px
         : root.width - root.usage-margin;
-    out property <length> desktops-x: 54px;
+    out property <length> desktops-x: 57px;
     // The last slanted cell ends further right at the top.
     out property <length> desktops-width: root.desktops-shown > 0 ? root.desktops-shown * 26px + 20px : 0px;
     // The space between the usage section and the right edge.
@@ -264,40 +264,43 @@ export component TopBar inherits Window {
     max-height: 34px;
     background: transparent;
 
-    // Starts behind the menu button.
-    if root.desktops-shown > 0: Plate {
+    // Extends past the window so that its left stroke stays off screen.
+    Plate {
         x: -8px;
-        width: (root.window-shown ? window-title.x + window-title.width + 20px : root.desktops-x + root.desktops-width + 6px) - self.x;
+        width: (root.window-shown ? window-title.x + window-title.width + 20px
+            : root.desktops-shown > 0 ? root.desktops-x + root.desktops-width + 6px
+            : 56px) - self.x;
         commands: "M 0 -2 L " + (self.width / 1px - 1) + " -2 L " + (self.width / 1px - 1) + " 19 L " + (self.width / 1px - 15) + " 33 L 0 33 Z";
     }
 
-    Path {
+    Highlight {
         x: 0px;
-        y: 0px;
-        width: 70px;
-        height: 34px;
-        viewbox-width: 70;
-        viewbox-height: 34;
-        commands: "M 0 0 L 58 0 L 38 34 L 0 34 Z M 64 0 L 70 0 L 50 34 L 44 34 Z";
-        fill: root.open-overlay == "MENU" ? Theme.red
-            : menu-touch.has-hover ? Theme.yellow.brighter(60%)
-            : Theme.yellow;
-        animate fill { duration: Theme.hover-time; }
+        // Reaches the middle of the divider, or follows the cut corner of the plate.
+        width: root.desktops-shown > 0 ? 64px : 56px;
+        hovered: menu-touch.has-hover;
+        open: root.open-overlay == "MENU";
+        pointer: menu-touch.mouse-x;
+        line-end: root.desktops-shown > 0 ? 44px : 42px;
+        outline: root.desktops-shown > 0 ? "M 0 0 L 64 0 L 44 33 L 0 33 Z" : "M 0 0 L 56 0 L 56 19 L 42 33 L 0 33 Z";
     }
 
-    // The menu icon. Its lines follow the slant and even out while the button is in use.
-    for length[i] in [20px, 13px, 17px]: Rectangle {
-        x: 16px - i * 2px;
-        y: 10px + i * 6px;
-        width: menu-touch.has-hover || root.open-overlay == "MENU" ? 20px : length;
-        height: 3px;
-        background: Theme.ink;
+    // The menu icon. Its middle line grows while the button is in use.
+    for line in 3: Rectangle {
+        x: 16px;
+        y: 10px + line * 6px;
+        width: line != 1 || menu-touch.has-hover || root.open-overlay == "MENU" ? 18px : 11px;
+        height: 2px;
+        background: Theme.text;
         animate width { duration: Theme.hover-time; easing: ease-out; }
+    }
+
+    if root.desktops-shown > 0: SectionDivider {
+        x: 39px;
     }
 
     menu-touch := ClickArea {
         x: 0px;
-        width: 60px;
+        width: 54px;
         height: 100%;
         accessible-label: "Menu";
         clicked => { root.toggle-menu(); }

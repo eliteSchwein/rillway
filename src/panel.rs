@@ -1486,12 +1486,12 @@ mod tests {
         }
         let is_solid = |pixel: &PremultipliedRgbaColor| pixel.alpha == 255;
         assert!(is_solid(&closed[0]) && is_solid(&closed[1599]));
-        // The second edge belongs to the stripe next to the menu button.
+        // The right group reaches the edge of the screen, so only the others end before it.
         let edges = closed
             .windows(2)
             .filter(|pair| is_solid(&pair[0]) && !is_solid(&pair[1]))
             .count();
-        assert_eq!(edges, 3);
+        assert_eq!(edges, 2);
         for x in [200, 1000] {
             assert_eq!(closed[x].alpha, 0, "gap at x={x}");
         }
