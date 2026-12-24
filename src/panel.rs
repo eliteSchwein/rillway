@@ -1257,7 +1257,7 @@ impl Panel {
             id,
             self.ui.notifications_window.clone(),
             (width, height.min(room).max(1)),
-            Placement::Center,
+            Placement::Left,
             "rillway-notifications",
         );
     }
@@ -2044,22 +2044,18 @@ mod tests {
         };
         render(window, 1600, BAR_HEIGHT);
         let bell = bar.bar.get_bell_x();
-        let clock_end = bar.bar.get_clock_x() + bar.bar.get_clock_width();
         assert_eq!(
             clicked(window, bell + 2.0, 17.0),
             [UiEvent::ToggleOverlay(BAR, NOTIFICATIONS)]
         );
-        assert_eq!(clicked(window, clock_end + 2.0, 17.0), []);
         assert_eq!(
-            clicked(window, bell - 2.0, 17.0),
-            [UiEvent::ToggleOverlay(BAR, CALENDAR)]
+            clicked(window, bell - 20.0, 17.0),
+            [UiEvent::ToggleOverlay(BAR, APPS)]
         );
+        assert_eq!(clicked(window, bell + 40.0, 17.0), []);
         // There is no room for the bell.
         render(window, 600, BAR_HEIGHT);
-        assert_eq!(
-            clicked(window, 340.0, 17.0),
-            [UiEvent::ToggleOverlay(BAR, CALENDAR)]
-        );
+        assert_eq!(clicked(window, bell + 2.0, 17.0), []);
 
         let mut history = History::default();
         for id in 0..3 {
@@ -2246,7 +2242,7 @@ mod tests {
         let closed = row();
         // No outline along the screen edge: the plates look the same there as further down.
         let top = &render(&bar.window.window, 1600, BAR_HEIGHT)[..1600];
-        for x in [700, 1284, 1500] {
+        for x in [720, 1284, 1500] {
             assert_eq!(argb8888(top[x]), argb8888(closed[x]), "x={x}");
         }
         let is_solid = |pixel: &PremultipliedRgbaColor| pixel.alpha == 255;
@@ -2261,7 +2257,7 @@ mod tests {
             assert_eq!(closed[x].alpha, 0, "gap at x={x}");
         }
 
-        for (title, x) in [(CALENDAR, 700), (SYSTEM, 1290), (CONTROL_CENTER, 1590)] {
+        for (title, x) in [(CALENDAR, 720), (SYSTEM, 1290), (CONTROL_CENTER, 1590)] {
             bar.bar.set_open_overlay(title.into());
             row();
             settle(&bar.window.window);
@@ -2287,23 +2283,23 @@ mod tests {
     }
 
     #[test]
-    fn clock_section_only_takes_the_room_it_needs() -> Result<(), Box<dyn Error>> {
+    fn notification_count_moves_the_desktops_but_not_the_clock() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         let bar = ui.new_bar()?;
         bar.bar.set_weekday("WED".into());
         bar.bar.set_date("22 DEC".into());
-        let edges = |count| {
+        let positions = |count| {
             bar.bar.set_notification_count(count);
             render(&bar.window.window, 1600, BAR_HEIGHT);
-            let left = bar.bar.get_clock_x();
-            (left, left + bar.bar.get_clock_width())
+            let (x, width) = (bar.bar.get_clock_x(), bar.bar.get_clock_width());
+            // Symmetric around the middle of the screen.
+            assert_eq!(x + width / 2.0, 800.0);
+            (bar.bar.get_desktops_x(), x)
         };
-        let (left, empty) = edges(0);
-        let (left_with_one, one) = edges(3);
-        let (left_with_two, two) = edges(12);
-        // The count only moves the edge next to it, never the date or the time.
-        assert!(left == left_with_one && left == left_with_two);
-        assert!(800.0 < empty && empty < one && one < two);
+        let ((none, clock), (one, clock_with_one), (two, clock_with_two)) =
+            (positions(0), positions(3), positions(12));
+        assert!(none < one && one < two);
+        assert!(clock == clock_with_one && clock == clock_with_two);
         Ok(())
     }
 
@@ -2567,7 +2563,10 @@ mod tests {
                 })
                 .collect()
         };
-        for (count, width) in [(5, 700), (5, 1024), (10, 1600), (10, 700)] {
+        for (count, width) in [(5, 700), (5, 900), (5, 1024), (10, 1600), (10, 700)] {
+            bar.bar.set_notification_count(50);
+            bar.bar.set_weekday("WED".into());
+            bar.bar.set_date("22 DEC".into());
             bar.bar.set_desktops(ModelRc::from(cells(count).as_slice()));
             bar.bar
                 .set_focused_icon(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(

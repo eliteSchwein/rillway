@@ -292,18 +292,17 @@ export component TopBar inherits Window {
     in property <bool> media-can-skip;
     // The title of the open overlay.
     in property <string> open-overlay;
-    // The panel only accepts input on the menu, the desktops, the clock and from `interactive-x` to the right edge;
+    // The panel only accepts input on the menu, the bell, the desktops, the clock and from `interactive-x` to the right edge;
     // other clicks pass through.
     out property <length> clock-x: clock-area.x;
     out property <length> clock-width: clock-area.width;
-    // Where the section with the bell starts.
-    out property <length> bell-x: root.middle + root.time-width / 2 + 17px;
+    out property <length> bell-x: 72px;
     out property <length> interactive-x: !root.wide ? root.width
         : root.media-shown ? root.media-x - 19px
         : root.tray-shown > 0 ? root.tray-x - 6px
         : root.meters > 0 ? root.usage-x - 19px
         : root.width - root.usage-margin;
-    out property <length> desktops-x: 57px;
+    out property <length> desktops-x: root.has-bell ? root.bell-end + 23px : 57px;
     // The last slanted cell ends further right at the top.
     out property <length> desktops-width: root.desktops-shown > 0 ? root.desktops-shown * 26px + 20px : 0px;
     // The space between the usage section and the right edge.
@@ -328,23 +327,25 @@ export component TopBar inherits Window {
     callback tray-activate-secondary(string);
     // Narrower bars only have room for the menu button and the time.
     private property <bool> wide: root.width >= 700px;
-    // Whether the desktops still fit next to the date and the bell.
-    private property <bool> has-bell: root.width >= 800px;
-    // The time is always in the middle of the screen. The date and the bell only take the room
-    // that they need, so the plate reaches further on one side.
+    // Whether the desktops still fit next to the bell and the date.
+    private property <bool> has-bell: root.width >= 900px;
+    private property <bool> has-date: root.has-bell;
+    private property <length> bell-end: root.bell-x + 14px + (root.notification-count > 0 ? 7px + round(bell-count.preferred-width / 1px) * 1px : 0px);
+
+    // The time is always in the middle of the screen, between the weekday and the date. Both
+    // sides are as wide as the wider text, so that the plate is symmetric.
     private property <length> middle: root.width < 430px ? root.width - 56px : root.width / 2;
     private property <length> time-width: 86px;
     // Between the time and its neighbors, with a divider in the middle.
     private property <length> time-gap: 34px;
-    private property <length> plate-padding: 18px;
-    private property <length> date-width: round(date-label.preferred-width / 1px) * 1px;
-    private property <length> bell-width: root.notification-count > 0 ? 14px + 7px + round(bell-count.preferred-width / 1px) * 1px : 14px;
-    private property <length> clock-reach-left: root.time-width / 2 + (root.has-bell ? root.time-gap + root.date-width + root.plate-padding : 13px);
-    private property <length> clock-reach-right: root.time-width / 2 + (root.has-bell ? root.time-gap + root.bell-width + root.plate-padding : 13px);
+    private property <length> date-width: ceil(max(weekday-label.preferred-width, date-label.preferred-width) / 1px) * 1px;
+    private property <length> clock-reach: root.time-width / 2 + (root.has-date ? root.time-gap + root.date-width + 18px : 13px);
     private property <length> clock-right: clock-area.x + clock-area.width + 12px;
 
     private property <length> left-room: clock-area.x - 12px - root.desktops-x;
     private property <int> desktops-shown: root.wide ? min(root.desktops.length, floor((root.left-room - 26px) / 26px)) : 0;
+    // Whether anything follows the menu button.
+    private property <bool> menu-divided: root.has-bell || root.desktops-shown > 0;
     private property <length> window-x: root.desktops-x + root.desktops-width + 14px;
     private property <length> window-room: min(420px, clock-area.x - 12px - 20px - root.window-x);
     private property <length> icon-room: root.focused-icon.width > 0 ? 26px : 0px;
@@ -357,7 +358,9 @@ export component TopBar inherits Window {
     private property <length> title-x: root.window-x + 10px + root.icon-room;
     private property <length> title-width: min(window-title.preferred-width, root.window-room - 10px - root.icon-room);
     private property <length> window-end: root.title-x + root.title-width + 20px;
-    private property <length> desktops-end: root.desktops-shown > 0 ? root.desktops-x + root.desktops-width + 6px : 56px;
+    private property <length> desktops-end: root.desktops-shown > 0 ? root.desktops-x + root.desktops-width + 6px
+        : root.has-bell ? root.bell-end + 18px
+        : 56px;
     private property <length> plate-end: root.desktops-end + (root.window-end - root.desktops-end) * root.window-reveal;
 
     animate window-reveal {
@@ -410,12 +413,12 @@ export component TopBar inherits Window {
     Highlight {
         x: 0px;
         // Reaches the middle of the divider, or follows the cut corner of the plate.
-        width: root.desktops-shown > 0 ? 64px : 56px;
+        width: root.menu-divided ? 64px : 56px;
         hovered: apps-touch.has-hover;
         open: root.open-overlay == "APPS";
         pointer: apps-touch.mouse-x;
-        line-end: root.desktops-shown > 0 ? 44px : 42px;
-        outline: root.desktops-shown > 0 ? "M 0 0 L 64 0 L 44 33 L 0 33 Z" : "M 0 0 L 56 0 L 56 19 L 42 33 L 0 33 Z";
+        line-end: root.menu-divided ? 44px : 42px;
+        outline: root.menu-divided ? "M 0 0 L 64 0 L 44 33 L 0 33 Z" : "M 0 0 L 56 0 L 56 19 L 42 33 L 0 33 Z";
     }
 
     // The menu icon. Its middle line grows while the button is in use.
@@ -428,7 +431,7 @@ export component TopBar inherits Window {
         animate width { duration: Theme.hover-time; easing: ease-out; }
     }
 
-    if root.desktops-shown > 0: SectionDivider {
+    if root.menu-divided: SectionDivider {
         x: 39px;
     }
 
@@ -438,6 +441,50 @@ export component TopBar inherits Window {
         height: 100%;
         accessible-label: "Apps";
         clicked => { root.toggle-apps(); }
+    }
+
+    if root.has-bell: Highlight {
+        x: 44px;
+        // Reaches the middle of the divider, or follows the cut corner of the plate.
+        width: root.bell-end + (root.desktops-shown > 0 ? 30px : 18px) - self.x;
+        hovered: bell-touch.has-hover;
+        pointer: bell-touch.mouse-x + 10px;
+        open: root.open-overlay == "NOTIFICATIONS";
+        line-end: self.width - (root.desktops-shown > 0 ? 20px : 14px);
+        outline: root.desktops-shown > 0
+            ? "M 20 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 20) + " 33 L 0 33 Z"
+            : "M 20 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px) + " 19 L " + (self.width / 1px - 14) + " 33 L 0 33 Z";
+    }
+
+    if root.has-bell: Icon {
+        x: root.bell-x;
+        y: 10px;
+        commands: root.do-not-disturb ? Icons.bell-muted : Icons.bell;
+        stroke: root.do-not-disturb ? Theme.red : root.unread > 0 ? Theme.cyan : Theme.text;
+    }
+
+    // Also measures the count while it is hidden.
+    bell-count := BarText {
+        x: root.bell-x + 21px;
+        height: 100%;
+        visible: root.has-bell && root.notification-count > 0;
+        text: root.notification-count;
+        color: root.unread > 0 ? Theme.cyan : Theme.text;
+        font-size: 15px;
+    }
+
+    bell-touch := ClickArea {
+        x: 54px;
+        width: root.bell-end + 18px - self.x;
+        height: 100%;
+        enabled: root.has-bell;
+        visible: root.has-bell;
+        accessible-label: root.notification-count + " notifications, " + root.unread + " new";
+        clicked => { root.toggle-notifications(); }
+    }
+
+    if root.has-bell && root.desktops-shown > 0: SectionDivider {
+        x: root.bell-end + 5px;
     }
 
     for desktop[i] in root.desktops: Rectangle {
@@ -519,12 +566,9 @@ export component TopBar inherits Window {
     }
 
     clock-area := Rectangle {
-        // Where the slanted edge between the highlights starts at the bottom.
-        private property <length> split: root.bell-x - self.x - 10px;
-
-        x: root.middle - root.clock-reach-left;
+        x: root.middle - root.clock-reach;
         y: 0px;
-        width: root.clock-reach-left + root.clock-reach-right;
+        width: 2 * root.clock-reach;
         height: 34px;
 
         Plate {
@@ -533,63 +577,47 @@ export component TopBar inherits Window {
         }
 
         Highlight {
-            x: 0px;
-            width: root.has-bell ? clock-area.split + 20px : parent.width;
+            width: 100%;
             hovered: clock-touch.has-hover;
             pointer: clock-touch.mouse-x;
             open: root.open-overlay == "CALENDAR";
             line-start: 14px;
-            line-end: self.width - (root.has-bell ? 20px : 14px);
-            outline: root.has-bell
-                ? "M 0 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 20) + " 33 L 14 33 L 0 19 Z"
-                : "M 0 0 L 112 0 L 112 19 L 98 33 L 14 33 L 0 19 Z";
-        }
-
-        if root.has-bell: Highlight {
-            x: clock-area.split;
-            width: parent.width - self.x;
-            hovered: bell-touch.has-hover;
-            pointer: bell-touch.mouse-x + 10px;
-            open: root.open-overlay == "NOTIFICATIONS";
             line-end: self.width - 14px;
-            outline: "M 20 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px) + " 19 L " + (self.width / 1px - 14) + " 33 L 0 33 Z";
+            outline: "M 0 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px) + " 19 L " + (self.width / 1px - 14) + " 33 L 14 33 L 0 19 Z";
         }
     }
 
-    if root.has-bell: SectionDivider {
-        x: root.middle - root.time-width / 2 - root.time-gap + 3px;
-    }
-
-    if root.has-bell: SectionDivider {
-        x: root.middle + root.time-width / 2 + 3px;
-    }
-
-    // Also measures the date while it is hidden.
-    date-label := BarText {
-        x: clock-area.x + root.plate-padding;
+    // These also measure their text while they are hidden.
+    weekday-label := BarText {
+        x: clock-area.x + 18px;
         width: root.date-width;
         height: 100%;
-        visible: root.has-bell;
-        text: root.weekday + " " + root.date;
+        visible: root.has-date;
+        text: root.weekday;
+        horizontal-alignment: center;
         color: Theme.text-muted;
         font-size: 15px;
         letter-spacing: 1px;
     }
 
-    if root.has-bell: Icon {
-        x: root.middle + root.time-width / 2 + root.time-gap;
-        y: 10px;
-        commands: root.do-not-disturb ? Icons.bell-muted : Icons.bell;
-        stroke: root.do-not-disturb ? Theme.red : root.unread > 0 ? Theme.cyan : Theme.text-muted;
+    date-label := BarText {
+        x: clock-area.x + clock-area.width - 18px - self.width;
+        width: root.date-width;
+        height: 100%;
+        visible: root.has-date;
+        text: root.date;
+        horizontal-alignment: center;
+        color: Theme.text-muted;
+        font-size: 15px;
+        letter-spacing: 1px;
     }
 
-    bell-count := BarText {
-        x: root.middle + root.time-width / 2 + root.time-gap + 21px;
-        height: 100%;
-        visible: root.has-bell && root.notification-count > 0;
-        text: root.notification-count;
-        color: root.unread > 0 ? Theme.cyan : Theme.text;
-        font-size: 15px;
+    if root.has-date: SectionDivider {
+        x: root.middle - root.time-width / 2 - root.time-gap + 3px;
+    }
+
+    if root.has-date: SectionDivider {
+        x: root.middle + root.time-width / 2 + 3px;
     }
 
     HorizontalLayout {
@@ -616,20 +644,10 @@ export component TopBar inherits Window {
 
     clock-touch := ClickArea {
         x: clock-area.x;
-        width: root.has-bell ? root.bell-x - self.x : clock-area.width;
+        width: clock-area.width;
         height: 100%;
         accessible-label: "Calendar";
         clicked => { root.toggle-calendar(); }
-    }
-
-    bell-touch := ClickArea {
-        x: root.bell-x;
-        width: clock-area.x + clock-area.width - self.x;
-        height: 100%;
-        enabled: root.has-bell;
-        visible: root.has-bell;
-        accessible-label: root.notification-count + " notifications, " + root.unread + " new";
-        clicked => { root.toggle-notifications(); }
     }
 
     // Extends past the window so that its right stroke stays off screen.

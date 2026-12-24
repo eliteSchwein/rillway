@@ -37,7 +37,7 @@ If another shell already provides the tray service (`org.kde.StatusNotifierWatch
 
 ## Notifications
 
-The bell next to the clock shows the number of notifications on outputs at least 800 pixels wide and lights up for new ones. Click it to open the notification center, which keeps the last 50 until Rillway stops. Critical ones are marked in yellow.
+The bell between the menu icon and the desktops shows the number of notifications on outputs at least 900 pixels wide and lights up for new ones. Click it to open the notification center, which keeps the last 50 until Rillway stops. Critical ones are marked in yellow.
 
 The `DND` switch turns on "do not disturb". While DankMaterialShell is running, this switches its setting, which silences its popups. Rillway keeps collecting notifications either way.
 
