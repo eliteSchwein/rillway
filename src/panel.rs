@@ -905,6 +905,8 @@ impl Panel {
         }
 
         let Some(preview) = &mut self.preview else {
+            // Stops the clock of the locked windows.
+            self.ui.preview.set_reveal(0.0);
             return;
         };
         if preview.surface.logical_size.is_some() && preview.reveal.is_moving() {
@@ -934,8 +936,13 @@ impl Panel {
             }
             if preview.view != view || preview.left != left {
                 view.show(&self.ui.preview);
-                preview.captures =
-                    start_captures(self.window_capture.as_ref(), &self.qh, &view, scale);
+                preview.captures = start_captures(
+                    self.window_capture.as_ref(),
+                    &self.qh,
+                    &self.ui.preview,
+                    &view,
+                    scale,
+                );
                 let layer = &preview.surface.layer;
                 layer.set_size(size.0, size.1);
                 layer.set_margin(POPUP_GAP, 0, 0, left);
@@ -970,7 +977,13 @@ impl Panel {
         layer.commit();
         let mut surface = SlintSurface::new(layer, self.ui.preview_window.clone());
         surface.scale = scale;
-        let captures = start_captures(self.window_capture.as_ref(), &self.qh, &view, scale);
+        let captures = start_captures(
+            self.window_capture.as_ref(),
+            &self.qh,
+            &self.ui.preview,
+            &view,
+            scale,
+        );
         self.preview = Some(Preview {
             captures,
             surface,
@@ -1259,22 +1272,28 @@ impl Panel {
     }
 }
 
-/// Without support for it, and for windows that must not be shared, only icons are shown.
+/// Windows that must not be shared are shown as locked, and all of them if the compositor
+/// cannot capture windows.
 fn start_captures(
     manager: Option<&HyprlandToplevelExportManagerV1>,
     qh: &QueueHandle<Panel>,
+    ui: &DesktopPreview,
     view: &PreviewView,
     scale: u32,
 ) -> Vec<Capture> {
-    let Some(manager) = manager else {
-        return Vec::new();
-    };
-    view.pictures()
-        .filter(|(window, _)| hyprland::may_capture(window))
-        .filter_map(|(window, (width, height))| {
-            Capture::start(manager, qh, window, (width * scale, height * scale))
-        })
-        .collect()
+    let mut captures = Vec::new();
+    for (window, (width, height)) in view.pictures() {
+        let capture = manager
+            .filter(|_| hyprland::may_capture(window))
+            .and_then(|manager| {
+                Capture::start(manager, qh, window, (width * scale, height * scale))
+            });
+        match capture {
+            Some(capture) => captures.push(capture),
+            None => view.show_locked(ui, window),
+        }
+    }
+    captures
 }
 
 /// Wayland expects ARGB buffers as premultiplied little-endian words.
@@ -1567,7 +1586,8 @@ impl Dispatch<HyprlandToplevelExportFrameV1, ()> for Panel {
                     .show_picture(&panel.ui.preview, &capture.window, picture);
             }
             Progress::Failed => {
-                preview.captures.swap_remove(index);
+                let capture = preview.captures.swap_remove(index);
+                preview.view.show_locked(&panel.ui.preview, &capture.window);
             }
         }
     }
@@ -1650,6 +1670,39 @@ mod tests {
         let size = window.size();
         render(window, size.width, size.height);
         assert!(!window.has_active_animations());
+    }
+
+    #[test]
+    fn locked_windows_are_animated() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let state = hyprland::tests::state();
+        let view = PreviewView::new(&state, "DP-5", 12).ok_or("no preview")?;
+        view.show(&ui.preview);
+        let (width, height) = view.window_size();
+        let window = &ui.preview_window.window;
+        render(window, width, height);
+        settle(window);
+
+        view.show_locked(&ui.preview, "0x1");
+        let frame = || {
+            std::thread::sleep(Duration::from_millis(50));
+            update_timers_and_animations();
+            render(window, width, height)
+        };
+        let (first, second) = (frame(), frame());
+        // The locked window covers the left half, the other one stays as it is.
+        let is_changed = |columns: std::ops::Range<usize>| {
+            let rows = first
+                .chunks(width as usize)
+                .zip(second.chunks(width as usize));
+            rows.flat_map(|(first, second)| {
+                first[columns.clone()].iter().zip(&second[columns.clone()])
+            })
+            .any(|(first, second)| argb8888(*first) != argb8888(*second))
+        };
+        assert!(is_changed(0..240));
+        assert!(!is_changed(250..width as usize));
+        Ok(())
     }
 
     #[test]

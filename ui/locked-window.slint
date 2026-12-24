@@ -1,0 +1,148 @@
+import { BarText, Theme } from "common.slint";
+
+// A band of slanted warning stripes that keeps moving sideways.
+component HazardBand inherits Rectangle {
+    // From 0 to 1, starting again without a visible jump.
+    in property <float> progress;
+    in property <bool> reversed;
+
+    private property <length> period: 18px;
+
+    clip: true;
+    background: Theme.ink;
+
+    for index in ceil(root.width / root.period) + 2: Path {
+        x: (index - 1 + (root.reversed ? 1 - root.progress : root.progress)) * root.period - 9px;
+        y: 0px;
+        width: 18px;
+        height: root.height;
+        viewbox-width: 18;
+        viewbox-height: 9;
+        commands: "M 9 0 L 18 0 L 9 9 L 0 9 Z";
+        fill: Theme.red-muted;
+    }
+}
+
+component Padlock inherits Rectangle {
+    in property <color> tint;
+
+    width: 9px;
+    height: 11px;
+
+    Rectangle {
+        x: 1.5px;
+        y: 0px;
+        width: 6px;
+        height: 8px;
+        border-width: 1.5px;
+        border-radius: 3px;
+        border-color: root.tint;
+    }
+
+    Rectangle {
+        y: 5px;
+        height: 6px;
+        background: root.tint;
+    }
+}
+
+// Stands in for the picture of a window that must not be captured.
+export component LockedWindow inherits Rectangle {
+    // Drives all movements.
+    in property <duration> time;
+    // How far the middle of the window has to stay free for the icon.
+    in property <length> icon-size;
+
+    private property <float> sweep: mod(root.time, 2.6s) / 2.6s;
+    // Changes a few times per second, for everything that jumps instead of gliding.
+    private property <int> step: floor(mod(root.time, 60s) / 110ms);
+    private property <bool> is-glitching: mod(root.step, 23) < 3;
+    private property <bool> has-room: root.width >= 84px && root.height >= 100px;
+
+    clip: true;
+    background: @linear-gradient(180deg, #2a0b0e 0%, #12060a 55%, #240a0d 100%);
+
+    // The glow follows the scan line down.
+    Rectangle {
+        y: -self.height + root.sweep * (root.height + self.height);
+        height: 64px;
+        background: @linear-gradient(180deg, transparent 0%, Theme.red.with-alpha(26%) 100%);
+
+        Rectangle {
+            y: parent.height - 1px;
+            height: 1px;
+            background: Theme.red;
+        }
+    }
+
+    // Broken data that jumps around.
+    for row in 7: Rectangle {
+        private property <float> chance: mod(root.step * (row + 3) * 7 + row * 41, 97) / 97;
+
+        x: self.chance * root.width * 0.8;
+        y: 14px + (row + 0.5) * (root.height - 28px) / 7;
+        width: 4px + mod(row * 13 + root.step * 5, 29) * 1px;
+        height: mod(row, 3) == 0 ? 2px : 1px;
+        background: mod(row, 4) == 1 ? Theme.cyan.with-alpha(45%) : Theme.red.with-alpha(45%);
+        visible: self.chance > 0.35;
+    }
+
+    if root.has-room: HazardBand {
+        y: 0px;
+        height: 9px;
+        progress: mod(root.time, 900ms) / 900ms;
+    }
+
+    if root.has-room: HazardBand {
+        y: root.height - self.height;
+        height: 9px;
+        progress: mod(root.time, 900ms) / 900ms;
+        reversed: true;
+    }
+
+    if root.has-room: Rectangle {
+        private property <length> label-width: label.preferred-width + 38px;
+
+        x: (root.width - self.width) / 2 + (root.is-glitching ? 3px : 0px);
+        y: root.height / 2 + root.icon-size / 2 + 10px;
+        width: self.label-width;
+        height: 20px;
+
+        // Shifted copy behind the label while it glitches.
+        Path {
+            x: -6px;
+            width: 100%;
+            height: 100%;
+            visible: root.is-glitching;
+            viewbox-width: self.width / 1px;
+            viewbox-height: 20;
+            commands: "M 8 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 8) + " 20 L 0 20 Z";
+            fill: Theme.cyan.with-alpha(60%);
+        }
+
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: self.width / 1px;
+            viewbox-height: 20;
+            commands: "M 8 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 8) + " 20 L 0 20 Z";
+            fill: Theme.red;
+        }
+
+        Padlock {
+            x: 12px;
+            y: 4px;
+            tint: Theme.ink;
+        }
+
+        label := BarText {
+            x: 26px;
+            width: self.preferred-width;
+            height: 100%;
+            text: root.width >= 150px ? "ACCESS DENIED" : "LOCKED";
+            color: Theme.ink;
+            font-size: 13px;
+            letter-spacing: 1px;
+        }
+    }
+}

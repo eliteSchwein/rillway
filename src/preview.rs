@@ -94,6 +94,23 @@ impl PreviewView {
     }
 
     pub(crate) fn show_picture(&self, preview: &DesktopPreview, address: &str, picture: Image) {
+        self.change_tile(preview, address, |tile| {
+            tile.picture = picture;
+            tile.has_picture = true;
+        });
+    }
+
+    /// Shows that there will be no picture of a window.
+    pub(crate) fn show_locked(&self, preview: &DesktopPreview, address: &str) {
+        self.change_tile(preview, address, |tile| tile.locked = true);
+    }
+
+    fn change_tile(
+        &self,
+        preview: &DesktopPreview,
+        address: &str,
+        change: impl FnOnce(&mut PreviewTile),
+    ) {
         let tiles = preview.get_tiles();
         let index = self
             .windows
@@ -102,8 +119,7 @@ impl PreviewView {
         if let Some((index, mut tile)) =
             index.and_then(|index| Some((index, tiles.row_data(index)?)))
         {
-            tile.picture = picture;
-            tile.has_picture = true;
+            change(&mut tile);
             tiles.set_row_data(index, tile);
         }
     }
