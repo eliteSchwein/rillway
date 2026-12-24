@@ -57,9 +57,10 @@ use wayland_client::{
 };
 
 use crate::{
-    Cursor, Overlay, TopBar, TrayMenu, controls,
+    Cursor, DesktopPreview, Overlay, TopBar, TrayMenu, controls,
     focus::FocusView,
     hyprland::{self, State},
+    preview::{PREVIEW_WIDTH, PreviewView},
     status::Status,
     system::{self, Action, Snapshot},
     tray::{self, Request, Update},
@@ -75,6 +76,8 @@ const OVERLAY_SIZE: (u32, u32) = (440, 444);
 const POPUP_GAP: i32 = 6;
 const OPEN_TIME: Duration = Duration::from_millis(220);
 const CLOSE_TIME: Duration = Duration::from_millis(140);
+/// How long the pointer rests on a desktop before its preview opens.
+const PREVIEW_DELAY: Duration = Duration::from_millis(150);
 /// How long to wait for the next step of an animation that no frame callback drives.
 const ANIMATION_STEP: Duration = Duration::from_millis(16);
 /// From linux/input-event-codes.h, which `wl_keyboard` key codes follow.
@@ -90,6 +93,9 @@ enum UiEvent {
     /// Contains the bar that was clicked and the title.
     ToggleOverlay(BarId, &'static str),
     SelectMenuRow(usize),
+    /// Contains the bar, the workspace and the middle of its cell.
+    EnterDesktop(BarId, i32, f32),
+    LeaveDesktop(BarId, i32),
     MenuBack,
 }
 
@@ -117,6 +123,12 @@ impl Reveal {
             opening: true,
             ..Self::default()
         }
+    }
+
+    /// Unfolds again from wherever it is now.
+    fn reopen(&mut self) {
+        self.opening = true;
+        self.updated = None;
     }
 
     /// Folds up from wherever it is now.
@@ -211,6 +223,17 @@ impl BarUi {
         self.bar.on_toggle_control_center(toggle(CONTROL_CENTER));
         self.bar.on_toggle_system(toggle(SYSTEM));
         self.bar.on_toggle_calendar(toggle(CALENDAR));
+        self.bar.on_hover_desktop({
+            let events = events.clone();
+            move |workspace, is_over, middle| {
+                let event = if is_over {
+                    UiEvent::EnterDesktop(id, workspace, middle)
+                } else {
+                    UiEvent::LeaveDesktop(id, workspace)
+                };
+                emit(&events, event);
+            }
+        });
     }
 }
 
@@ -221,6 +244,8 @@ struct Ui {
     overlay_window: UiWindow,
     menu: TrayMenu,
     menu_window: UiWindow,
+    preview: DesktopPreview,
+    preview_window: UiWindow,
 }
 
 impl Ui {
@@ -231,12 +256,16 @@ impl Ui {
         let overlay_window = UiWindow::new(&overlay, &windows)?;
         let menu = TrayMenu::new()?;
         let menu_window = UiWindow::new(&menu, &windows)?;
+        let preview = DesktopPreview::new()?;
+        let preview_window = UiWindow::new(&preview, &windows)?;
         Ok(Self {
             windows,
             overlay,
             overlay_window,
             menu,
             menu_window,
+            preview,
+            preview_window,
         })
     }
 
@@ -313,6 +342,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         popup_bar: None,
         closing: None,
         reveal: Reveal::default(),
+        hovered: None,
+        preview: None,
         click_catchers: Vec::new(),
         ui,
         ui_event_sender,
@@ -356,7 +387,10 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             if let ChannelEvent::Msg(state) = event {
                 panel.desktops = state;
                 for bar in &mut panel.bars {
-                    bar.show_desktops(&panel.desktops, &panel.compositor);
+                    let is_hover_lost = bar.show_desktops(&panel.desktops, &panel.compositor);
+                    if is_hover_lost && panel.hovered.is_some_and(|hovered| hovered.bar == bar.id) {
+                        panel.hovered = None;
+                    }
                 }
             }
         })
@@ -370,6 +404,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         let mut timeout = next_update.saturating_duration_since(Instant::now());
         if let Some(timer) = duration_until_next_timer_update() {
             timeout = timeout.min(timer);
+        }
+        if let Some(delay) = panel.preview_delay(Instant::now()) {
+            timeout = timeout.min(delay);
         }
         if panel.needs_animation_step() {
             timeout = timeout.min(ANIMATION_STEP);
@@ -386,6 +423,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             next_update = now + Duration::from_secs(1);
         }
         panel.advance_popup(now);
+        panel.update_preview(now);
         panel.draw()?;
     }
 }
@@ -544,6 +582,25 @@ impl SlintSurface {
     }
 }
 
+/// A desktop under the pointer.
+#[derive(Clone, Copy)]
+struct Hovered {
+    bar: BarId,
+    workspace: i32,
+    /// The middle of its cell.
+    middle: f32,
+    since: Instant,
+}
+
+/// The window below a hovered desktop. It takes no input.
+struct Preview {
+    surface: SlintSurface,
+    reveal: Reveal,
+    bar: BarId,
+    view: PreviewView,
+    left: i32,
+}
+
 /// The bar of one output.
 struct Bar {
     id: BarId,
@@ -556,13 +613,15 @@ struct Bar {
 }
 
 impl Bar {
-    fn show_desktops(&mut self, state: &State, compositor: &CompositorState) {
-        controls::show_desktops(&self.ui, state, &self.output_name);
+    /// Returns whether a hovered desktop has lost its hover state.
+    fn show_desktops(&mut self, state: &State, compositor: &CompositorState) -> bool {
+        let is_replaced = controls::show_desktops(&self.ui, state, &self.output_name);
         // The number of desktops can change.
         self.update_input_region(compositor);
 
         let window = state.focused_window(&self.output_name);
         self.focus.show(&self.ui, window, self.surface.scale);
+        is_replaced
     }
 
     fn show_tray(&self, items: &[tray::Item], compositor: &CompositorState) {
@@ -654,6 +713,8 @@ struct Panel {
     closing: Option<SlintSurface>,
     /// Belongs to `popup`, or else to `closing`.
     reveal: Reveal,
+    hovered: Option<Hovered>,
+    preview: Option<Preview>,
     /// One for each output while a popup is open.
     click_catchers: Vec<ClickCatcher>,
     ui: Ui,
@@ -736,6 +797,10 @@ impl Panel {
             self.close_popup();
             self.closing = None;
         }
+        if self.hovered.is_some_and(|hovered| hovered.bar == bar.id) {
+            self.hovered = None;
+        }
+        self.preview.take_if(|preview| preview.bar == bar.id);
         // Slint keeps shown components alive.
         if let Err(error) = bar.ui.hide() {
             eprintln!("rillway: could not release a bar: {error}");
@@ -748,7 +813,12 @@ impl Panel {
 
     fn draw(&mut self) -> Result<(), Box<dyn Error>> {
         let bars = self.bars.iter_mut().map(|bar| &mut bar.surface);
-        for surface in bars.chain(&mut self.popup).chain(&mut self.closing) {
+        let preview = self.preview.iter_mut().map(|preview| &mut preview.surface);
+        for surface in bars
+            .chain(&mut self.popup)
+            .chain(&mut self.closing)
+            .chain(preview)
+        {
             surface.draw(&mut self.pool, &self.qh)?;
         }
         Ok(())
@@ -762,6 +832,10 @@ impl Panel {
         popup
             .clone()
             .any(|popup| is_waiting(popup) && self.reveal.is_moving())
+            || self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| is_waiting(&preview.surface) && preview.reveal.is_moving())
             || self
                 .bars
                 .iter()
@@ -784,6 +858,111 @@ impl Panel {
         if !self.reveal.is_moving() {
             self.closing = None;
         }
+    }
+
+    /// How long to wait until the hovered desktop may get a preview.
+    fn preview_delay(&self, now: Instant) -> Option<Duration> {
+        let due = self.hovered?.since + PREVIEW_DELAY;
+        due.checked_duration_since(now)
+            .filter(|delay| !delay.is_zero())
+    }
+
+    /// Opens, changes or closes the preview to match the hovered desktop.
+    fn update_preview(&mut self, now: Instant) {
+        let wanted = self
+            .hovered
+            .filter(|hovered| {
+                let is_open = self
+                    .preview
+                    .as_ref()
+                    .is_some_and(|preview| preview.bar == hovered.bar);
+                // Moving on to another desktop does not have to wait again.
+                self.popup.is_none() && (is_open || now >= hovered.since + PREVIEW_DELAY)
+            })
+            .and_then(|hovered| {
+                Some((
+                    hovered,
+                    PreviewView::new(&self.desktops, hovered.workspace)?,
+                ))
+            });
+        if let Some((hovered, view)) = wanted {
+            self.show_preview(hovered, view);
+        } else if let Some(preview) = &mut self.preview
+            && preview.reveal.opening
+        {
+            preview.reveal.close();
+        }
+
+        let Some(preview) = &mut self.preview else {
+            return;
+        };
+        if preview.surface.logical_size.is_some() && preview.reveal.is_moving() {
+            preview.reveal.advance(now);
+            self.ui.preview.set_reveal(preview.reveal.visible());
+        }
+        if !preview.reveal.is_moving() && !preview.reveal.opening {
+            self.preview = None;
+        }
+    }
+
+    fn show_preview(&mut self, hovered: Hovered, view: PreviewView) {
+        let Some(bar) = self.bar(hovered.bar) else {
+            return;
+        };
+        let (output, scale) = (bar.output.clone(), bar.surface.scale);
+        let bar_width = bar.surface.logical_size.map_or(0, |size| size.0) as i32;
+        let width = PREVIEW_WIDTH as i32;
+        let left = (hovered.middle as i32 - width / 2).clamp(0, (bar_width - width).max(0));
+
+        if let Some(preview) = &mut self.preview
+            && preview.bar == hovered.bar
+        {
+            if !preview.reveal.opening {
+                preview.reveal.reopen();
+            }
+            if preview.view != view || preview.left != left {
+                view.show(&self.ui.preview, scale);
+                let layer = &preview.surface.layer;
+                layer.set_size(PREVIEW_WIDTH, view.height());
+                layer.set_margin(POPUP_GAP, 0, 0, left);
+                layer.commit();
+                preview.view = view;
+                preview.left = left;
+            }
+            return;
+        }
+
+        // Released first because the window can only be shown once.
+        self.preview = None;
+        view.show(&self.ui.preview, scale);
+        self.ui.preview.set_reveal(0.0);
+        let surface = self.compositor.create_surface(&self.qh);
+        match Region::new(&self.compositor) {
+            // Empty, so that the pointer never enters the preview.
+            Ok(region) => surface.set_input_region(Some(region.wl_region())),
+            Err(error) => eprintln!("rillway: could not set the input region: {error}"),
+        }
+        let layer = self.layer_shell.create_layer_surface(
+            &self.qh,
+            surface,
+            Layer::Overlay,
+            Some("rillway-desktop-preview"),
+            Some(&output),
+        );
+        layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+        layer.set_size(PREVIEW_WIDTH, view.height());
+        layer.set_margin(POPUP_GAP, 0, 0, left);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        layer.commit();
+        let mut surface = SlintSurface::new(layer, self.ui.preview_window.clone());
+        surface.scale = scale;
+        self.preview = Some(Preview {
+            surface,
+            reveal: Reveal::open(),
+            bar: hovered.bar,
+            view,
+            left,
+        });
     }
 
     fn show_reveal(&self) {
@@ -815,6 +994,19 @@ impl Panel {
                     } else {
                         self.update_menu();
                     }
+                }
+                UiEvent::EnterDesktop(bar, workspace, middle) => {
+                    self.hovered = Some(Hovered {
+                        bar,
+                        workspace,
+                        middle,
+                        since: Instant::now(),
+                    });
+                }
+                UiEvent::LeaveDesktop(bar, workspace) => {
+                    // The next desktop may already have reported itself.
+                    self.hovered
+                        .take_if(|hovered| hovered.bar == bar && hovered.workspace == workspace);
                 }
                 UiEvent::MenuBack => {
                     if let Some(menu) = &mut self.menu {
@@ -1034,6 +1226,7 @@ impl Panel {
             .iter_mut()
             .map(|bar| &mut bar.surface)
             .chain(&mut self.popup)
+            .chain(self.preview.iter_mut().map(|preview| &mut preview.surface))
             .find(|candidate| candidate.layer.wl_surface() == surface)
     }
 
@@ -1098,6 +1291,7 @@ impl CompositorHandler for Panel {
             .map(|bar| &mut bar.surface)
             .chain(&mut self.popup)
             .chain(&mut self.closing)
+            .chain(self.preview.iter_mut().map(|preview| &mut preview.surface))
             .find(|candidate| candidate.layer.wl_surface() == surface);
         if let Some(surface) = surface {
             surface.frame_pending = false;
@@ -1159,6 +1353,9 @@ impl LayerShellHandler for Panel {
             self.closing = None;
         } else if is_shown(&self.closing) {
             self.closing = None;
+        } else {
+            self.preview
+                .take_if(|preview| preview.surface.layer.wl_surface() == surface);
         }
     }
 
@@ -1337,7 +1534,7 @@ mod tests {
     use super::*;
 
     const BAR: BarId = BarId(7);
-    use crate::{DesktopCell, hyprland::FocusedWindow, system::Wifi};
+    use crate::{DesktopCell, hyprland::WindowInfo, system::Wifi};
     use slint::ModelRc;
 
     #[test]
@@ -1683,6 +1880,38 @@ mod tests {
     }
 
     #[test]
+    fn hovering_desktops_is_reported() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let bar = ui.new_bar()?;
+        let (sender, events) = mpsc::channel();
+        bar.connect(BAR, &sender);
+        let cells = [1, 2, 3].map(|number| DesktopCell {
+            number,
+            workspace: 10 + number,
+            ..DesktopCell::default()
+        });
+        bar.bar.set_desktops(ModelRc::from(cells.as_slice()));
+        let window = &bar.window.window;
+        render(window, 1600, BAR_HEIGHT);
+        update_timers_and_animations();
+        let first = bar.bar.get_desktops_x() + 23.0;
+        let reported = |x| {
+            let position = LogicalPosition::new(x, 17.0);
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+            update_timers_and_animations();
+            events.try_iter().collect::<Vec<_>>()
+        };
+        assert_eq!(reported(first), [UiEvent::EnterDesktop(BAR, 11, first)]);
+        // Both arrive, in either order.
+        let events = reported(first + 26.0);
+        assert_eq!(events.len(), 2);
+        assert!(events.contains(&UiEvent::LeaveDesktop(BAR, 11)));
+        assert!(events.contains(&UiEvent::EnterDesktop(BAR, 12, first + 26.0)));
+        assert_eq!(reported(600.0), [UiEvent::LeaveDesktop(BAR, 12)]);
+        Ok(())
+    }
+
+    #[test]
     fn focused_window_slides_in_and_out() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         let bar = ui.new_bar()?;
@@ -1728,7 +1957,7 @@ mod tests {
         let bar = &ui.new_bar()?.bar;
         let mut focus = FocusView::default();
         let window = |name, class| {
-            Some(FocusedWindow {
+            Some(WindowInfo {
                 name,
                 class,
                 icon: None,

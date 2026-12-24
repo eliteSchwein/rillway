@@ -1,6 +1,7 @@
 //! Finds the icons of applications through their desktop entries.
 
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -10,8 +11,8 @@ use crate::icons::{IconFinder, data_directories};
 pub(crate) struct AppIcons {
     icons: IconFinder,
     directories: Vec<PathBuf>,
-    /// The previous answer, because the same application is usually asked for repeatedly.
-    last: Option<(String, Option<PathBuf>)>,
+    /// The answers for the classes of all open windows.
+    known: HashMap<String, Option<PathBuf>>,
 }
 
 impl AppIcons {
@@ -22,15 +23,13 @@ impl AppIcons {
                 .into_iter()
                 .map(|directory| directory.join("applications"))
                 .collect(),
-            last: None,
+            known: HashMap::new(),
         }
     }
 
     /// `class` is the name that a window reports for its application.
     pub(crate) fn find(&mut self, class: &str) -> Option<PathBuf> {
-        if let Some((last, icon)) = &self.last
-            && last == class
-        {
+        if let Some(icon) = self.known.get(class) {
             return icon.clone();
         }
         let icon = icon_name(&self.directories, class)
@@ -44,8 +43,14 @@ impl AppIcons {
             .chain([class.to_owned(), class.to_lowercase()])
             .filter(|name| !name.is_empty())
             .find_map(|name| self.icons.find(&name, None));
-        self.last = Some((class.to_owned(), icon.clone()));
+        self.known.insert(class.to_owned(), icon.clone());
         icon
+    }
+
+    /// Forgets all other classes, so that an application that was installed or updated
+    /// meanwhile gets its icon when it is opened again.
+    pub(crate) fn retain(&mut self, is_open: impl Fn(&str) -> bool) {
+        self.known.retain(|class, _| is_open(class));
     }
 }
 

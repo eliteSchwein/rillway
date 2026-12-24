@@ -1,0 +1,61 @@
+import { BarText, Theme } from "common.slint";
+import { PopupFrame, Unfold } from "popup.slint";
+
+export struct PreviewRow {
+    name: string,
+    icon: image,
+    // Counts the windows that do not fit instead of naming one.
+    is-rest: bool,
+}
+
+// Lists the windows of a desktop. Its size is set by the panel, which knows the number of rows.
+export component DesktopPreview inherits Window {
+    in property <string> desktop-title;
+    in property <[PreviewRow]> rows;
+    in property <length> row-height;
+    in property <length> header-height;
+    in property <length> margin;
+    in property <float> reveal: 1;
+
+    title: "Rillway desktop preview";
+    background: transparent;
+
+    Unfold {
+        width: 100%;
+        height: 100%;
+        reveal: root.reveal;
+
+        PopupFrame {
+            width: 100%;
+            height: 100%;
+            cut: 12px;
+            mirrored: true;
+            popup-title: root.desktop-title;
+        }
+
+        for row[i] in root.rows: Rectangle {
+            x: 14px;
+            y: root.header-height + root.margin + i * root.row-height;
+            width: root.width - 28px;
+            height: root.row-height;
+
+            Image {
+                x: 0px;
+                width: 18px;
+                height: 18px;
+                image-fit: contain;
+                source: row.icon;
+            }
+
+            BarText {
+                x: row.is-rest ? 0px : 28px;
+                width: parent.width - self.x;
+                height: 100%;
+                text: row.name;
+                overflow: elide;
+                color: row.is-rest ? Theme.text-muted : Theme.text;
+                font-size: 15px;
+            }
+        }
+    }
+}

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use slint::{ComponentHandle, Image, Timer, TimerMode};
 
-use crate::{TopBar, hyprland::FocusedWindow, icons, tray::Icon, tray_ui::ICON_SIZE};
+use crate::{TopBar, hyprland::WindowInfo, icons, tray::Icon, tray_ui::ICON_SIZE};
 
 /// Longer than the fade-out in `top-bar.slint`, so that nothing is left of the previous
 /// application when the next one takes its place.
@@ -20,7 +20,7 @@ pub(crate) struct FocusView {
 }
 
 impl FocusView {
-    pub(crate) fn show(&mut self, bar: &TopBar, window: Option<FocusedWindow>, scale: u32) {
+    pub(crate) fn show(&mut self, bar: &TopBar, window: Option<WindowInfo>, scale: u32) {
         let Some(window) = window else {
             if self.switch.running() {
                 // The bar still has the contents of the previous application.

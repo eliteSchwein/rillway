@@ -73,7 +73,8 @@ pub(crate) fn show(bar: &TopBar, snapshot: &Snapshot) {
     bar.set_gpus(ModelRc::from(gpus.as_slice()));
 }
 
-pub(crate) fn show_desktops(bar: &TopBar, state: &State, monitor: &str) {
+/// Returns whether the cells were replaced, which ends hovering without an event.
+pub(crate) fn show_desktops(bar: &TopBar, state: &State, monitor: &str) -> bool {
     let desktops: Vec<DesktopCell> = state
         .desktops(monitor)
         .into_iter()
@@ -84,10 +85,19 @@ pub(crate) fn show_desktops(bar: &TopBar, state: &State, monitor: &str) {
             occupied: desktop.occupied,
         })
         .collect();
-    // Replacing the model would restart the hover effects.
-    if !bar.get_desktops().iter().eq(desktops.iter().cloned()) {
+    let shown = bar.get_desktops();
+    let is_same_length = shown.row_count() == desktops.len();
+    if is_same_length {
+        // Keeps the cells, and with them the hover effects.
+        for (index, desktop) in desktops.into_iter().enumerate() {
+            if shown.row_data(index).as_ref() != Some(&desktop) {
+                shown.set_row_data(index, desktop);
+            }
+        }
+    } else {
         bar.set_desktops(ModelRc::from(desktops.as_slice()));
     }
+    !is_same_length
 }
 
 fn percent(value: i32) -> SharedString {

@@ -21,7 +21,7 @@ Bluetooth status needs BlueZ and `busctl`; audio needs WirePlumber's `wpctl`. A 
 
 ## Desktops
 
-Under Hyprland with a Lua configuration, the left group shows the virtual desktops of its output. Click one to switch to it. Every output owns ten workspaces (1 to 10, 11 to 20, and so on). Desktops 1 to 5 are always shown, 6 to 10 while they are active or have windows. Desktops with windows are cyan.
+Under Hyprland with a Lua configuration, the left group shows the virtual desktops of its output. Click one to switch to it. Every output owns ten workspaces (1 to 10, 11 to 20, and so on). Desktops 1 to 5 are always shown, 6 to 10 while they are active or have windows. Desktops with windows are cyan. Rest the pointer on one that is not active to see which windows are open there.
 
 Next to them are the icon and title of the focused window. The icon comes from the application's desktop entry. They only appear on the output that has the focus. Both need an output at least 700 pixels wide.
 

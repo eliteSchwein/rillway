@@ -5,6 +5,7 @@ mod gpu;
 mod hyprland;
 mod icons;
 mod panel;
+mod preview;
 mod status;
 mod system;
 mod tray;

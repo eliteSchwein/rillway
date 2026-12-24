@@ -24,6 +24,7 @@ pub(crate) struct State {
     monitors: Vec<Monitor>,
     workspaces: Vec<Workspace>,
     window: Option<Window>,
+    clients: Vec<Client>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -31,11 +32,11 @@ pub(crate) struct State {
 struct Monitor {
     id: i32,
     name: String,
-    active_workspace: ActiveWorkspace,
+    active_workspace: WorkspaceId,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
-struct ActiveWorkspace {
+struct WorkspaceId {
     id: i32,
 }
 
@@ -56,9 +57,23 @@ struct Window {
     icon: Option<PathBuf>,
 }
 
-/// What a bar shows about the focused window.
+/// Any open window.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct Client {
+    address: String,
+    title: String,
+    class: String,
+    workspace: WorkspaceId,
+    /// Zero for the window that had the focus last.
+    #[serde(rename = "focusHistoryID")]
+    focus_order: i32,
+    #[serde(skip)]
+    icon: Option<PathBuf>,
+}
+
+/// What the interface shows about a window.
 #[derive(Debug, PartialEq)]
-pub(crate) struct FocusedWindow<'a> {
+pub(crate) struct WindowInfo<'a> {
     pub(crate) name: &'a str,
     pub(crate) class: &'a str,
     pub(crate) icon: Option<&'a Path>,
@@ -116,20 +131,70 @@ impl State {
     }
 
     /// The focused window if it is on this monitor and has a name.
-    pub(crate) fn focused_window(&self, monitor: &str) -> Option<FocusedWindow<'_>> {
+    pub(crate) fn focused_window(&self, monitor: &str) -> Option<WindowInfo<'_>> {
         let window = self.window.as_ref()?;
         if window.monitor != self.monitor(monitor)?.id {
             return None;
         }
-        // Some applications put line breaks into their titles.
-        let name = [&window.title, &window.class]
-            .into_iter()
-            .find_map(|name| name.lines().map(str::trim).find(|line| !line.is_empty()))?;
-        Some(FocusedWindow {
+        let name = window_name(&window.title, &window.class)?;
+        Some(WindowInfo {
             name,
             class: &window.class,
             icon: window.icon.as_deref(),
         })
+    }
+
+    /// The windows of a workspace that have a name, the last used ones first.
+    pub(crate) fn windows_on(&self, workspace: i32) -> Vec<WindowInfo<'_>> {
+        let mut clients: Vec<&Client> = self
+            .clients
+            .iter()
+            .filter(|client| client.workspace.id == workspace)
+            .collect();
+        clients.sort_by_key(|client| client.focus_order);
+        clients
+            .into_iter()
+            .filter_map(|client| {
+                Some(WindowInfo {
+                    name: window_name(&client.title, &client.class)?,
+                    class: &client.class,
+                    icon: client.icon.as_deref(),
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn is_active(&self, workspace: i32) -> bool {
+        self.monitors
+            .iter()
+            .any(|monitor| monitor.active_workspace.id == workspace)
+    }
+
+    /// Counts from 1 on every monitor.
+    pub(crate) fn desktop_number(workspace: i32) -> i32 {
+        (workspace - 1).rem_euclid(DESKTOPS_PER_MONITOR) + 1
+    }
+
+    /// Takes a new title from an event, which is much cheaper than reading everything again.
+    /// Returns whether it changed.
+    fn rename_client(&mut self, event: &str) -> bool {
+        let Some((address, title)) = event
+            .strip_prefix("windowtitlev2>>")
+            .and_then(|data| data.split_once(','))
+        else {
+            return false;
+        };
+        let client = self
+            .clients
+            .iter_mut()
+            .find(|client| client.address.trim_start_matches("0x") == address);
+        match client {
+            Some(client) if client.title != title => {
+                client.title = title.to_owned();
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Whether an event such as `workspacev2>>3,3` can change the state.
@@ -147,6 +212,13 @@ impl State {
             _ => false,
         }
     }
+}
+
+/// Some applications put line breaks into their titles, or have none.
+fn window_name<'a>(title: &'a str, class: &'a str) -> Option<&'a str> {
+    [title, class]
+        .into_iter()
+        .find_map(|name| name.lines().map(str::trim).find(|line| !line.is_empty()))
 }
 
 /// Publishes the state on every change until `publish` returns false. The returned sender
@@ -191,41 +263,57 @@ fn watch(directory: &Path, mut publish: impl FnMut(State) -> bool) -> io::Result
     let mut icons = AppIcons::new();
     let mut state = State::default();
     let mut is_outdated = true;
+    let mut is_changed = false;
     let mut event = Vec::new();
     loop {
         // One action causes several events, which usually arrive together.
-        if is_outdated && !events.buffer().contains(&b'\n') {
-            is_outdated = false;
-            match read_state(directory, &mut icons) {
-                Ok(new) if new != state => {
-                    if !publish(new.clone()) {
-                        return Ok(());
+        if !events.buffer().contains(&b'\n') {
+            if is_outdated {
+                is_outdated = false;
+                match read_state(directory, &mut icons) {
+                    Ok(new) if new != state => {
+                        state = new;
+                        is_changed = true;
                     }
-                    state = new;
+                    Ok(_) => {}
+                    Err(error) => eprintln!("rillway: could not read the desktops: {error}"),
                 }
-                Ok(_) => {}
-                Err(error) => eprintln!("rillway: could not read the desktops: {error}"),
+            }
+            if is_changed {
+                is_changed = false;
+                if !publish(state.clone()) {
+                    return Ok(());
+                }
             }
         }
         event.clear();
         if events.read_until(b'\n', &mut event)? == 0 {
             return Ok(());
         }
-        is_outdated |= state.is_affected_by(String::from_utf8_lossy(&event).trim_end());
+        let event = String::from_utf8_lossy(&event);
+        is_changed |= state.rename_client(event.trim_end());
+        is_outdated |= state.is_affected_by(event.trim_end());
     }
 }
 
 fn read_state(directory: &Path, icons: &mut AppIcons) -> io::Result<State> {
+    let mut clients: Vec<Client> = query(directory, "clients")?;
+    for client in &mut clients {
+        client.icon = icons.find(&client.class);
+    }
+    let window = match query(directory, "activewindow")? {
+        ActiveWindow::Focused(mut window) => {
+            window.icon = icons.find(&window.class);
+            Some(window)
+        }
+        ActiveWindow::None {} => None,
+    };
+    icons.retain(|class| clients.iter().any(|client| client.class == class));
     Ok(State {
         monitors: query(directory, "monitors")?,
         workspaces: query(directory, "workspaces")?,
-        window: match query(directory, "activewindow")? {
-            ActiveWindow::Focused(mut window) => {
-                window.icon = icons.find(&window.class);
-                Some(window)
-            }
-            ActiveWindow::None {} => None,
-        },
+        window,
+        clients,
     })
 }
 
@@ -256,7 +344,7 @@ fn request(directory: &Path, command: &str) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{fs, os::unix::net::UnixListener};
 
     use super::*;
@@ -273,11 +361,19 @@ mod tests {
     const WINDOW: &str =
         r#"{"address": "0x55bb", "monitor": 2, "title": "notes\nmore", "class": "editor"}"#;
 
-    fn state() -> State {
+    const CLIENTS: &str = r#"[
+        {"address": "0x1", "title": "old", "class": "a", "workspace": {"id": 12}, "focusHistoryID": 4},
+        {"address": "0x2", "title": "", "class": "b", "workspace": {"id": 12}, "focusHistoryID": 1},
+        {"address": "0x3", "title": "", "class": "", "workspace": {"id": 12}, "focusHistoryID": 2},
+        {"address": "0x55bb", "title": "notes", "class": "editor", "workspace": {"id": 13}, "focusHistoryID": 0}
+    ]"#;
+
+    pub(crate) fn state() -> State {
         State {
             monitors: serde_json::from_str(MONITORS).unwrap(),
             workspaces: serde_json::from_str(WORKSPACES).unwrap(),
             window: serde_json::from_str(WINDOW).unwrap(),
+            clients: serde_json::from_str(CLIENTS).unwrap(),
         }
     }
 
@@ -327,6 +423,16 @@ mod tests {
     }
 
     #[test]
+    fn windows_are_listed_by_last_use() {
+        let state = state();
+        let names: Vec<_> = state.windows_on(12).iter().map(|w| w.name).collect();
+        assert_eq!(names, ["b", "old"]);
+        assert!(state.windows_on(11).is_empty());
+        assert!(state.is_active(13) && !state.is_active(12));
+        assert_eq!([1, 10, 11, 25].map(State::desktop_number), [1, 10, 1, 5]);
+    }
+
+    #[test]
     fn only_titles_of_the_focused_window_matter() {
         let state = state();
         assert!(state.is_affected_by("workspacev2>>3,3"));
@@ -342,6 +448,8 @@ mod tests {
         let events = UnixListener::bind(directory.join(".socket2.sock"))?;
         let requests = UnixListener::bind(directory.join(".socket.sock"))?;
         thread::spawn(move || {
+            let renamed = CLIENTS.replace("old", "new, longer title");
+            let mut clients = CLIENTS;
             for connection in requests.incoming() {
                 let mut connection = connection?;
                 let mut command = String::new();
@@ -350,6 +458,7 @@ mod tests {
                     "j/monitors" => MONITORS,
                     "j/workspaces" => WORKSPACES,
                     "j/activewindow" => "{}",
+                    "j/clients" => std::mem::replace(&mut clients, &renamed),
                     "dispatch hl.dsp.focus({ workspace = \"12\" })" => "ok",
                     _ => "unknown request",
                 };
@@ -369,6 +478,11 @@ mod tests {
         assert_eq!(first.window, None);
         // Nothing changed, so nothing is published.
         connection.write_all(b"workspacev2>>1,1\n")?;
+        connection.write_all(b"windowtitlev2>>1,new, longer title\n")?;
+        let second = states
+            .recv_timeout(REPLY_TIMEOUT)
+            .map_err(io::Error::other)?;
+        assert_eq!(second.windows_on(12)[1].name, "new, longer title");
         drop(connection);
         watcher.join().expect("the watcher panicked")?;
         assert_eq!(states.try_iter().count(), 0);
