@@ -6,6 +6,7 @@ rust-version = "1.95"
 description = "A Wayland desktop shell built with Rust and Slint"
 
 [dependencies]
+bitflags = "2"
 calloop = "0.14"
 calloop-wayland-source = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -21,6 +22,7 @@ slint = { version = "1.19.1", default-features = false, features = [
     "software-renderer-systemfonts",
 ] }
 wayland-client = "0.31"
+wayland-scanner = "0.31"
 zbus = "5.19"
 
 [build-dependencies]

@@ -57,10 +57,18 @@ use wayland_client::{
 };
 
 use crate::{
-    Cursor, DesktopPreview, Overlay, TopBar, TrayMenu, controls,
+    Cursor, DesktopPreview, Overlay, TopBar, TrayMenu,
+    capture::{
+        Capture, Progress,
+        protocol::{
+            hyprland_toplevel_export_frame_v1::{self, HyprlandToplevelExportFrameV1},
+            hyprland_toplevel_export_manager_v1::HyprlandToplevelExportManagerV1,
+        },
+    },
+    controls,
     focus::FocusView,
     hyprland::{self, State},
-    preview::{PREVIEW_WIDTH, PreviewView},
+    preview::PreviewView,
     status::Status,
     system::{self, Action, Snapshot},
     tray::{self, Request, Update},
@@ -332,6 +340,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         qh: qh.clone(),
         // These protocols are optional; the panel works without the features they enable.
         viewporter: globals.bind(&qh, 1..=1, ()).ok(),
+        window_capture: globals.bind(&qh, 1..=1, ()).ok(),
         cursor_shapes: CursorShapeManager::bind(&globals, &qh).ok(),
         pointer: None,
         keyboard: None,
@@ -599,6 +608,8 @@ struct Preview {
     bar: BarId,
     view: PreviewView,
     left: i32,
+    /// The pictures of its windows that are still missing.
+    captures: Vec<Capture>,
 }
 
 /// The bar of one output.
@@ -700,6 +711,7 @@ struct Panel {
     layer_shell: LayerShell,
     qh: QueueHandle<Self>,
     viewporter: Option<WpViewporter>,
+    window_capture: Option<HyprlandToplevelExportManagerV1>,
     cursor_shapes: Option<CursorShapeManager>,
     pointer: Option<Pointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -880,10 +892,9 @@ impl Panel {
                 self.popup.is_none() && (is_open || now >= hovered.since + PREVIEW_DELAY)
             })
             .and_then(|hovered| {
-                Some((
-                    hovered,
-                    PreviewView::new(&self.desktops, hovered.workspace)?,
-                ))
+                let monitor = &self.bar(hovered.bar)?.output_name;
+                let view = PreviewView::new(&self.desktops, monitor, hovered.workspace)?;
+                Some((hovered, view))
             });
         if let Some((hovered, view)) = wanted {
             self.show_preview(hovered, view);
@@ -911,7 +922,8 @@ impl Panel {
         };
         let (output, scale) = (bar.output.clone(), bar.surface.scale);
         let bar_width = bar.surface.logical_size.map_or(0, |size| size.0) as i32;
-        let width = PREVIEW_WIDTH as i32;
+        let size = view.window_size();
+        let width = size.0 as i32;
         let left = (hovered.middle as i32 - width / 2).clamp(0, (bar_width - width).max(0));
 
         if let Some(preview) = &mut self.preview
@@ -921,9 +933,11 @@ impl Panel {
                 preview.reveal.reopen();
             }
             if preview.view != view || preview.left != left {
-                view.show(&self.ui.preview, scale);
+                view.show(&self.ui.preview);
+                preview.captures =
+                    start_captures(self.window_capture.as_ref(), &self.qh, &view, scale);
                 let layer = &preview.surface.layer;
-                layer.set_size(PREVIEW_WIDTH, view.height());
+                layer.set_size(size.0, size.1);
                 layer.set_margin(POPUP_GAP, 0, 0, left);
                 layer.commit();
                 preview.view = view;
@@ -934,7 +948,7 @@ impl Panel {
 
         // Released first because the window can only be shown once.
         self.preview = None;
-        view.show(&self.ui.preview, scale);
+        view.show(&self.ui.preview);
         self.ui.preview.set_reveal(0.0);
         let surface = self.compositor.create_surface(&self.qh);
         match Region::new(&self.compositor) {
@@ -950,13 +964,15 @@ impl Panel {
             Some(&output),
         );
         layer.set_anchor(Anchor::TOP | Anchor::LEFT);
-        layer.set_size(PREVIEW_WIDTH, view.height());
+        layer.set_size(size.0, size.1);
         layer.set_margin(POPUP_GAP, 0, 0, left);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.commit();
         let mut surface = SlintSurface::new(layer, self.ui.preview_window.clone());
         surface.scale = scale;
+        let captures = start_captures(self.window_capture.as_ref(), &self.qh, &view, scale);
         self.preview = Some(Preview {
+            captures,
             surface,
             reveal: Reveal::open(),
             bar: hovered.bar,
@@ -1243,6 +1259,24 @@ impl Panel {
     }
 }
 
+/// Without support for it, and for windows that must not be shared, only icons are shown.
+fn start_captures(
+    manager: Option<&HyprlandToplevelExportManagerV1>,
+    qh: &QueueHandle<Panel>,
+    view: &PreviewView,
+    scale: u32,
+) -> Vec<Capture> {
+    let Some(manager) = manager else {
+        return Vec::new();
+    };
+    view.pictures()
+        .filter(|(window, _)| hyprland::may_capture(window))
+        .filter_map(|(window, (width, height))| {
+            Capture::start(manager, qh, window, (width * scale, height * scale))
+        })
+        .collect()
+}
+
 /// Wayland expects ARGB buffers as premultiplied little-endian words.
 fn argb8888(pixel: PremultipliedRgbaColor) -> [u8; 4] {
     u32::from_be_bytes([pixel.alpha, pixel.red, pixel.green, pixel.blue]).to_le_bytes()
@@ -1505,6 +1539,40 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Panel {
     }
 }
 
+impl Dispatch<HyprlandToplevelExportFrameV1, ()> for Panel {
+    fn event(
+        panel: &mut Self,
+        frame: &HyprlandToplevelExportFrameV1,
+        event: hyprland_toplevel_export_frame_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(preview) = &mut panel.preview else {
+            return;
+        };
+        let Some(index) = preview
+            .captures
+            .iter()
+            .position(|capture| capture.belongs_to(frame))
+        else {
+            return;
+        };
+        match preview.captures[index].handle(event, &panel.shm) {
+            Progress::Waiting => {}
+            Progress::Done(picture) => {
+                let capture = preview.captures.swap_remove(index);
+                preview
+                    .view
+                    .show_picture(&panel.ui.preview, &capture.window, picture);
+            }
+            Progress::Failed => {
+                preview.captures.swap_remove(index);
+            }
+        }
+    }
+}
+
 impl ShmHandler for Panel {
     fn shm_state(&mut self) -> &mut Shm {
         &mut self.shm
@@ -1528,6 +1596,7 @@ delegate_pointer!(Panel);
 delegate_registry!(Panel);
 delegate_noop!(Panel: WpViewporter);
 delegate_noop!(Panel: WpViewport);
+delegate_noop!(Panel: HyprlandToplevelExportManagerV1);
 
 #[cfg(test)]
 mod tests {

@@ -1,4 +1,5 @@
 use std::{
+    cmp::Reverse,
     env,
     io::{self, BufRead, BufReader, Read, Write},
     net::Shutdown,
@@ -32,6 +33,13 @@ pub(crate) struct State {
 struct Monitor {
     id: i32,
     name: String,
+    x: f32,
+    y: f32,
+    /// In physical pixels and before it is rotated, unlike the position.
+    width: f32,
+    height: f32,
+    scale: f32,
+    transform: i32,
     active_workspace: WorkspaceId,
 }
 
@@ -61,9 +69,12 @@ struct Window {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 struct Client {
     address: String,
-    title: String,
     class: String,
     workspace: WorkspaceId,
+    at: (f32, f32),
+    size: (f32, f32),
+    /// Whether it is behind another window of its group.
+    hidden: bool,
     /// Zero for the window that had the focus last.
     #[serde(rename = "focusHistoryID")]
     focus_order: i32,
@@ -71,7 +82,7 @@ struct Client {
     icon: Option<PathBuf>,
 }
 
-/// What the interface shows about a window.
+/// What a bar shows about the focused window.
 #[derive(Debug, PartialEq)]
 pub(crate) struct WindowInfo<'a> {
     pub(crate) name: &'a str,
@@ -85,6 +96,17 @@ pub(crate) struct WindowInfo<'a> {
 enum ActiveWindow {
     Focused(Window),
     None {},
+}
+
+/// A window and its place on the monitor in logical pixels.
+#[derive(Debug, PartialEq)]
+pub(crate) struct PlacedWindow<'a> {
+    pub(crate) address: &'a str,
+    pub(crate) icon: Option<&'a Path>,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
 }
 
 #[derive(Debug, PartialEq)]
@@ -136,7 +158,10 @@ impl State {
         if window.monitor != self.monitor(monitor)?.id {
             return None;
         }
-        let name = window_name(&window.title, &window.class)?;
+        // Some applications put line breaks into their titles.
+        let name = [&window.title, &window.class]
+            .into_iter()
+            .find_map(|name| name.lines().map(str::trim).find(|line| !line.is_empty()))?;
         Some(WindowInfo {
             name,
             class: &window.class,
@@ -144,22 +169,42 @@ impl State {
         })
     }
 
-    /// The windows of a workspace that have a name, the last used ones first.
-    pub(crate) fn windows_on(&self, workspace: i32) -> Vec<WindowInfo<'_>> {
+    /// In logical pixels.
+    pub(crate) fn monitor_size(&self, monitor: &str) -> Option<(f32, f32)> {
+        let monitor = self.monitor(monitor)?;
+        let (width, height) = (
+            monitor.width / monitor.scale,
+            monitor.height / monitor.scale,
+        );
+        // Odd transforms are the ones that turn it by a quarter.
+        let size = if monitor.transform % 2 == 0 {
+            (width, height)
+        } else {
+            (height, width)
+        };
+        (size.0 > 0.0 && size.1 > 0.0).then_some(size)
+    }
+
+    /// The windows of a workspace, the last used one at the end.
+    pub(crate) fn windows_on(&self, monitor: &str, workspace: i32) -> Vec<PlacedWindow<'_>> {
+        let Some(monitor) = self.monitor(monitor) else {
+            return Vec::new();
+        };
         let mut clients: Vec<&Client> = self
             .clients
             .iter()
-            .filter(|client| client.workspace.id == workspace)
+            .filter(|client| client.workspace.id == workspace && !client.hidden)
             .collect();
-        clients.sort_by_key(|client| client.focus_order);
+        clients.sort_by_key(|client| Reverse(client.focus_order));
         clients
             .into_iter()
-            .filter_map(|client| {
-                Some(WindowInfo {
-                    name: window_name(&client.title, &client.class)?,
-                    class: &client.class,
-                    icon: client.icon.as_deref(),
-                })
+            .map(|client| PlacedWindow {
+                address: &client.address,
+                icon: client.icon.as_deref(),
+                x: client.at.0 - monitor.x,
+                y: client.at.1 - monitor.y,
+                width: client.size.0,
+                height: client.size.1,
             })
             .collect()
     }
@@ -173,28 +218,6 @@ impl State {
     /// Counts from 1 on every monitor.
     pub(crate) fn desktop_number(workspace: i32) -> i32 {
         (workspace - 1).rem_euclid(DESKTOPS_PER_MONITOR) + 1
-    }
-
-    /// Takes a new title from an event, which is much cheaper than reading everything again.
-    /// Returns whether it changed.
-    fn rename_client(&mut self, event: &str) -> bool {
-        let Some((address, title)) = event
-            .strip_prefix("windowtitlev2>>")
-            .and_then(|data| data.split_once(','))
-        else {
-            return false;
-        };
-        let client = self
-            .clients
-            .iter_mut()
-            .find(|client| client.address.trim_start_matches("0x") == address);
-        match client {
-            Some(client) if client.title != title => {
-                client.title = title.to_owned();
-                true
-            }
-            _ => false,
-        }
     }
 
     /// Whether an event such as `workspacev2>>3,3` can change the state.
@@ -214,27 +237,14 @@ impl State {
     }
 }
 
-/// Some applications put line breaks into their titles, or have none.
-fn window_name<'a>(title: &'a str, class: &'a str) -> Option<&'a str> {
-    [title, class]
-        .into_iter()
-        .find_map(|name| name.lines().map(str::trim).find(|line| !line.is_empty()))
-}
-
 /// Publishes the state on every change until `publish` returns false. The returned sender
 /// switches to the workspaces it receives. Returns `None` outside of Hyprland.
 pub(crate) fn start(
     publish: impl FnMut(State) -> bool + Send + 'static,
 ) -> io::Result<Option<Sender<i32>>> {
-    let (Some(runtime), Some(instance)) = (
-        env::var_os("XDG_RUNTIME_DIR"),
-        env::var_os("HYPRLAND_INSTANCE_SIGNATURE"),
-    ) else {
+    let Some(directory) = socket_directory() else {
         return Ok(None);
     };
-    let directory: PathBuf = [runtime.as_os_str(), "hypr".as_ref(), &instance]
-        .iter()
-        .collect();
 
     let (sender, workspaces) = mpsc::channel();
     let commands = directory.clone();
@@ -263,36 +273,27 @@ fn watch(directory: &Path, mut publish: impl FnMut(State) -> bool) -> io::Result
     let mut icons = AppIcons::new();
     let mut state = State::default();
     let mut is_outdated = true;
-    let mut is_changed = false;
     let mut event = Vec::new();
     loop {
         // One action causes several events, which usually arrive together.
-        if !events.buffer().contains(&b'\n') {
-            if is_outdated {
-                is_outdated = false;
-                match read_state(directory, &mut icons) {
-                    Ok(new) if new != state => {
-                        state = new;
-                        is_changed = true;
+        if is_outdated && !events.buffer().contains(&b'\n') {
+            is_outdated = false;
+            match read_state(directory, &mut icons) {
+                Ok(new) if new != state => {
+                    if !publish(new.clone()) {
+                        return Ok(());
                     }
-                    Ok(_) => {}
-                    Err(error) => eprintln!("rillway: could not read the desktops: {error}"),
+                    state = new;
                 }
-            }
-            if is_changed {
-                is_changed = false;
-                if !publish(state.clone()) {
-                    return Ok(());
-                }
+                Ok(_) => {}
+                Err(error) => eprintln!("rillway: could not read the desktops: {error}"),
             }
         }
         event.clear();
         if events.read_until(b'\n', &mut event)? == 0 {
             return Ok(());
         }
-        let event = String::from_utf8_lossy(&event);
-        is_changed |= state.rename_client(event.trim_end());
-        is_outdated |= state.is_affected_by(event.trim_end());
+        is_outdated |= state.is_affected_by(String::from_utf8_lossy(&event).trim_end());
     }
 }
 
@@ -315,6 +316,37 @@ fn read_state(directory: &Path, icons: &mut AppIcons) -> io::Result<State> {
         window,
         clients,
     })
+}
+
+/// Returns `None` if Hyprland is not running.
+fn socket_directory() -> Option<PathBuf> {
+    let runtime = env::var_os("XDG_RUNTIME_DIR")?;
+    let instance = env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
+    Some(
+        [runtime.as_os_str(), "hypr".as_ref(), &instance]
+            .iter()
+            .collect(),
+    )
+}
+
+#[derive(Deserialize)]
+struct Privacy {
+    no_screen_share: bool,
+}
+
+/// Whether the user's rules allow pictures of a window. Hyprland would otherwise deliver a
+/// black one with an error message. Asked every time because no event reports a change.
+pub(crate) fn may_capture(window: &str) -> bool {
+    socket_directory().is_some_and(|directory| is_shareable(&directory, window))
+}
+
+/// Windows count as private if Hyprland gives no clear answer.
+fn is_shareable(directory: &Path, window: &str) -> bool {
+    query::<Privacy>(
+        directory,
+        &format!("getprop address:{window} no_screen_share"),
+    )
+    .is_ok_and(|privacy| !privacy.no_screen_share)
 }
 
 fn query<T: DeserializeOwned>(directory: &Path, subject: &str) -> io::Result<T> {
@@ -350,10 +382,10 @@ pub(crate) mod tests {
     use super::*;
 
     const MONITORS: &str = r#"[
-        {"id": 0, "name": "DP-3", "activeWorkspace": {"id": 1, "name": "1"}},
-        {"id": 2, "name": "DP-5", "activeWorkspace": {"id": 13, "name": "13"}},
-        {"id": 3, "name": "HDMI-A-3", "activeWorkspace": {"id": 38, "name": "38"}},
-        {"id": 4, "name": "DP-9", "activeWorkspace": {"id": -1337, "name": "notes"}}
+        {"id": 0, "x": 0, "y": 0, "width": 3840, "height": 2160, "scale": 1.0, "transform": 0, "name": "DP-3", "activeWorkspace": {"id": 1, "name": "1"}},
+        {"id": 2, "x": 3840, "y": 0, "width": 3840, "height": 2160, "scale": 1.0, "transform": 0, "name": "DP-5", "activeWorkspace": {"id": 13, "name": "13"}},
+        {"id": 3, "x": 7680, "y": 0, "width": 3840, "height": 2160, "scale": 2.0, "transform": 1, "name": "HDMI-A-3", "activeWorkspace": {"id": 38, "name": "38"}},
+        {"id": 4, "x": 9000, "y": 0, "width": 3840, "height": 2160, "scale": 1.0, "transform": 0, "name": "DP-9", "activeWorkspace": {"id": -1337, "name": "notes"}}
     ]"#;
     const WORKSPACES: &str = r#"[
         {"id": 1, "windows": 0}, {"id": 12, "windows": 2}, {"id": 20, "windows": 1}
@@ -362,10 +394,14 @@ pub(crate) mod tests {
         r#"{"address": "0x55bb", "monitor": 2, "title": "notes\nmore", "class": "editor"}"#;
 
     const CLIENTS: &str = r#"[
-        {"address": "0x1", "title": "old", "class": "a", "workspace": {"id": 12}, "focusHistoryID": 4},
-        {"address": "0x2", "title": "", "class": "b", "workspace": {"id": 12}, "focusHistoryID": 1},
-        {"address": "0x3", "title": "", "class": "", "workspace": {"id": 12}, "focusHistoryID": 2},
-        {"address": "0x55bb", "title": "notes", "class": "editor", "workspace": {"id": 13}, "focusHistoryID": 0}
+        {"address": "0x1", "class": "a", "workspace": {"id": 12}, "focusHistoryID": 4,
+         "at": [3840, 0], "size": [1920, 2160], "hidden": false},
+        {"address": "0x2", "class": "b", "workspace": {"id": 12}, "focusHistoryID": 1,
+         "at": [5760, 80], "size": [1920, 2080], "hidden": false},
+        {"address": "0x3", "class": "b", "workspace": {"id": 12}, "focusHistoryID": 2,
+         "at": [5760, 80], "size": [1920, 2080], "hidden": true},
+        {"address": "0x55bb", "class": "editor", "workspace": {"id": 13}, "focusHistoryID": 0,
+         "at": [3840, 0], "size": [3840, 2160], "hidden": false}
     ]"#;
 
     pub(crate) fn state() -> State {
@@ -423,13 +459,26 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn windows_are_listed_by_last_use() {
+    fn windows_are_placed_on_their_monitor() {
         let state = state();
-        let names: Vec<_> = state.windows_on(12).iter().map(|w| w.name).collect();
-        assert_eq!(names, ["b", "old"]);
-        assert!(state.windows_on(11).is_empty());
+        let addresses: Vec<_> = state
+            .windows_on("DP-5", 12)
+            .iter()
+            .map(|window| window.address)
+            .collect();
+        assert_eq!(addresses, ["0x1", "0x2"]);
+        let top = &state.windows_on("DP-5", 12)[1];
+        assert_eq!(
+            (top.x, top.y, top.width, top.height),
+            (1920.0, 80.0, 1920.0, 2080.0)
+        );
+        assert!(state.windows_on("DP-5", 11).is_empty());
         assert!(state.is_active(13) && !state.is_active(12));
         assert_eq!([1, 10, 11, 25].map(State::desktop_number), [1, 10, 1, 5]);
+
+        assert_eq!(state.monitor_size("DP-5"), Some((3840.0, 2160.0)));
+        // Scaled and rotated.
+        assert_eq!(state.monitor_size("HDMI-A-3"), Some((1080.0, 1920.0)));
     }
 
     #[test]
@@ -448,8 +497,6 @@ pub(crate) mod tests {
         let events = UnixListener::bind(directory.join(".socket2.sock"))?;
         let requests = UnixListener::bind(directory.join(".socket.sock"))?;
         thread::spawn(move || {
-            let renamed = CLIENTS.replace("old", "new, longer title");
-            let mut clients = CLIENTS;
             for connection in requests.incoming() {
                 let mut connection = connection?;
                 let mut command = String::new();
@@ -458,7 +505,9 @@ pub(crate) mod tests {
                     "j/monitors" => MONITORS,
                     "j/workspaces" => WORKSPACES,
                     "j/activewindow" => "{}",
-                    "j/clients" => std::mem::replace(&mut clients, &renamed),
+                    "j/clients" => CLIENTS,
+                    "j/getprop address:0x1 no_screen_share" => r#"{"no_screen_share": false}"#,
+                    "j/getprop address:0x2 no_screen_share" => r#"{"no_screen_share": true}"#,
                     "dispatch hl.dsp.focus({ workspace = \"12\" })" => "ok",
                     _ => "unknown request",
                 };
@@ -478,14 +527,12 @@ pub(crate) mod tests {
         assert_eq!(first.window, None);
         // Nothing changed, so nothing is published.
         connection.write_all(b"workspacev2>>1,1\n")?;
-        connection.write_all(b"windowtitlev2>>1,new, longer title\n")?;
-        let second = states
-            .recv_timeout(REPLY_TIMEOUT)
-            .map_err(io::Error::other)?;
-        assert_eq!(second.windows_on(12)[1].name, "new, longer title");
         drop(connection);
         watcher.join().expect("the watcher panicked")?;
         assert_eq!(states.try_iter().count(), 0);
+
+        let shareable = ["0x1", "0x2", "0x3"].map(|window| is_shareable(&directory, window));
+        assert_eq!(shareable, [true, false, false]);
 
         switch_to(&directory, 12)?;
         assert!(switch_to(&directory, 99).is_err());

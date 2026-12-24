@@ -1,4 +1,5 @@
 mod apps;
+mod capture;
 mod controls;
 mod focus;
 mod gpu;

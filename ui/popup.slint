@@ -134,7 +134,9 @@ export component PopupFrame inherits Rectangle {
         background: Theme.red;
     }
 
-    // The heavy edge along the cut corner.
+    @children
+
+    // The heavy edge along the cut corner, on top of everything that reaches into it.
     Path {
         x: root.mirrored ? root.width - self.width : 0px;
         y: root.height - self.height;
@@ -147,8 +149,6 @@ export component PopupFrame inherits Rectangle {
             : "M 0 8 L " + root.c + " " + (root.c + 8) + " L " + (root.c + 8) + " " + (root.c + 8) + " L 0 0 Z";
         fill: Theme.red;
     }
-
-    @children
 }
 
 // An overlay without contents yet. The panel shows it for every plate of the bar.

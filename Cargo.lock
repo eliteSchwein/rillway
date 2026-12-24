@@ -3416,6 +3416,7 @@ dependencies = [
 name = "rillway"
 version = "0.1.0"
 dependencies = [
+ "bitflags 2.13.2",
  "calloop 0.14.5",
  "calloop-wayland-source 0.4.2",
  "chrono",
@@ -3425,6 +3426,7 @@ dependencies = [
  "slint-build",
  "smithay-client-toolkit 0.20.0",
  "wayland-client",
+ "wayland-scanner",
  "zbus",
 ]
 
