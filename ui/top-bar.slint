@@ -295,6 +295,12 @@ export component TopBar inherits Window {
     in property <bool> media-can-skip;
     // The title of the open overlay.
     in property <string> open-overlay;
+    // What applications are recording right now.
+    in property <bool> microphone-used;
+    in property <bool> camera-used;
+    in property <bool> screen-used;
+    // How many packages can be updated.
+    in property <int> update-count;
     // The panel only accepts input on the menu, the bell, the desktops, the clock and from `interactive-x` to the right edge;
     // other clicks pass through.
     out property <length> clock-x: clock-area.x;
@@ -309,11 +315,12 @@ export component TopBar inherits Window {
     // The last slanted cell ends further right at the top.
     out property <length> desktops-width: root.desktops-shown > 0 ? root.desktops-shown * 26px + 20px : 0px;
     // The space between the usage section and the right edge.
-    out property <length> usage-margin: 218px;
+    out property <length> usage-margin: 218px + root.activity-width;
     // The middle of the section with the media controls.
     out property <length> media-middle: (root.media-x + root.media-right) / 2;
     callback toggle-apps;
     callback toggle-control-center;
+    callback toggle-activity;
     callback toggle-system;
     callback toggle-calendar;
     callback toggle-notifications;
@@ -380,9 +387,22 @@ export component TopBar inherits Window {
         delay: root.window-shown && !root.window-switching ? 160ms : 0ms;
     }
 
-    // From right to left: status, usage, tray, media. A divider with its margins takes
+    // The last section only exists while there is something to tell. The others make room.
+    private property <int> recordings: (root.microphone-used ? 1 : 0) + (root.camera-used ? 1 : 0) + (root.screen-used ? 1 : 0);
+    private property <length> count-width: ceil(update-label.preferred-width / 1px) * 1px;
+    private property <length> activity-content: root.recordings * 24px + (root.update-count > 0 ? 20px + root.count-width : -10px);
+    private property <length> activity-space: root.activity-content + 50px;
+    private property <bool> activity-shown: root.wide && (root.recordings > 0 || root.update-count > 0)
+        && root.width - 237px - root.activity-space >= root.clock-right;
+    private property <length> activity-width: root.activity-shown ? root.activity-space : 0px;
+    // Where the status section ends.
+    private property <length> status-right: root.width - root.activity-width;
+
+    animate activity-width { duration: Theme.hover-time; easing: ease-out; }
+
+    // From right to left: activity, status, usage, tray, media. A divider with its margins takes
     // 38px, the start of the group 28px. Usage leaves room for a few tray icons.
-    private property <length> usage-right: root.width - 237px;
+    private property <length> usage-right: root.status-right - 237px;
     private property <length> usage-room: root.usage-right - root.clock-right - 28px - (root.tray.length > 0 ? 116px : 0px);
     private property <int> meter-capacity: root.wide ? max(0, floor((root.usage-room + 18px) / 88px)) : 0;
     private property <int> meters: min(2 + root.gpus.length, root.meter-capacity);
@@ -690,10 +710,22 @@ export component TopBar inherits Window {
     if root.wide: SectionHighlight {
         first: root.tray-shown == 0 && root.meters == 0 && !root.media-shown;
         x: root.usage-right + (self.first ? 17px : 10px);
-        width: root.width + 20px - self.x;
+        width: root.status-right + (root.activity-shown ? 22px : 20px) - self.x;
         hovered: status-touch.has-hover || volume-touch.has-hover;
         pointer: (volume-touch.has-hover ? volume-touch.x + volume-touch.mouse-x : status-touch.x + status-touch.mouse-x) - self.x;
         open: root.open-overlay == "CONTROL CENTER";
+    }
+
+    if root.activity-shown: SectionHighlight {
+        x: root.status-right + 2px;
+        width: root.width + 20px - self.x;
+        hovered: activity-touch.has-hover;
+        pointer: activity-touch.x + activity-touch.mouse-x - self.x;
+        open: root.open-overlay == "ACTIVITY";
+    }
+
+    if root.activity-shown: SectionDivider {
+        x: root.status-right - 2px;
     }
 
     if root.meters > 0 && (root.tray-shown > 0 || root.media-shown): SectionDivider {
@@ -867,7 +899,7 @@ export component TopBar inherits Window {
     }
 
     if root.wide: HorizontalLayout {
-        x: root.width - 199px;
+        x: root.status-right - 199px;
         y: 0px;
         width: 196px;
         height: 34px;
@@ -906,7 +938,7 @@ export component TopBar inherits Window {
 
     status-touch := ClickArea {
         x: root.width - root.usage-margin;
-        width: root.usage-margin;
+        width: root.status-right - self.x;
         height: 100%;
         enabled: root.wide;
         accessible-label: "Control center";
@@ -917,7 +949,7 @@ export component TopBar inherits Window {
         // Touchpads send many small steps, so collect them into whole ones.
         private property <length> scrolled;
 
-        x: root.width - 62px;
+        x: root.status-right - 62px;
         width: 62px;
         height: 100%;
         enabled: root.wide;
@@ -931,5 +963,43 @@ export component TopBar inherits Window {
             }
             return EventResult.accept;
         }
+    }
+
+    for symbol[i] in [Icons.microphone, Icons.camera, Icons.screen]: Icon {
+        // How many are shown in front of it.
+        private property <int> slot: (i > 0 && root.microphone-used ? 1 : 0) + (i > 1 && root.camera-used ? 1 : 0);
+
+        x: root.status-right + 34px + self.slot * 24px;
+        y: 10px;
+        visible: root.activity-shown && (i == 0 ? root.microphone-used : i == 1 ? root.camera-used : root.screen-used);
+        commands: symbol;
+        stroke: Theme.red;
+    }
+
+    if root.activity-shown && root.update-count > 0: Icon {
+        x: root.status-right + 34px + root.recordings * 24px;
+        y: 10px;
+        commands: Icons.update;
+        stroke: Theme.cyan;
+    }
+
+    // Also measures the text while it is hidden.
+    update-label := BarText {
+        x: root.status-right + 54px + root.recordings * 24px;
+        height: 34px;
+        visible: root.activity-shown && root.update-count > 0;
+        text: root.update-count;
+        color: Theme.text;
+        font-size: 15px;
+    }
+
+    activity-touch := ClickArea {
+        x: root.status-right;
+        width: root.width - self.x;
+        height: 100%;
+        enabled: root.activity-shown;
+        visible: root.activity-shown;
+        accessible-label: "Activity";
+        clicked => { root.toggle-activity(); }
     }
 }

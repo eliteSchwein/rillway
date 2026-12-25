@@ -1,3 +1,5 @@
+mod activity;
+mod activity_ui;
 mod apps;
 mod bluetooth;
 mod bus;
@@ -23,6 +25,7 @@ mod streams;
 mod system;
 mod tray;
 mod tray_ui;
+mod updates;
 mod visualizer;
 
 use std::{error::Error, process::ExitCode, time::Duration};

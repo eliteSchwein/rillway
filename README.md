@@ -17,6 +17,11 @@ On outputs at least 700 pixels wide, the status section on the right shows:
 - Bluetooth: number of open connections, `ON` when there are none, or `OFF`
 - Audio: default output volume, or `MUTE`. Scroll over it to change the volume
 
+While there is something to tell, one more section appears to the right of it. It is left out if there is not enough room:
+
+- red symbols for a microphone, a camera or the screen while an application uses them
+- the number of available package updates
+
 Bluetooth status needs BlueZ and `busctl`; audio needs WirePlumber's `wpctl`. A dash means the status is unavailable.
 
 ## Desktops
@@ -73,6 +78,13 @@ Click the status section or run `rillway control-center`:
 
 Networks need NetworkManager and Bluetooth needs BlueZ. Locking sends the lock signal of `loginctl`, so a lock screen has to be running that reacts to it, such as through `hypridle`.
 
+## Activity
+
+Click the section to the right of the status, or run `rillway activity`:
+
+- In use: every application that records from a microphone, uses a camera, or receives the picture of the screen, and the name of the device. This needs PipeWire and `pw-dump`. Cameras that are used without PipeWire are found, too. Programs that take the picture directly from the compositor instead of the desktop portal, such as `wf-recorder`, are not
+- Updates (Arch Linux): the installed and the available version of each package. This needs `checkupdates` from `pacman-contrib`, and `paru` or `yay` for the AUR. Rillway checks when it starts, every hour, after packages were installed, and with the `CHECK` button. It only looks and never installs anything; the package lists it downloads are kept in `~/.cache/rillway/packages`
+
 ## App launcher
 
 Click the menu icon or run `rillway launcher`, then type to search names, descriptions and keywords. Several words narrow the search down, and abbreviations such as `ffx` work, too. Applications that were started more often come first; the counts are kept in `~/.local/state/rillway/launches.json`.
@@ -89,7 +101,7 @@ Applications come from the desktop entries, including newly installed ones. With
 
 | Command | Effect |
 |---|---|
-| `launcher`, `notifications`, `radio`, `calendar`, `system`, `control-center`, `desktops` | toggle the window on the focused monitor; `open` or `close` can follow |
+| `launcher`, `notifications`, `radio`, `calendar`, `system`, `control-center`, `desktops`, `activity` | toggle the window on the focused monitor; `open` or `close` can follow |
 | `close` | close whichever window is open |
 | `dnd [toggle\|on\|off\|status]` | "do not disturb"; prints the new state |
 | `volume up\|down [percent]`, `volume mute` | default audio output, 5% without a number |

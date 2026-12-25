@@ -20,7 +20,7 @@ Usage: rillway [command]
 Without a command, Rillway starts the bar. The commands control the running one:
 
   launcher | notifications | radio | calendar | system | control-center | desktops
-                      [toggle | open | close]   a window on the focused monitor
+  | activity          [toggle | open | close]   a window on the focused monitor
   close               close whichever window is open
   dnd                 [toggle | on | off | status]
   volume              up [percent] | down [percent] | mute
@@ -48,6 +48,7 @@ pub(crate) enum Window {
     System,
     ControlCenter,
     Desktops,
+    Activity,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -132,6 +133,7 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Command, String> {
         ["system", change @ ..] => window(Window::System, change)?,
         ["control-center", change @ ..] => window(Window::ControlCenter, change)?,
         ["desktops", change @ ..] => window(Window::Desktops, change)?,
+        ["activity", change @ ..] => window(Window::Activity, change)?,
         ["close"] => Command::Panel(PanelCommand::CloseWindow),
         ["dnd"] | ["dnd", "toggle"] => {
             Command::Panel(PanelCommand::DoNotDisturb(Some(Change::Toggle)))

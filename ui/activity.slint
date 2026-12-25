@@ -1,0 +1,294 @@
+import { BarText, Icon, Icons, Tag, Theme } from "common.slint";
+import { SlantedButton } from "controls.slint";
+import { PopupFrame, Unfold } from "popup.slint";
+
+export enum ActivityKind { microphone, camera, screen }
+
+// An application that is recording.
+export struct ActivityRow {
+    kind: ActivityKind,
+    name: string,
+    // What it records.
+    detail: string,
+}
+
+export struct UpdateRow {
+    name: string,
+    installed: string,
+    available: string,
+    is-aur: bool,
+}
+
+component Heading inherits HorizontalLayout {
+    in property <string> text;
+
+    height: 22px;
+    spacing: 8px;
+
+    BarText {
+        text: root.text;
+        color: Theme.red;
+        font-size: 13px;
+        letter-spacing: 1px;
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+
+        Rectangle {
+            height: 1px;
+            background: Theme.outline;
+        }
+    }
+}
+
+component Usage inherits Rectangle {
+    in property <ActivityRow> entry;
+    private property <float> w: self.width / 1px - 1;
+
+    // With the space below it.
+    height: 42px;
+
+    Path {
+        y: 0px;
+        width: 100%;
+        height: 38px;
+        viewbox-width: root.w;
+        viewbox-height: 37;
+        commands: "M 0 0 L " + root.w + " 0 L " + root.w + " 25 L " + (root.w - 12) + " 37 L 0 37 Z";
+        fill: Theme.red-faint;
+        stroke: Theme.red-muted;
+        stroke-width: 1px;
+    }
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 4px;
+        height: 38px;
+        background: Theme.red;
+    }
+
+    Icon {
+        x: 16px;
+        y: 10px;
+        width: 18px;
+        commands: root.entry.kind == ActivityKind.microphone ? Icons.microphone
+            : root.entry.kind == ActivityKind.camera ? Icons.camera
+            : Icons.screen;
+        stroke: Theme.red;
+    }
+
+    BarText {
+        x: 46px;
+        y: 3px;
+        width: root.width - 62px;
+        height: 19px;
+        text: root.entry.name;
+        overflow: elide;
+        color: Theme.text;
+        font-size: 16px;
+    }
+
+    BarText {
+        x: 46px;
+        y: 20px;
+        width: root.width - 62px;
+        height: 14px;
+        text: root.entry.detail;
+        overflow: elide;
+        color: Theme.text-muted;
+        font-size: 12px;
+    }
+}
+
+component Update inherits HorizontalLayout {
+    in property <UpdateRow> entry;
+
+    height: 24px;
+    spacing: 8px;
+
+    BarText {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        text: root.entry.name;
+        overflow: elide;
+        color: Theme.text;
+        font-size: 15px;
+    }
+
+    if root.entry.is-aur: VerticalLayout {
+        alignment: center;
+
+        Tag {
+            text: "AUR";
+            fill: Theme.red-muted;
+        }
+    }
+
+    BarText {
+        width: min(self.preferred-width, 110px);
+        text: root.entry.installed;
+        overflow: elide;
+        horizontal-alignment: right;
+        color: Theme.text-muted;
+        font-size: 13px;
+    }
+
+    VerticalLayout {
+        alignment: center;
+
+        Icon {
+            width: 9px;
+            commands: "M 1 7 L 12.5 7 M 8 2.5 L 12.5 7 L 8 11.5";
+            stroke: Theme.red;
+        }
+    }
+
+    BarText {
+        width: min(self.preferred-width, 110px);
+        text: root.entry.available;
+        overflow: elide;
+        color: Theme.cyan;
+        font-size: 13px;
+    }
+}
+
+// Tells which applications are recording and which packages can be updated.
+export component ActivityWindow inherits Window {
+    in property <float> reveal: 1;
+    in property <[ActivityRow]> usages;
+    // Whether updates can be found on this system.
+    in property <bool> has-updates;
+    in property <[UpdateRow]> updates;
+    in property <bool> checking;
+    // The time of the last check, or empty.
+    in property <string> checked;
+    in property <string> problem;
+    callback check;
+    // A click below the frame.
+    callback dismissed;
+
+    private property <length> usages-height: max(28px, root.usages.length * 42px);
+    private property <length> updates-y: 72px + root.usages-height;
+    private property <length> list-y: root.updates-y + 30px;
+    // Everything except for the list.
+    private property <length> frame-height: root.has-updates ? root.list-y + 48px : root.updates-y + 12px;
+    private property <length> list-height: !root.has-updates ? 0px
+        : clamp(root.updates.length * 24px, 24px, max(24px, root.height - root.frame-height));
+
+    title: "Rillway activity";
+    background: transparent;
+
+    // The window has room for a long list, so the rest of it is empty.
+    TouchArea {
+        clicked => { root.dismissed(); }
+    }
+
+    Unfold {
+        y: 0px;
+        width: 100%;
+        height: min(root.height, root.frame-height + root.list-height);
+        reveal: root.reveal;
+
+        PopupFrame {
+            width: 100%;
+            height: 100%;
+            cut: 16px;
+            popup-title: "ACTIVITY";
+
+            // Keeps clicks on the frame from closing the window.
+            TouchArea { }
+
+            Heading {
+                x: 16px;
+                y: 40px;
+                width: root.width - 32px;
+                text: "IN USE";
+            }
+
+            if root.usages.length == 0: BarText {
+                x: 16px;
+                y: 64px;
+                height: 24px;
+                text: "Nothing is recording";
+                color: Theme.text-muted;
+                font-size: 15px;
+            }
+
+            for usage[i] in root.usages: Usage {
+                x: 16px;
+                y: 66px + i * 42px;
+                width: root.width - 32px;
+                entry: usage;
+            }
+
+            if root.has-updates: Heading {
+                x: 16px;
+                y: root.updates-y;
+                width: root.width - 32px;
+                text: root.updates.length > 0 ? "UPDATES  " + root.updates.length : "UPDATES";
+            }
+
+            if root.has-updates && root.updates.length == 0: BarText {
+                x: 16px;
+                y: root.list-y;
+                height: 24px;
+                text: root.checked != "" ? "Everything is up to date" : root.checking ? "Looking for updates" : "Unknown";
+                color: Theme.text-muted;
+                font-size: 15px;
+            }
+
+            list := Flickable {
+                visible: root.has-updates;
+                x: 16px;
+                y: root.list-y;
+                width: root.width - 32px;
+                height: root.list-height;
+                interactive: false;
+                content-height: root.updates.length * 24px;
+
+                for update[i] in root.updates: Update {
+                    y: i * 24px;
+                    width: list.width;
+                    entry: update;
+                }
+            }
+
+            // Shows the position while there is more than fits.
+            if list.visible && list.content-height > list.height: Rectangle {
+                x: root.width - 9px;
+                y: list.y - list.content-y * list.height / list.content-height;
+                width: 3px;
+                height: list.height * list.height / list.content-height;
+                background: Theme.red;
+            }
+
+            if root.has-updates: BarText {
+                // Kept clear of the cut corner.
+                x: 24px;
+                y: parent.height - 36px;
+                width: root.width - 24px - 116px;
+                height: 22px;
+                text: root.checking ? "CHECKING"
+                    : root.problem != "" ? root.problem
+                    : root.checked != "" ? "CHECKED " + root.checked
+                    : "";
+                overflow: elide;
+                color: root.problem != "" && !root.checking ? Theme.yellow : Theme.text-muted;
+                font-size: 12px;
+                letter-spacing: 1px;
+            }
+
+            if root.has-updates: SlantedButton {
+                x: root.width - 16px - self.width;
+                y: parent.height - 36px;
+                width: 90px;
+                text: "CHECK";
+                enabled: !root.checking;
+                clicked => { root.check(); }
+            }
+        }
+    }
+}

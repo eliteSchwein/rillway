@@ -58,8 +58,9 @@ use wayland_client::{
 };
 
 use crate::{
-    AppLauncher, ControlCenter, Cursor, DesktopOverview, DesktopPreview, NotificationCenter,
-    Overlay, RadioWindow, TopBar, TrayMenu,
+    ActivityWindow, AppLauncher, ControlCenter, Cursor, DesktopOverview, DesktopPreview,
+    NotificationCenter, Overlay, RadioWindow, TopBar, TrayMenu, activity,
+    activity_ui::{self, ActivityView},
     capture::{
         Capture, Progress,
         protocol::{
@@ -82,7 +83,7 @@ use crate::{
     system::{self, Action, Snapshot},
     tray::{self, Request, Update},
     tray_ui::{self, MENU_WIDTH, MenuView},
-    visualizer,
+    updates, visualizer,
 };
 
 const BAR_HEIGHT: u32 = 34;
@@ -90,6 +91,7 @@ pub(crate) const APPS: &str = "APPS";
 pub(crate) const CONTROL_CENTER: &str = "CONTROL CENTER";
 pub(crate) const SYSTEM: &str = "SYSTEM";
 pub(crate) const CALENDAR: &str = "CALENDAR";
+const ACTIVITY: &str = "ACTIVITY";
 const DESKTOPS: &str = "DESKTOPS";
 const NOTIFICATIONS: &str = "NOTIFICATIONS";
 const RADIO: &str = "RADIO";
@@ -257,6 +259,7 @@ impl BarUi {
         };
         self.bar.on_toggle_apps(toggle(APPS));
         self.bar.on_toggle_control_center(toggle(CONTROL_CENTER));
+        self.bar.on_toggle_activity(toggle(ACTIVITY));
         self.bar.on_toggle_system(toggle(SYSTEM));
         self.bar.on_toggle_calendar(toggle(CALENDAR));
         self.bar.on_toggle_notifications(toggle(NOTIFICATIONS));
@@ -295,6 +298,8 @@ struct Ui {
     launcher_window: UiWindow,
     center: ControlCenter,
     center_window: UiWindow,
+    activity: ActivityWindow,
+    activity_window: UiWindow,
 }
 
 impl Ui {
@@ -318,6 +323,8 @@ impl Ui {
         let launcher_window = UiWindow::new(&launcher, &windows)?;
         let center = ControlCenter::new()?;
         let center_window = UiWindow::new(&center, &windows)?;
+        let activity = ActivityWindow::new()?;
+        let activity_window = UiWindow::new(&activity, &windows)?;
         Ok(Self {
             windows,
             overlay,
@@ -336,6 +343,8 @@ impl Ui {
             launcher_window,
             center,
             center_window,
+            activity,
+            activity_window,
         })
     }
 
@@ -424,6 +433,10 @@ impl Ui {
                 emit(&events, UiEvent::Center(event));
             }
         };
+        self.activity.on_dismissed({
+            let events = events.clone();
+            move || emit(&events, UiEvent::ClosePopup)
+        });
         let center = &self.center;
         center.on_toggle_menu({
             let events = events.clone();
@@ -524,6 +537,12 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let (center_updates, center_source) = channel::channel();
     let center_requests = center::start(move |state| center_updates.send(state).is_ok())?;
 
+    let (usages, usage_source) = channel::channel();
+    activity::start(move |current| usages.send(current).is_ok())?;
+    let (found_updates, update_source) = channel::channel();
+    let update_requests = updates::start(move |updates| found_updates.send(updates).is_ok())?;
+    activity_ui::connect(&ui.activity, &update_requests);
+
     let (calls, call_source) = channel::channel();
     if let Err(error) = ipc::start(move |call| calls.send(call).is_ok(), actions.clone()) {
         eprintln!("rillway: commands are unavailable: {error}");
@@ -554,6 +573,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         catalog_requests,
         center: CenterView::default(),
         center_requests,
+        activity: ActivityView::default(),
         // Filled as soon as the event loop reports the outputs.
         bars: Vec::new(),
         next_bar_id: 0,
@@ -645,6 +665,24 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             if let ChannelEvent::Msg(state) = event {
                 panel.center.update(state);
                 panel.show_center();
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
+        .insert_source(usage_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg(usages) = event {
+                panel.activity.usages = usages;
+                panel.show_activity();
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
+        .insert_source(update_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg(updates) = event {
+                panel.activity.updates = Some(updates);
+                panel.show_activity();
             }
         })
         .map_err(|error| error.error)?;
@@ -1022,6 +1060,7 @@ struct Panel {
     catalog_requests: Sender<()>,
     center: CenterView,
     center_requests: Sender<center::Request>,
+    activity: ActivityView,
     bars: Vec<Bar>,
     next_bar_id: u32,
     /// The control center or a tray menu; only one is open at a time.
@@ -1092,6 +1131,7 @@ impl Panel {
             .bar
             .set_media_levels(ModelRc::from(self.levels.clone()));
         self.show_notification_count(&contents.bar);
+        self.activity.show_on_bar(&contents.bar);
         controls::show(&contents.bar, &self.snapshot);
 
         let surface = self.compositor.create_surface(&self.qh);
@@ -1324,6 +1364,7 @@ impl Panel {
         self.ui.radio.set_reveal(visible);
         self.ui.launcher.set_reveal(visible);
         self.ui.center.set_reveal(visible);
+        self.ui.activity.set_reveal(visible);
     }
 
     fn handle_ui_events(&mut self) {
@@ -1435,6 +1476,7 @@ impl Panel {
             RADIO => self.open_radio(bar),
             APPS => self.open_launcher(bar),
             CONTROL_CENTER => self.open_center(bar),
+            ACTIVITY => self.open_activity(bar),
             _ => self.open_overlay(bar, title),
         }
     }
@@ -1451,6 +1493,7 @@ impl Panel {
                     ipc::Window::System => SYSTEM,
                     ipc::Window::ControlCenter => CONTROL_CENTER,
                     ipc::Window::Desktops => DESKTOPS,
+                    ipc::Window::Activity => ACTIVITY,
                 };
                 let is_open = self.overlay == Some(title);
                 if change.apply(is_open) == is_open {
@@ -1538,6 +1581,31 @@ impl Panel {
         // The previous state until the new one arrives.
         self.show_center();
         self.request_center(Some(center::Request::Watch(true)));
+    }
+
+    fn open_activity(&mut self, id: BarId) {
+        let Some(bar) = self.bar(id) else {
+            return;
+        };
+        let (width, height) = activity_ui::SIZE;
+        let height = self.limit_height(bar, height);
+        bar.ui.set_open_overlay(ACTIVITY.into());
+        self.overlay = Some(ACTIVITY);
+        self.open_popup(
+            id,
+            self.ui.activity_window.clone(),
+            (width, height),
+            Placement::Right(0),
+            "rillway-activity",
+        );
+    }
+
+    fn show_activity(&self) {
+        self.activity.show(&self.ui.activity);
+        for bar in &self.bars {
+            self.activity.show_on_bar(&bar.ui);
+            bar.update_input_region(&self.compositor);
+        }
     }
 
     fn show_center(&mut self) {
@@ -2535,6 +2603,100 @@ mod tests {
         history.apply(notifications::Update::Invokable(None), 1);
         history.show(&ui.notifications);
         assert_eq!(clicked_at(160.0), []);
+        Ok(())
+    }
+
+    #[test]
+    fn activity_only_takes_room_while_there_is_any() -> Result<(), Box<dyn Error>> {
+        use activity::{Kind, tests::usage};
+
+        let ui = Ui::new()?;
+        let bar = ui.new_bar()?;
+        let (sender, events) = mpsc::channel();
+        bar.connect(BAR, &sender);
+        let window = &bar.window.window;
+        let mut view = ActivityView::default();
+        // Returns where the group on the right starts, and what the right edge opens.
+        let measure = |view: &ActivityView, width| {
+            view.show_on_bar(&bar.bar);
+            render(window, width, BAR_HEIGHT);
+            settle(window);
+            let start = bar.bar.get_interactive_x();
+            click(window, width as f32 - 10.0, 17.0);
+            (start, events.try_iter().collect::<Vec<_>>())
+        };
+        let opens = |title| vec![UiEvent::ToggleOverlay(BAR, title)];
+
+        let (empty, opened) = measure(&view, 1600);
+        assert_eq!(opened, opens(CONTROL_CENTER));
+        view.usages = vec![usage(Kind::Screen, "Browser", "")];
+        let (one, opened) = measure(&view, 1600);
+        assert_eq!((empty - one, opened), (64.0, opens(ACTIVITY)));
+        view.usages
+            .push(usage(Kind::Microphone, "Discord", "Microphone"));
+        let (two, _) = measure(&view, 1600);
+        assert_eq!(one - two, 24.0);
+        view.updates = Some(updates::Updates {
+            official: vec![updates::tests::package("linux")],
+            ..Default::default()
+        });
+        let (all, _) = measure(&view, 1600);
+        assert!(all < two);
+        // Never covers the clock.
+        for width in [700, 900, 1024] {
+            let (start, _) = measure(&view, width);
+            assert!(start >= bar.bar.get_clock_x() + bar.bar.get_clock_width());
+        }
+        view = ActivityView::default();
+        assert_eq!(measure(&view, 1600), (empty, opens(CONTROL_CENTER)));
+        Ok(())
+    }
+
+    #[test]
+    fn activity_window_fits_its_contents() -> Result<(), Box<dyn Error>> {
+        use activity::{Kind, tests::usage};
+
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
+        let (requests, checks) = mpsc::channel();
+        activity_ui::connect(&ui.activity, &requests);
+        let (width, height) = activity_ui::SIZE;
+        let window = &ui.activity_window.window;
+        // The height of everything that is visible.
+        let shown = |view: &ActivityView| {
+            view.show(&ui.activity);
+            let pixels = render(window, width, height);
+            let rows = pixels.chunks(width as usize);
+            rows.filter(|row| row[200].alpha > 0).count() as u32
+        };
+
+        let mut view = ActivityView::default();
+        let without_updates = shown(&view);
+        assert!(without_updates < 130, "{without_updates}");
+        view.usages = vec![usage(Kind::Microphone, "Discord", "Microphone")];
+        view.updates = Some(updates::Updates::default());
+        let up_to_date = shown(&view);
+        assert!(up_to_date > without_updates && up_to_date < height / 2);
+        click(window, 400.0, up_to_date as f32 - 25.0);
+        assert_eq!(checks.try_iter().count(), 1);
+        // One check at a time is enough.
+        view.updates = Some(updates::Updates {
+            is_checking: true,
+            ..Default::default()
+        });
+        shown(&view);
+        click(window, 400.0, up_to_date as f32 - 25.0);
+        assert_eq!(checks.try_iter().count(), 0);
+        assert_eq!(events.try_iter().count(), 0);
+        click(window, 200.0, height as f32 - 10.0);
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [UiEvent::ClosePopup]);
+
+        view.updates = Some(updates::Updates {
+            official: vec![updates::tests::package("linux"); 80],
+            ..Default::default()
+        });
+        assert_eq!(shown(&view), height);
         Ok(())
     }
 
