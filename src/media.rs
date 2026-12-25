@@ -32,6 +32,11 @@ const APPLICATION: &str = "org.mpris.MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 /// Players often change several properties at once.
+/// These accept a volume, but their sound streams do not follow it. They play the sound of web
+/// pages, each of which has its own volume.
+const BROWSERS: [&str; 7] = [
+    "firefox", "chromium", "chrome", "brave", "vivaldi", "opera", "msedge",
+];
 const REFRESH_DELAY: Duration = Duration::from_millis(50);
 /// Players do not announce that the position moves on.
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
@@ -65,8 +70,10 @@ pub(crate) struct Media {
     pub(crate) repeat: Option<Repeat>,
     /// The process that provides the player.
     process: Option<u32>,
-    /// `None` while the player has no sound, or nobody watches.
-    pub(crate) volume: Option<Volume>,
+    /// The volume inside the player in percent, or `None` if it cannot be changed from outside.
+    own_volume: Option<i32>,
+    /// The volume of its sound. `None` while the player has no sound, or nobody watches.
+    pub(crate) stream: Option<Volume>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -92,6 +99,19 @@ impl Repeat {
             Self::All => "Track",
             Self::Track => "None",
         }
+    }
+}
+
+impl Media {
+    /// In percent.
+    pub(crate) fn volume(&self) -> Option<i32> {
+        self.own_volume
+            .or_else(|| self.stream.as_ref().map(|stream| stream.percent))
+    }
+
+    /// `None` if it cannot be muted. Players have no common way to do that themselves.
+    pub(crate) fn muted(&self) -> Option<bool> {
+        self.stream.as_ref().map(|stream| stream.muted)
     }
 }
 
@@ -267,14 +287,23 @@ fn perform(connection: &Connection, players: &Players, request: &Request) -> zbu
         Request::CycleRepeat => media.repeat.map_or(Ok(()), |repeat| {
             set(connection, media, "LoopStatus", repeat.next().into())
         }),
-        Request::SetVolume(percent) => media
-            .volume
-            .as_ref()
-            .map_or(Ok(()), |volume| Ok(volume.set(*percent)?)),
+        Request::SetVolume(percent) => match (media.own_volume, &media.stream) {
+            (Some(_), stream) => {
+                let share = f64::from((*percent).clamp(0, 100)) / 100.0;
+                set(connection, media, "Volume", share.into())?;
+                // Makes it audible again, as for all other volumes.
+                match stream {
+                    Some(stream) if stream.muted => Ok(stream.toggle_mute()?),
+                    _ => Ok(()),
+                }
+            }
+            (None, Some(stream)) => Ok(stream.set(*percent)?),
+            (None, None) => Ok(()),
+        },
         Request::ToggleMute => media
-            .volume
+            .stream
             .as_ref()
-            .map_or(Ok(()), |volume| Ok(volume.toggle_mute()?)),
+            .map_or(Ok(()), |stream| Ok(stream.toggle_mute()?)),
         Request::Select(_) | Request::Watch(_) | Request::Refresh => Ok(()),
     }
 }
@@ -379,7 +408,7 @@ impl Reader {
             let streams = streams::list();
             let processes: Vec<u32> = list.iter().filter_map(|media| media.process).collect();
             for media in &mut list {
-                media.volume = media
+                media.stream = media
                     .process
                     .and_then(|process| streams::volume_of(process, &processes, &streams));
             }
@@ -465,6 +494,14 @@ fn parse(
     let repeat = properties
         .get("LoopStatus")
         .and_then(|status| Repeat::parse(<&str>::try_from(status).ok()?));
+    let is_browser = BROWSERS
+        .iter()
+        .any(|browser| player.trim_start_matches(PREFIX).starts_with(browser));
+    let own_volume = properties
+        .get("Volume")
+        .and_then(|volume| f64::try_from(volume).ok())
+        .filter(|volume| volume.is_finite() && !is_browser)
+        .map(|volume| (volume * 100.0).round() as i32);
     let artists: Vec<String> = metadata
         .remove("xesam:artist")
         .and_then(|artists| artists.try_into().ok())
@@ -488,7 +525,8 @@ fn parse(
         shuffle,
         repeat,
         process: None,
-        volume: None,
+        own_volume,
+        stream: None,
         artist: artists
             .into_iter()
             .filter(|artist| !artist.is_empty())
@@ -657,7 +695,8 @@ pub(crate) mod tests {
             shuffle: None,
             repeat: Some(Repeat::Off),
             process: None,
-            volume: Some(streams::tests::volume(40)),
+            own_volume: None,
+            stream: Some(streams::tests::volume(40)),
         }
     }
 
@@ -792,5 +831,20 @@ pub(crate) mod tests {
             players.selected = selected;
             assert_eq!(players.audible(), None);
         }
+    }
+
+    #[test]
+    fn players_control_their_own_volume_unless_they_are_browsers() {
+        let read = |player: &str, volume: Option<Value<'_>>| {
+            let mut properties = properties("Playing", "Title", Value::from(1_i64));
+            properties.extend(volume.map(|volume| ("Volume".to_owned(), owned(volume))));
+            let mut media = parse(format!("{PREFIX}{player}"), "Name".into(), properties).unwrap();
+            media.stream = Some(streams::tests::volume(40));
+            media.volume()
+        };
+        assert_eq!(read("tauon", Some(0.57.into())), Some(57));
+        assert_eq!(read("tauon", Some(f64::NAN.into())), Some(40));
+        assert_eq!(read("tauon", None), Some(40));
+        assert_eq!(read("firefox.instance_1_2", Some(1.0.into())), Some(40));
     }
 }

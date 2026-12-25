@@ -275,6 +275,7 @@ export component RadioWindow inherits Window {
     in property <bool> repeat-track;
     in property <bool> has-volume;
     in property <int> volume;
+    in property <bool> can-mute;
     in property <bool> muted;
     in property <float> reveal: 1;
     callback toggle;
@@ -549,7 +550,7 @@ export component RadioWindow inherits Window {
                 y: 352px;
                 width: 26px;
                 height: 28px;
-                enabled: root.has-volume;
+                enabled: root.can-mute;
                 accessible-label: "Mute";
                 clicked => { root.toggle-mute(); }
             }

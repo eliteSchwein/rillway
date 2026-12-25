@@ -90,11 +90,10 @@ pub(crate) fn show(radio: &RadioWindow, players: &Players) {
         ("", album) => album.into(),
         (artist, album) => format!("{artist}  /  {album}").into(),
     });
-    radio.set_has_volume(media.volume.is_some());
-    if let Some(volume) = &media.volume {
-        radio.set_volume(volume.percent);
-        radio.set_muted(volume.muted);
-    }
+    radio.set_has_volume(media.volume().is_some());
+    radio.set_volume(media.volume().unwrap_or_default());
+    radio.set_can_mute(media.muted().is_some());
+    radio.set_muted(media.muted().unwrap_or_default());
     radio.set_can_toggle(media.can_toggle);
     radio.set_can_go_back(media.can_go_back);
     radio.set_can_skip(media.can_skip);

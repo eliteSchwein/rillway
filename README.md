@@ -58,7 +58,7 @@ Click the visualizer or the title to open the radio, where every player is a sta
 
 - the cover, and next to it the title and artist in front of a large visualizer; a slider for the position; live streams show `LIVE` instead of their length
 - shuffle, previous, play or pause, next and repeat, as far as the player supports them
-- the volume of the player itself, through `pactl`; a click on the speaker mutes it. It is unavailable while the player has no sound
+- the volume inside the player, so that both always show the same. For browsers and players that do not offer this, it is the volume of their sound, through `pactl`, which is unavailable while they have none. A click on the speaker mutes the sound
 - all running players; choosing one, in the list or on the dial, only changes which one is shown and controlled. All of them keep playing
 
 Covers with an `https` address, as sent by streaming services, are downloaded with `curl` while the radio is open. The section is left out if there is not enough room next to the tray.

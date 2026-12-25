@@ -2908,7 +2908,7 @@ mod tests {
         assert_eq!(clicked(217.0, 366.0).last(), Some(&Request::SetVolume(50)));
         assert_eq!(clicked(23.0, 366.0), [Request::ToggleMute]);
         // Players without sound have no volume.
-        players.list[0].volume = None;
+        players.list[0].stream = None;
         radio::show(&ui.radio, &players);
         assert_eq!(clicked(217.0, 366.0), []);
         assert_eq!(clicked(23.0, 366.0), []);
