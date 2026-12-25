@@ -59,7 +59,7 @@ use wayland_client::{
 
 use crate::{
     ActivityWindow, AppLauncher, ControlCenter, Cursor, DesktopOverview, DesktopPreview,
-    NotificationCenter, Overlay, RadioWindow, TopBar, TrayMenu, activity,
+    NotificationCenter, Overlay, RadioWindow, SystemWindow, TopBar, TrayMenu, activity,
     activity_ui::{self, ActivityView},
     capture::{
         Capture, Progress,
@@ -76,6 +76,8 @@ use crate::{
     ipc::{self, Call, MediaKey, PanelCommand},
     launcher::{self, Key as LauncherKey, Launcher},
     media::{self, Artwork, Players},
+    monitor::{self, Report},
+    monitor_ui,
     notifications::{self, History, Key},
     preview::{OverviewView, Picture, PreviewView, Tile},
     radio,
@@ -300,6 +302,8 @@ struct Ui {
     center_window: UiWindow,
     activity: ActivityWindow,
     activity_window: UiWindow,
+    system: SystemWindow,
+    system_window: UiWindow,
 }
 
 impl Ui {
@@ -325,6 +329,8 @@ impl Ui {
         let center_window = UiWindow::new(&center, &windows)?;
         let activity = ActivityWindow::new()?;
         let activity_window = UiWindow::new(&activity, &windows)?;
+        let system = SystemWindow::new()?;
+        let system_window = UiWindow::new(&system, &windows)?;
         Ok(Self {
             windows,
             overlay,
@@ -345,6 +351,8 @@ impl Ui {
             center_window,
             activity,
             activity_window,
+            system,
+            system_window,
         })
     }
 
@@ -433,6 +441,10 @@ impl Ui {
                 emit(&events, UiEvent::Center(event));
             }
         };
+        self.system.on_dismissed({
+            let events = events.clone();
+            move || emit(&events, UiEvent::ClosePopup)
+        });
         self.activity.on_dismissed({
             let events = events.clone();
             move || emit(&events, UiEvent::ClosePopup)
@@ -551,6 +563,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let update_requests = updates::start(move |updates| found_updates.send(updates).is_ok())?;
     activity_ui::connect(&ui.activity, &update_requests);
 
+    let (reports, report_source) = channel::channel();
+    let monitor = monitor::start(move |report| reports.send(report).is_ok())?;
+
     let (calls, call_source) = channel::channel();
     if let Err(error) = ipc::start(move |call| calls.send(call).is_ok(), actions.clone()) {
         eprintln!("rillway: commands are unavailable: {error}");
@@ -583,6 +598,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         center: CenterView::default(),
         center_requests,
         activity: ActivityView::default(),
+        monitor,
+        report: Report::default(),
         // Filled as soon as the event loop reports the outputs.
         bars: Vec::new(),
         next_bar_id: 0,
@@ -680,6 +697,15 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         .map_err(|error| error.error)?;
     event_loop
         .handle()
+        .insert_source(report_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg(report) = event {
+                panel.report = report;
+                panel.show_system();
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
         .insert_source(usage_source, |event, _, panel: &mut Panel| {
             if let ChannelEvent::Msg(usages) = event {
                 panel.activity.usages = usages;
@@ -760,6 +786,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
                 panel.status.show(&bar.ui);
                 // The date does not always have the same width.
                 bar.update_input_region(&panel.compositor);
+            }
+            if panel.overlay == Some(SYSTEM) {
+                monitor_ui::show_status(&panel.ui.system, &panel.status);
             }
             next_update = now + Duration::from_secs(1);
         }
@@ -1071,6 +1100,10 @@ struct Panel {
     center: CenterView,
     center_requests: Sender<center::Request>,
     activity: ActivityView,
+    /// Starts and stops the measurements for the system window.
+    monitor: Sender<bool>,
+    /// The latest one.
+    report: Report,
     bars: Vec<Bar>,
     next_bar_id: u32,
     /// The control center or a tray menu; only one is open at a time.
@@ -1377,6 +1410,7 @@ impl Panel {
         self.ui.launcher.set_reveal(visible);
         self.ui.center.set_reveal(visible);
         self.ui.activity.set_reveal(visible);
+        self.ui.system.set_reveal(visible);
     }
 
     fn handle_ui_events(&mut self) {
@@ -1489,6 +1523,7 @@ impl Panel {
             APPS => self.open_launcher(bar),
             CONTROL_CENTER => self.open_center(bar),
             ACTIVITY => self.open_activity(bar),
+            SYSTEM => self.open_system(bar),
             _ => self.open_overlay(bar, title),
         }
     }
@@ -1612,6 +1647,40 @@ impl Panel {
         );
     }
 
+    fn open_system(&mut self, id: BarId) {
+        let Some(bar) = self.bar(id) else {
+            return;
+        };
+        let (width, height) = monitor_ui::SIZE;
+        let height = self.limit_height(bar, height);
+        let right = bar.ui.get_usage_margin() as i32;
+        bar.ui.set_open_overlay(SYSTEM.into());
+        self.overlay = Some(SYSTEM);
+        self.open_popup(
+            id,
+            self.ui.system_window.clone(),
+            (width, height),
+            Placement::Right(right),
+            "rillway-system",
+        );
+        // The previous measurements until the new ones arrive.
+        self.show_system();
+        self.watch_system(true);
+    }
+
+    fn show_system(&self) {
+        if self.overlay == Some(SYSTEM) {
+            monitor_ui::show_status(&self.ui.system, &self.status);
+            monitor_ui::show(&self.ui.system, &self.report, &self.snapshot.gpus);
+        }
+    }
+
+    fn watch_system(&self, is_watched: bool) {
+        if self.monitor.send(is_watched).is_err() {
+            eprintln!("rillway: the system monitor has stopped");
+        }
+    }
+
     fn show_activity(&self) {
         self.activity.show(&self.ui.activity);
         for bar in &self.bars {
@@ -1678,7 +1747,6 @@ impl Panel {
         };
         let placement = match title {
             CALENDAR => Placement::Center,
-            SYSTEM => Placement::Right(bar.ui.get_usage_margin() as i32),
             _ => Placement::Right(0),
         };
         bar.ui.set_open_overlay(title.into());
@@ -1997,6 +2065,7 @@ impl Panel {
         self.menu = None;
         match self.overlay.take() {
             Some(RADIO) => self.request_media(media::Request::Watch(false)),
+            Some(SYSTEM) => self.watch_system(false),
             Some(CONTROL_CENTER) => {
                 self.center.close();
                 self.request_center(Some(center::Request::Watch(false)));
@@ -2660,6 +2729,54 @@ mod tests {
         }
         view = ActivityView::default();
         assert_eq!(measure(&view, 1600), (empty, opens(CONTROL_CENTER)));
+        Ok(())
+    }
+
+    #[test]
+    fn system_window_fits_its_contents() -> Result<(), Box<dyn Error>> {
+        use crate::{
+            gpu::{Details, Usage},
+            monitor::{Drive, Memory},
+        };
+
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
+        let (width, height) = monitor_ui::SIZE;
+        let window = &ui.system_window.window;
+        // The height of everything that is visible.
+        let shown = |report: &Report| {
+            monitor_ui::show(&ui.system, report, &[Usage::Percent(120), Usage::Asleep]);
+            // The first drawing only finds out how high the contents are.
+            render(window, width, height);
+            let pixels = render(window, width, height);
+            let rows = pixels.chunks(width as usize);
+            rows.filter(|row| row[200].alpha > 0).count() as u32
+        };
+        let mut report = Report::default();
+        monitor_ui::show_status(&ui.system, &Status::default());
+        let empty = shown(&report);
+        assert!(empty > 100 && empty < height / 2, "{empty}");
+        report.gpus = vec![
+            Details {
+                memory: Some(Memory { used: 1, total: 2 }),
+                ..Details::default()
+            },
+            Details::default(),
+        ];
+        let with_gpus = shown(&report);
+        assert!(with_gpus > empty);
+        assert_eq!(events.try_iter().count(), 0);
+        click(window, 200.0, height as f32 - 10.0);
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [UiEvent::ClosePopup]);
+
+        let drive = |index| Drive {
+            path: format!("/mnt/{index}"),
+            used: 1,
+            available: 1,
+        };
+        report.drives = (0..60).map(drive).collect();
+        assert_eq!(shown(&report), height);
         Ok(())
     }
 

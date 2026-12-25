@@ -1,0 +1,409 @@
+import { BarText, Icon, Theme } from "common.slint";
+import { SlantedBar } from "controls.slint";
+import { PopupFrame, Unfold } from "popup.slint";
+
+export struct SystemGpu {
+    name: string,
+    reading: string,
+    percent: int,
+    detail: string,
+    has-memory: bool,
+    memory-percent: int,
+    memory: string,
+}
+
+export struct SystemDrive {
+    name: string,
+    percent: int,
+    free: string,
+}
+
+export struct SystemConnection {
+    name: string,
+    down: string,
+    up: string,
+}
+
+export struct SystemProgram {
+    name: string,
+    cpu: string,
+    memory: string,
+}
+
+global Levels {
+    // Matches the usage lines of the bar.
+    pure public function tint(percent: int) -> color {
+        return percent >= 85 ? Theme.yellow : Theme.cyan;
+    }
+}
+
+component Heading inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> note;
+
+    height: 22px;
+    spacing: 8px;
+
+    BarText {
+        text: root.text;
+        color: Theme.red;
+        font-size: 13px;
+        letter-spacing: 1px;
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+
+        Rectangle {
+            height: 1px;
+            background: Theme.outline;
+        }
+    }
+
+    if root.note != "": BarText {
+        text: root.note;
+        color: Theme.text-muted;
+        font-size: 13px;
+        letter-spacing: 1px;
+    }
+}
+
+// A name, a bar and a value.
+component Usage inherits HorizontalLayout {
+    in property <string> name;
+    in property <int> percent;
+    in property <string> detail;
+
+    height: 24px;
+    spacing: 10px;
+
+    BarText {
+        width: 104px;
+        text: root.name;
+        overflow: elide;
+        color: Theme.text;
+        font-size: 15px;
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+
+        SlantedBar {
+            value: root.percent / 100;
+            tint: Levels.tint(root.percent);
+        }
+    }
+
+    BarText {
+        width: 36px;
+        horizontal-alignment: right;
+        text: root.percent + "%";
+        color: Levels.tint(root.percent);
+        font-size: 15px;
+    }
+
+    BarText {
+        width: 104px;
+        horizontal-alignment: right;
+        text: root.detail;
+        color: Theme.text-muted;
+        font-size: 13px;
+    }
+}
+
+component Speed inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> is-up;
+
+    spacing: 6px;
+
+    VerticalLayout {
+        alignment: center;
+
+        Icon {
+            width: 10px;
+            commands: root.is-up ? "M 7 13 L 7 1.5 M 2.5 6 L 7 1.5 L 11.5 6" : "M 7 1 L 7 12.5 M 2.5 8 L 7 12.5 L 11.5 8";
+            stroke: root.is-up ? Theme.red : Theme.cyan;
+        }
+    }
+
+    BarText {
+        width: 66px;
+        horizontal-alignment: right;
+        text: root.text;
+        color: Theme.text;
+        font-size: 15px;
+    }
+}
+
+// Tells how busy the computer is, and what keeps it busy.
+export component SystemWindow inherits Window {
+    in property <float> reveal: 1;
+    in property <string> processor;
+    in property <int> cpu-percent;
+    in property <string> cpu-detail;
+    // The usage in each of the last seconds, the latest at the end.
+    in property <[int]> history;
+    in property <[int]> cores;
+    in property <int> memory-percent;
+    in property <string> memory-detail;
+    in property <bool> has-swap;
+    in property <int> swap-percent;
+    in property <string> swap-detail;
+    in property <[SystemGpu]> gpus;
+    in property <[SystemDrive]> drives;
+    in property <[SystemConnection]> connections;
+    in property <[SystemProgram]> programs;
+    in property <string> uptime;
+    // A click below the frame.
+    callback dismissed;
+
+    title: "Rillway system";
+    background: transparent;
+
+    // The window has room for many drives, so the rest of it is empty.
+    TouchArea {
+        clicked => { root.dismissed(); }
+    }
+
+    Unfold {
+        y: 0px;
+        width: 100%;
+        height: min(root.height, contents.preferred-height + 58px);
+        reveal: root.reveal;
+
+        PopupFrame {
+            width: 100%;
+            height: 100%;
+            cut: 16px;
+            popup-title: "SYSTEM";
+
+            // Keeps clicks on the frame from closing the window.
+            TouchArea { }
+
+            list := Flickable {
+                x: 16px;
+                y: 38px;
+                width: root.width - 32px;
+                height: parent.height - 58px;
+                content-width: self.width;
+                content-height: contents.preferred-height;
+                interactive: false;
+
+                contents := VerticalLayout {
+                    width: list.width;
+                    alignment: start;
+                    spacing: 8px;
+
+                    VerticalLayout {
+                        Heading {
+                            text: "PROCESSOR";
+                            note: root.processor;
+                        }
+
+                        Rectangle {
+                            height: 36px;
+
+                            BarText {
+                                x: 0px;
+                                height: 100%;
+                                text: root.cpu-percent + "%";
+                                color: Levels.tint(root.cpu-percent);
+                                font-size: 34px;
+                            }
+
+                            BarText {
+                                x: parent.width - self.width;
+                                height: 100%;
+                                text: root.cpu-detail;
+                                color: Theme.text;
+                                font-size: 16px;
+                            }
+                        }
+
+                        Rectangle {
+                            height: 48px;
+
+                            for percent[second] in root.history: Rectangle {
+                                x: second * 7px;
+                                y: parent.height - self.height;
+                                width: 5px;
+                                height: max(1px, percent / 100 * parent.height);
+                                background: Levels.tint(percent).with-alpha(70%);
+                            }
+                        }
+
+                        // One for each core.
+                        Rectangle {
+                            private property <length> pitch: self.width / max(1, root.cores.length);
+
+                            height: 30px;
+
+                            for percent[core] in root.cores: Rectangle {
+                                x: round(core * parent.pitch / 1px) * 1px;
+                                y: 8px;
+                                width: max(1px, floor(parent.pitch / 1px) * 1px - 3px);
+                                height: 18px;
+                                background: Theme.red-faint;
+
+                                Rectangle {
+                                    y: parent.height - self.height;
+                                    height: percent / 100 * parent.height;
+                                    background: percent >= 85 ? Theme.yellow : Theme.red;
+                                }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        Heading { text: "MEMORY"; }
+
+                        Usage {
+                            name: "RAM";
+                            percent: root.memory-percent;
+                            detail: root.memory-detail;
+                        }
+
+                        if root.has-swap: Usage {
+                            name: "Swap";
+                            percent: root.swap-percent;
+                            detail: root.swap-detail;
+                        }
+                    }
+
+                    if root.gpus.length > 0: VerticalLayout {
+                        Heading { text: "GRAPHICS"; }
+
+                        for gpu in root.gpus: VerticalLayout {
+                            HorizontalLayout {
+                                height: 24px;
+                                spacing: 12px;
+
+                                BarText {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: gpu.name;
+                                    overflow: elide;
+                                    color: Theme.text;
+                                    font-size: 15px;
+                                }
+
+                                BarText {
+                                    text: gpu.detail;
+                                    color: Theme.text-muted;
+                                    font-size: 13px;
+                                }
+
+                                BarText {
+                                    width: 40px;
+                                    horizontal-alignment: right;
+                                    text: gpu.reading;
+                                    color: gpu.reading == "OFF" ? Theme.text-muted : Levels.tint(gpu.percent);
+                                    font-size: 15px;
+                                }
+                            }
+
+                            VerticalLayout {
+                                padding-bottom: 4px;
+
+                                SlantedBar {
+                                    value: gpu.percent / 100;
+                                    tint: Levels.tint(gpu.percent);
+                                }
+                            }
+
+                            if gpu.has-memory: Usage {
+                                name: "Memory";
+                                percent: gpu.memory-percent;
+                                detail: gpu.memory;
+                            }
+                        }
+                    }
+
+                    if root.drives.length > 0: VerticalLayout {
+                        Heading { text: "DRIVES"; }
+
+                        for drive in root.drives: Usage {
+                            name: drive.name;
+                            percent: drive.percent;
+                            detail: drive.free;
+                        }
+                    }
+
+                    if root.connections.length > 0: VerticalLayout {
+                        Heading { text: "NETWORK"; }
+
+                        for connection in root.connections: HorizontalLayout {
+                            height: 24px;
+                            spacing: 12px;
+
+                            BarText {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                text: connection.name;
+                                overflow: elide;
+                                color: Theme.text;
+                                font-size: 15px;
+                            }
+
+                            Speed { text: connection.down; }
+
+                            Speed {
+                                text: connection.up;
+                                is-up: true;
+                            }
+                        }
+                    }
+
+                    if root.programs.length > 0: VerticalLayout {
+                        Heading {
+                            text: "BUSIEST PROGRAMS";
+                            note: "UP " + root.uptime;
+                        }
+
+                        for program in root.programs: HorizontalLayout {
+                            height: 22px;
+                            spacing: 12px;
+
+                            BarText {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                text: program.name;
+                                overflow: elide;
+                                color: Theme.text;
+                                font-size: 15px;
+                            }
+
+                            BarText {
+                                width: 80px;
+                                horizontal-alignment: right;
+                                text: program.memory;
+                                color: Theme.text-muted;
+                                font-size: 13px;
+                            }
+
+                            BarText {
+                                width: 56px;
+                                horizontal-alignment: right;
+                                text: program.cpu;
+                                color: Theme.cyan;
+                                font-size: 15px;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Shows the position while there is more than fits.
+            if list.content-height > list.height + 1px: Rectangle {
+                x: root.width - 9px;
+                y: list.y - list.content-y * list.height / list.content-height;
+                width: 3px;
+                height: list.height * list.height / list.content-height;
+                background: Theme.red;
+            }
+        }
+    }
+}

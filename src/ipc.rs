@@ -256,6 +256,8 @@ fn listen(path: &Path) -> io::Result<UnixListener> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     fn read(command: &str) -> Result<Command, String> {
@@ -310,7 +312,12 @@ mod tests {
         let first = listen(&path)?;
         assert!(listen(&path).is_err());
         drop(first);
-        assert!(listen(&path).is_ok());
+        // Programs that other tests start keep a copy of the socket until they run.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while listen(&path).is_err() {
+            assert!(Instant::now() < deadline, "the socket is still in use");
+            thread::sleep(Duration::from_millis(5));
+        }
         fs::remove_file(path)
     }
 }

@@ -15,6 +15,8 @@ mod ipc;
 mod launcher;
 mod media;
 mod models;
+mod monitor;
+mod monitor_ui;
 mod network;
 mod notifications;
 mod panel;

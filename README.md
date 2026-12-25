@@ -78,6 +78,19 @@ Click the status section or run `rillway control-center`:
 
 Networks need NetworkManager and Bluetooth needs BlueZ. Locking sends the lock signal of `loginctl`, so a lock screen has to be running that reacts to it, such as through `hypridle`.
 
+## System
+
+Click the usage lines or run `rillway system` to see how busy the computer is:
+
+- Processor: the usage in each of the last 61 seconds and of every core, the temperature and the clock of the fastest core
+- Memory: RAM and swap
+- Graphics: the usage of each card, and its temperature, power and memory as far as the driver reports them
+- Drives: how full each one is, without the boot partition
+- Network: the current speed of each physical connection
+- The five programs that use the processor the most. All processes of a program count together, and 100% are all cores
+
+Except for the usage of the processor, these are only measured while the window is open.
+
 ## Activity
 
 Click the section to the right of the status, or run `rillway activity`:
@@ -120,7 +133,7 @@ The commands use the socket `$XDG_RUNTIME_DIR/rillway-$WAYLAND_DISPLAY.sock`. Th
 
 ## Overlays
 
-Click a section to open its overlay: the menu icon on the left opens the app launcher, the clock opens the calendar, the usage lines open the system overlay, and the status section opens the control center. It opens on the output that was clicked. Click the section again, click outside on any output, or press Escape to close it. Overlays and tray menus unfold from the bar and fold back up when closed. The calendar and the system overlay are currently empty.
+Click a section to open its overlay: the menu icon on the left opens the app launcher, the clock opens the calendar, the usage lines open the system window, and the status section opens the control center. It opens on the output that was clicked. Click the section again, click outside on any output, or press Escape to close it. Overlays and tray menus unfold from the bar and fold back up when closed. The calendar is currently empty.
 
 ## Run
 
