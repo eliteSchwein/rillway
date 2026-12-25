@@ -2054,7 +2054,8 @@ impl Panel {
             id,
             self.ui.picker_window.clone(),
             size,
-            Placement::Center,
+            // Where the control center was, so that the pointer is already there.
+            Placement::Right(0),
             "rillway-wallpapers",
         );
     }
