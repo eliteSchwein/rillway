@@ -2548,7 +2548,9 @@ mod tests {
         view.show(&ui.center);
         let window = &ui.center_window.window;
         let (width, height) = center_ui::SIZE;
-        render(window, width, height);
+        let pixels = render(window, width, height);
+        let below = pixels.last().ok_or("no pixels")?;
+        assert_eq!(below.alpha, 0, "only the frame is visible");
         let clicked = |x, y| {
             click(window, x, y);
             events.try_iter().last()

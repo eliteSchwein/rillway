@@ -515,6 +515,9 @@ export component ControlCenter inherits Window {
 
     animate first-gap, second-gap, third-gap { duration: Theme.hover-time * 1.2; easing: ease-out; }
 
+    title: "Rillway control center";
+    background: transparent;
+
     changed reveal => {
         if root.reveal < 1 {
             root.armed = -1;
