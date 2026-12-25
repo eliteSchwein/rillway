@@ -275,3 +275,28 @@ export component SlantedSlider inherits Rectangle {
         clicked => { root.moved(root.shown); }
     }
 }
+
+// A title with a line that fills the rest of the row.
+export component Heading inherits HorizontalLayout {
+    in property <string> text;
+
+    height: 22px;
+    spacing: 8px;
+
+    BarText {
+        text: root.text;
+        color: Theme.red;
+        font-size: 13px;
+        letter-spacing: 1px;
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+
+        Rectangle {
+            height: 1px;
+            background: Theme.outline;
+        }
+    }
+}

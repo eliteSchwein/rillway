@@ -31,6 +31,7 @@ mod pipewire;
 mod power;
 mod preview;
 mod radio;
+mod settings_ui;
 mod status;
 mod streams;
 mod system;

@@ -1,0 +1,436 @@
+import { BarText, ClickArea, Theme } from "common.slint";
+import { Heading, SlantedButton, SlantedSlider, SlantedTabs, Sweep } from "controls.slint";
+import { PopupFrame, Unfold } from "popup.slint";
+
+export struct SchemeTile {
+    name: string,
+    active: bool,
+    // Empty until they are known.
+    colors: [color],
+}
+
+export struct TemplateChip {
+    name: string,
+    active: bool,
+    // Whether the application is there.
+    available: bool,
+}
+
+component Caption inherits BarText {
+    color: Theme.text;
+    font-size: 15px;
+    vertical-alignment: center;
+}
+
+// A setting with its name on the left.
+component SettingRow inherits HorizontalLayout {
+    in property <string> text;
+
+    height: 32px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    spacing: 12px;
+
+    Caption {
+        horizontal-stretch: 1;
+        text: root.text;
+        overflow: elide;
+    }
+
+    @children
+}
+
+component SliderRow inherits SettingRow {
+    in property <float> value;
+    in property <string> value-text;
+    callback moved(float);
+
+    SlantedSlider {
+        width: 180px;
+        y: 2px;
+        value: root.value;
+        label: root.text;
+        moved(value) => { root.moved(value); }
+    }
+
+    BarText {
+        width: 42px;
+        horizontal-alignment: right;
+        text: root.value-text;
+        color: Theme.cyan;
+        font-size: 15px;
+    }
+}
+
+component Choice inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    in property <bool> available: true;
+    in property <[color]> colors;
+    in property <bool> has-colors;
+    callback clicked;
+
+    private property <float> w: self.width / 1px - 1;
+    private property <float> h: self.height / 1px - 1;
+    private property <string> outline: "M 9 0 L " + root.w + " 0 L " + (root.w - 9) + " " + root.h + " L 0 " + root.h + " Z";
+    private property <bool> hovered: touch.has-hover && touch.enabled;
+
+    opacity: root.available ? 1 : 0.35;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: root.w;
+        viewbox-height: root.h;
+        commands: root.outline;
+        fill: root.active && !root.has-colors ? Theme.cyan : Theme.ink;
+        stroke: root.active ? Theme.cyan : Theme.red-muted;
+        stroke-width: root.active && root.has-colors ? 2px : 1px;
+        animate fill { duration: Theme.hover-time; }
+    }
+
+    Sweep {
+        lit: root.hovered;
+        outline: root.outline;
+    }
+
+    BarText {
+        x: 12px;
+        y: root.has-colors ? 3px : 0px;
+        width: parent.width - 24px;
+        height: root.has-colors ? 18px : parent.height;
+        horizontal-alignment: center;
+        overflow: elide;
+        text: root.text;
+        color: root.hovered || (root.active && !root.has-colors) ? Theme.ink
+            : root.active ? Theme.cyan : Theme.text;
+        animate color { duration: Theme.hover-time; }
+        font-size: 13px;
+        letter-spacing: 1px;
+    }
+
+    for swatch[i] in root.colors: Path {
+        private property <length> part: (root.width - 30px) / 4;
+
+        x: 12px + i * self.part;
+        y: 23px;
+        width: self.part + 1px;
+        height: 12px;
+        viewbox-width: self.width / 1px;
+        viewbox-height: 12;
+        commands: "M 6 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 6) + " 12 L 0 12 Z";
+        fill: swatch;
+    }
+
+    touch := ClickArea {
+        enabled: root.available;
+        accessible-role: checkbox;
+        accessible-label: root.text;
+        accessible-checked: root.active;
+        clicked => { root.clicked(); }
+    }
+}
+
+component FolderField inherits Rectangle {
+    in property <string> text;
+    in property <bool> editing;
+    in property <bool> wrong;
+    callback clicked;
+
+    private property <bool> cursor-lit: true;
+
+    changed text => { root.cursor-lit = true; }
+
+    Timer {
+        interval: 530ms;
+        running: root.editing;
+        triggered => { root.cursor-lit = !root.cursor-lit; }
+    }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: self.width / 1px - 1;
+        viewbox-height: self.height / 1px - 1;
+        commands: "M 9 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 10) + " " + (self.height / 1px - 1) + " L 0 " + (self.height / 1px - 1) + " Z";
+        fill: Theme.ink;
+        stroke: root.wrong ? Theme.yellow : root.editing ? Theme.cyan : touch.has-hover ? Theme.red : Theme.red-muted;
+        stroke-width: 1px;
+    }
+
+    Rectangle {
+        x: 14px;
+        width: parent.width - 28px;
+        clip: true;
+
+        typed := BarText {
+            // Keeps the end visible.
+            x: min(0px, parent.width - self.width - 4px);
+            width: self.preferred-width;
+            height: 100%;
+            text: root.text;
+            color: Theme.text;
+            font-size: 15px;
+        }
+
+        if root.editing: Rectangle {
+            x: typed.x + typed.width + 1px;
+            width: 2px;
+            height: 14px;
+            background: Theme.cyan;
+            visible: root.cursor-lit;
+        }
+    }
+
+    touch := ClickArea {
+        accessible-label: "Folder";
+        clicked => {
+            if !root.editing {
+                root.clicked();
+            }
+        }
+    }
+}
+
+export component SettingsWindow inherits Window {
+    in property <float> reveal: 1;
+    in property <bool> matugen;
+    in property <bool> light;
+    in property <bool> wallpaper-colors;
+    // Sliders, from 0 to 1.
+    in property <float> contrast;
+    in property <string> contrast-text;
+    in property <[SchemeTile]> schemes;
+    in property <[TemplateChip]> templates;
+    in property <string> problem;
+    in property <bool> glitch;
+    in property <float> duration;
+    in property <string> duration-text;
+    in property <string> folder;
+    in property <bool> editing;
+    in property <bool> folder-wrong;
+    in property <bool> do-not-disturb;
+    callback set-matugen(bool);
+    callback set-light(bool);
+    callback set-wallpaper-colors(bool);
+    callback set-contrast(float);
+    callback set-scheme(int);
+    callback toggle-template(int);
+    callback set-glitch(bool);
+    callback set-duration(float);
+    callback set-do-not-disturb(bool);
+    callback edit-folder;
+    callback reset;
+    callback wallpapers;
+
+    // Whether the button for it was clicked once.
+    private property <bool> reset-armed;
+
+    title: "Rillway settings";
+    background: transparent;
+
+    changed reveal => {
+        if root.reveal < 1 {
+            root.reset-armed = false;
+        }
+    }
+
+    Unfold {
+        width: 100%;
+        height: 100%;
+        reveal: root.reveal;
+
+        PopupFrame {
+            width: 100%;
+            height: 100%;
+            cut: 16px;
+            popup-title: "SETTINGS";
+
+            SlantedButton {
+                x: root.width - self.width - 60px;
+                y: 4px;
+                text: "WALLPAPER";
+                clicked => { root.wallpapers(); }
+            }
+
+            list := Flickable {
+                x: 16px;
+                y: 40px;
+                width: root.width - 32px;
+                height: root.height - 40px - 42px;
+                content-width: self.width;
+                content-height: contents.preferred-height;
+                // Dragging moves the sliders. The wheel still scrolls.
+                interactive: false;
+
+                contents := VerticalLayout {
+                    width: list.width;
+                    alignment: start;
+
+                    Heading { text: "COLORS"; }
+
+                    SettingRow {
+                        text: "Color apps like the wallpaper";
+
+                        SlantedTabs {
+                            width: 180px;
+                            tabs: ["OFF", "ON"];
+                            current: root.matugen ? 1 : 0;
+                            selected(i) => { root.set-matugen(i == 1); }
+                        }
+                    }
+
+                    SettingRow {
+                        text: "Bar colors";
+
+                        SlantedTabs {
+                            width: 234px;
+                            tabs: ["CYBERPUNK", "WALLPAPER"];
+                            current: root.wallpaper-colors ? 1 : 0;
+                            selected(i) => { root.set-wallpaper-colors(i == 1); }
+                        }
+                    }
+
+                    SettingRow {
+                        text: "Appearance of apps";
+
+                        SlantedTabs {
+                            width: 180px;
+                            tabs: ["DARK", "LIGHT"];
+                            current: root.light ? 1 : 0;
+                            selected(i) => { root.set-light(i == 1); }
+                        }
+                    }
+
+                    SliderRow {
+                        text: "Contrast";
+                        value: root.contrast;
+                        value-text: root.contrast-text;
+                        moved(value) => { root.set-contrast(value); }
+                    }
+
+                    Rectangle {
+                        height: 3 * 46px + 6px;
+
+                        for scheme[i] in root.schemes: Choice {
+                            x: mod(i, 3) * (self.width - 5px);
+                            y: 4px + floor(i / 3) * 46px;
+                            width: (parent.width + 10px) / 3;
+                            height: 40px;
+                            text: scheme.name;
+                            active: scheme.active;
+                            colors: scheme.colors;
+                            has-colors: true;
+                            clicked => { root.set-scheme(i); }
+                        }
+                    }
+
+                    if root.problem != "": BarText {
+                        height: 22px;
+                        text: root.problem;
+                        overflow: elide;
+                        color: Theme.yellow;
+                        font-size: 14px;
+                    }
+
+                    Heading { text: "COLORED APPS"; }
+
+                    Rectangle {
+                        height: 3 * 29px + 8px;
+                        opacity: root.matugen ? 1 : 0.4;
+
+                        for template[i] in root.templates: Choice {
+                            x: mod(i, 3) * (self.width - 5px);
+                            y: 4px + floor(i / 3) * 29px;
+                            width: (parent.width + 10px) / 3;
+                            height: 24px;
+                            text: template.name;
+                            active: template.active && template.available;
+                            available: template.available;
+                            clicked => { root.toggle-template(i); }
+                        }
+                    }
+
+                    Heading { text: "WALLPAPER"; }
+
+                    SettingRow {
+                        text: "Animation";
+
+                        SlantedTabs {
+                            width: 180px;
+                            tabs: ["NONE", "GLITCH"];
+                            current: root.glitch ? 1 : 0;
+                            selected(i) => { root.set-glitch(i == 1); }
+                        }
+                    }
+
+                    SliderRow {
+                        text: "Length";
+                        value: root.duration;
+                        value-text: root.duration-text;
+                        moved(value) => { root.set-duration(value); }
+                    }
+
+                    SettingRow {
+                        text: "Folder";
+
+                        FolderField {
+                            width: 300px;
+                            text: root.folder;
+                            editing: root.editing;
+                            wrong: root.folder-wrong;
+                            clicked => { root.edit-folder(); }
+                        }
+                    }
+
+                    Heading { text: "NOTIFICATIONS"; }
+
+                    SettingRow {
+                        text: "Do not disturb";
+
+                        SlantedTabs {
+                            width: 180px;
+                            tabs: ["OFF", "ON"];
+                            current: root.do-not-disturb ? 1 : 0;
+                            selected(i) => { root.set-do-not-disturb(i == 1); }
+                        }
+                    }
+                }
+            }
+
+            // Shows the position while there is more than fits.
+            if list.content-height > list.height: Rectangle {
+                x: root.width - 9px;
+                y: list.y - list.content-y * list.height / list.content-height;
+                width: 3px;
+                height: list.height * list.height / list.content-height;
+                background: Theme.red;
+            }
+
+            BarText {
+                // Kept clear of the cut corner.
+                x: 24px;
+                y: root.height - 34px;
+                width: root.width - 200px;
+                height: 22px;
+                text: root.folder-wrong ? "THIS FOLDER DOES NOT EXIST"
+                    : root.editing ? "ENTER  SAVE     ESC  CANCEL" : "";
+                color: root.folder-wrong ? Theme.yellow : Theme.text-muted;
+                font-size: 13px;
+                letter-spacing: 1px;
+            }
+
+            SlantedButton {
+                x: root.width - self.width - 16px;
+                y: root.height - 34px;
+                text: root.reset-armed ? "CLICK AGAIN TO RESET" : "RESET";
+                clicked => {
+                    if root.reset-armed {
+                        root.reset();
+                    }
+                    root.reset-armed = !root.reset-armed;
+                }
+            }
+        }
+    }
+}

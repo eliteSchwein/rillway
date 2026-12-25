@@ -61,8 +61,8 @@ use wayland_client::{
 
 use crate::{
     ActivityWindow, AppLauncher, CalendarWindow, ControlCenter, Cursor, DesktopOverview,
-    DesktopPreview, NotificationCenter, RadioWindow, SystemWindow, Theme, ToastWindow, TopBar,
-    TrayMenu, WallpaperPicker, activity,
+    DesktopPreview, NotificationCenter, RadioWindow, SettingsWindow, SystemWindow, Theme,
+    ToastWindow, TopBar, TrayMenu, WallpaperPicker, activity,
     activity_ui::{self, ActivityView},
     agenda::{self, Request as AgendaRequest},
     calendar_ui::{self, CalendarEvent, CalendarView},
@@ -88,6 +88,7 @@ use crate::{
     notifications::{self, Entry, History, Invocation, Key, Reply},
     preview::{OverviewView, Picture, PreviewView, Tile},
     radio,
+    settings_ui::{self, SettingsEvent, SettingsView},
     status::Status,
     system::{self, Action, Snapshot},
     theme::{self, Request as ThemeRequest, Scheme},
@@ -110,6 +111,7 @@ const DESKTOPS: &str = "DESKTOPS";
 const NOTIFICATIONS: &str = "NOTIFICATIONS";
 const RADIO: &str = "RADIO";
 const WALLPAPERS: &str = "WALLPAPERS";
+const SETTINGS: &str = "SETTINGS";
 const NOTIFICATIONS_SIZE: (u32, u32) = (460, 600);
 /// The part of an output that popups leave free, for bars and the gap below them.
 const RESERVED_HEIGHT: u32 = 100;
@@ -156,7 +158,9 @@ enum UiEvent {
     Center(CenterEvent),
     Calendar(CalendarEvent),
     Picker(PickerEvent),
-    OpenWallpapers,
+    Settings(SettingsEvent),
+    /// Replaces the open window.
+    SwitchTo(&'static str),
     ClosePopup,
 }
 
@@ -334,6 +338,8 @@ struct Ui {
     toasts_window: UiWindow,
     picker: WallpaperPicker,
     picker_window: UiWindow,
+    settings: SettingsWindow,
+    settings_window: UiWindow,
 }
 
 impl Ui {
@@ -365,6 +371,8 @@ impl Ui {
         let toasts_window = UiWindow::new(&toasts, &windows)?;
         let picker = WallpaperPicker::new()?;
         let picker_window = UiWindow::new(&picker, &windows)?;
+        let settings = SettingsWindow::new()?;
+        let settings_window = UiWindow::new(&settings, &windows)?;
         Ok(Self {
             windows,
             calendar,
@@ -391,6 +399,8 @@ impl Ui {
             toasts_window,
             picker,
             picker_window,
+            settings,
+            settings_window,
         })
     }
 
@@ -408,6 +418,7 @@ impl Ui {
         look.apply(&self.system.global::<Theme>());
         look.apply(&self.toasts.global::<Theme>());
         look.apply(&self.picker.global::<Theme>());
+        look.apply(&self.settings.global::<Theme>());
     }
 
     fn new_bar(&self) -> Result<BarUi, Box<dyn Error>> {
@@ -487,6 +498,7 @@ impl Ui {
         });
         self.connect_center(events);
         self.connect_picker(events);
+        self.connect_settings(events);
         let on_row = |event: fn(usize) -> UiEvent| {
             let events = events.clone();
             move |row| {
@@ -549,10 +561,42 @@ impl Ui {
                 emit(&events, UiEvent::Picker(PickerEvent::UseColors(colors)));
             }
         });
-        self.center.on_wallpapers({
+        for window in [WALLPAPERS, SETTINGS] {
             let events = events.clone();
-            move || emit(&events, UiEvent::OpenWallpapers)
-        });
+            let open = move || emit(&events, UiEvent::SwitchTo(window));
+            if window == SETTINGS {
+                self.center.on_settings(open);
+            } else {
+                self.center.on_wallpapers(open.clone());
+                self.settings.on_wallpapers(open);
+            }
+        }
+    }
+
+    fn connect_settings(&self, events: &Sender<UiEvent>) {
+        fn on<T: 'static>(
+            events: &Sender<UiEvent>,
+            event: impl Fn(T) -> SettingsEvent + 'static,
+        ) -> impl Fn(T) + 'static {
+            let events = events.clone();
+            move |value| emit(&events, UiEvent::Settings(event(value)))
+        }
+        // An index that does not exist is ignored later.
+        let index = |index: i32| usize::try_from(index).unwrap_or(usize::MAX);
+        let settings = &self.settings;
+        settings.on_set_matugen(on(events, SettingsEvent::Matugen));
+        settings.on_set_light(on(events, SettingsEvent::Light));
+        settings.on_set_wallpaper_colors(on(events, SettingsEvent::WallpaperColors));
+        settings.on_set_contrast(on(events, SettingsEvent::Contrast));
+        settings.on_set_scheme(on(events, move |i| SettingsEvent::Scheme(index(i))));
+        settings.on_toggle_template(on(events, move |i| SettingsEvent::Template(index(i))));
+        settings.on_set_glitch(on(events, SettingsEvent::Glitch));
+        settings.on_set_duration(on(events, SettingsEvent::Duration));
+        settings.on_set_do_not_disturb(on(events, SettingsEvent::DoNotDisturb));
+        let edit = on(events, |()| SettingsEvent::EditFolder);
+        settings.on_edit_folder(move || edit(()));
+        let reset = on(events, |()| SettingsEvent::Reset);
+        settings.on_reset(move || reset(()));
     }
 
     fn connect_center(&self, events: &Sender<UiEvent>) {
@@ -718,6 +762,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let wallpapers = wallpaper::start()?;
     let (schemes, scheme_source) = channel::channel();
     let theme_requests = theme::start(move |scheme| schemes.send(scheme).is_ok())?;
+    let (previews, preview_source) = channel::channel();
+    let preview_requests =
+        theme::start_previews(move |scheme, colors| previews.send((scheme, colors)).is_ok())?;
     let (thumbnails, thumbnail_source) = channel::channel();
     let thumbnail_requests = thumbnails::start(move |update| thumbnails.send(update).is_ok())?;
     let default_look = Look::read(&ui.calendar.global::<Theme>());
@@ -772,6 +819,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         default_look,
         picker: Picker::default(),
         thumbnail_requests,
+        settings: SettingsView::default(),
+        preview_requests,
+        shown_previews: None,
         // Filled as soon as the event loop reports the outputs.
         bars: Vec::new(),
         next_bar_id: 0,
@@ -875,9 +925,24 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     event_loop
         .handle()
         .insert_source(scheme_source, |event, _, panel: &mut Panel| {
-            if let ChannelEvent::Msg(scheme) = event {
-                panel.scheme = Some(scheme);
-                panel.apply_look();
+            if let ChannelEvent::Msg(result) = event {
+                panel
+                    .settings
+                    .set_problem(result.as_ref().err().cloned().unwrap_or_default());
+                if let Ok(scheme) = result {
+                    panel.scheme = Some(scheme);
+                    panel.apply_look();
+                }
+                panel.show_settings();
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
+        .insert_source(preview_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg((scheme, preview)) = event {
+                panel.settings.update_preview(scheme, preview);
+                panel.show_settings();
             }
         })
         .map_err(|error| error.error)?;
@@ -1334,6 +1399,9 @@ struct Panel {
     default_look: Look,
     picker: Picker,
     thumbnail_requests: Sender<PathBuf>,
+    settings: SettingsView,
+    preview_requests: Sender<ThemeRequest>,
+    shown_previews: Option<ThemeRequest>,
     bars: Vec<Bar>,
     next_bar_id: u32,
     /// The control center or a tray menu; only one is open at a time.
@@ -1661,6 +1729,7 @@ impl Panel {
         self.ui.activity.set_reveal(visible);
         self.ui.system.set_reveal(visible);
         self.ui.picker.set_reveal(visible);
+        self.ui.settings.set_reveal(visible);
     }
 
     fn handle_ui_events(&mut self) {
@@ -1746,10 +1815,11 @@ impl Panel {
                 UiEvent::ClosePopup => self.close_popup(),
                 UiEvent::Calendar(event) => self.change_calendar(event),
                 UiEvent::Picker(event) => self.handle_picker(event),
-                UiEvent::OpenWallpapers => {
+                UiEvent::Settings(event) => self.handle_settings(event),
+                UiEvent::SwitchTo(window) => {
                     if let Some(bar) = self.popup_bar {
                         self.close_popup();
-                        self.open_window(bar, WALLPAPERS);
+                        self.open_window(bar, window);
                     }
                 }
                 UiEvent::Center(event) => {
@@ -1787,6 +1857,7 @@ impl Panel {
             SYSTEM => self.open_system(bar),
             CALENDAR => self.open_calendar(bar),
             WALLPAPERS => self.open_picker(bar),
+            SETTINGS => self.open_settings(bar),
             _ => {}
         }
     }
@@ -1805,6 +1876,7 @@ impl Panel {
                     ipc::Window::Desktops => DESKTOPS,
                     ipc::Window::Activity => ACTIVITY,
                     ipc::Window::Wallpapers => WALLPAPERS,
+                    ipc::Window::Settings => SETTINGS,
                 };
                 let is_open = self.overlay == Some(title);
                 if change.apply(is_open) == is_open {
@@ -2009,6 +2081,16 @@ impl Panel {
                 self.request_center(request);
             }
             self.show_center();
+        } else if self.overlay == Some(SETTINGS) && self.settings.is_editing() {
+            if event.keysym == Keysym::Escape {
+                self.settings.close();
+                self.show_settings();
+            } else if let Some(key) =
+                LauncherKey::read(event.keysym, event.utf8.as_deref(), self.is_ctrl_pressed)
+            {
+                let changes = self.settings.press(&key);
+                self.save_settings(&changes);
+            }
         } else if event.keysym == Keysym::Escape {
             self.close_popup();
         } else if self.overlay == Some(CALENDAR) {
@@ -2097,10 +2179,7 @@ impl Panel {
             }
             PickerEvent::UseColors(colors) => {
                 let value = Some(toml_edit::value(colors.name()));
-                if let Err(error) = self.config.change(&[(&["theme", "colors"], value)]) {
-                    eprintln!("rillway: could not save the settings: {error}");
-                }
-                self.apply_settings();
+                self.save_settings(&[(&["theme", "colors"], value)]);
                 None
             }
         };
@@ -2166,6 +2245,64 @@ impl Panel {
             self.show_do_not_disturb(notifications.do_not_disturb);
         }
         self.show_picker();
+        self.show_settings();
+    }
+
+    fn save_settings(&mut self, changes: &[(&[&str], Option<toml_edit::Item>)]) {
+        if !changes.is_empty()
+            && let Err(error) = self.config.change(changes)
+        {
+            eprintln!("rillway: could not save the settings: {error}");
+        }
+        self.apply_settings();
+    }
+
+    fn open_settings(&mut self, id: BarId) {
+        let Some(bar) = self.bar(id) else {
+            return;
+        };
+        let (width, height) = settings_ui::SIZE;
+        let height = self.limit_height(bar, height);
+        self.overlay = Some(SETTINGS);
+        self.show_settings();
+        self.open_popup(
+            id,
+            self.ui.settings_window.clone(),
+            (width, height),
+            Placement::Right(0),
+            "rillway-settings",
+        );
+    }
+
+    fn handle_settings(&mut self, event: SettingsEvent) {
+        let changes = self.settings.handle(event, self.config.settings());
+        self.save_settings(&changes);
+    }
+
+    fn show_settings(&mut self) {
+        if self.overlay != Some(SETTINGS) {
+            return;
+        }
+        let settings = self.config.settings();
+        self.settings.show(&self.ui.settings, settings);
+        let Some(image) = self.shown_wallpapers.main_image() else {
+            return;
+        };
+        // Only what changes how the schemes look like.
+        let request = ThemeRequest {
+            image: image.into(),
+            settings: config::Theme {
+                mode: settings.theme.mode,
+                contrast: settings.theme.contrast,
+                ..config::Theme::default()
+            },
+        };
+        if self.shown_previews.as_ref() != Some(&request) {
+            if self.preview_requests.send(request.clone()).is_err() {
+                eprintln!("rillway: the previews of the schemes are no longer updated");
+            }
+            self.shown_previews = Some(request);
+        }
     }
 
     fn apply_look(&mut self) {
@@ -2387,10 +2524,8 @@ impl Panel {
 
     fn set_do_not_disturb(&mut self, is_on: bool) {
         let value = Some(toml_edit::value(is_on));
-        let keys: &[&str] = &["notifications", "do-not-disturb"];
-        if let Err(error) = self.config.change(&[(keys, value)]) {
-            eprintln!("rillway: could not save the settings: {error}");
-        }
+        self.save_settings(&[(&["notifications", "do-not-disturb"], value)]);
+        // It also has to work if it could not be saved.
         self.show_do_not_disturb(is_on);
     }
 
@@ -2768,6 +2903,7 @@ impl Panel {
         match self.overlay.take() {
             Some(RADIO) => self.request_media(media::Request::Watch(false)),
             Some(SYSTEM) => self.watch_system(false),
+            Some(SETTINGS) => self.settings.close(),
             Some(CONTROL_CENTER) => {
                 self.center.close();
                 self.request_center(Some(center::Request::Watch(false)));
@@ -3678,6 +3814,37 @@ mod tests {
             [PickerEvent::UseColors(Colors::Wallpaper)]
         );
         assert_eq!(clicked(500.0, height as f32 - 10.0), []);
+        Ok(())
+    }
+
+    #[test]
+    fn settings_can_be_changed() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
+        let (width, height) = settings_ui::SIZE;
+        let window = &ui.settings_window.window;
+        SettingsView::default().show(&ui.settings, &Settings::default());
+        render(window, width, height);
+        let clicked = |x, y| {
+            click(window, x, y);
+            events.try_iter().collect::<Vec<_>>()
+        };
+        let event = |event| [UiEvent::Settings(event)];
+        assert_eq!(clicked(330.0, 78.0), event(SettingsEvent::Matugen(false)));
+        assert_eq!(clicked(410.0, 142.0), event(SettingsEvent::Light(true)));
+        assert_eq!(clicked(80.0, 212.0), event(SettingsEvent::Scheme(0)));
+        assert_eq!(clicked(400.0, 304.0), event(SettingsEvent::Scheme(8)));
+        // Only the second click counts.
+        let bottom = height as f32 - 23.0;
+        assert_eq!(clicked(430.0, bottom), []);
+        assert_eq!(clicked(430.0, bottom), event(SettingsEvent::Reset));
+        assert_eq!(clicked(380.0, 15.0), [UiEvent::SwitchTo(WALLPAPERS)]);
+        // Everything fits without scrolling.
+        assert_eq!(
+            clicked(410.0, height as f32 - 58.0),
+            event(SettingsEvent::DoNotDisturb(true))
+        );
         Ok(())
     }
 

@@ -1,5 +1,5 @@
 import { BarText, Icon, Icons, Tag, Theme } from "common.slint";
-import { SlantedButton } from "controls.slint";
+import { Heading, SlantedButton } from "controls.slint";
 import { PopupFrame, Unfold } from "popup.slint";
 
 export enum ActivityKind { microphone, camera, screen }
@@ -17,30 +17,6 @@ export struct UpdateRow {
     installed: string,
     available: string,
     is-aur: bool,
-}
-
-component Heading inherits HorizontalLayout {
-    in property <string> text;
-
-    height: 22px;
-    spacing: 8px;
-
-    BarText {
-        text: root.text;
-        color: Theme.red;
-        font-size: 13px;
-        letter-spacing: 1px;
-    }
-
-    VerticalLayout {
-        horizontal-stretch: 1;
-        alignment: center;
-
-        Rectangle {
-            height: 1px;
-            background: Theme.outline;
-        }
-    }
 }
 
 component Usage inherits Rectangle {

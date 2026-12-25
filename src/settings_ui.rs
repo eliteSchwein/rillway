@@ -1,0 +1,318 @@
+//! Shows the settings and turns clicks into changes of them.
+
+use std::collections::HashMap;
+
+use slint::{Color, ModelRc};
+use toml_edit::{Array, Item, value};
+
+use crate::{
+    SchemeTile, SettingsWindow, TemplateChip,
+    config::{self, Colors, Mode, Settings, Transition},
+    launcher::Key,
+    models,
+    palette::Rgb,
+    theme::{self, Preview, TEMPLATES},
+};
+
+/// The frame is lower on small monitors, where the contents scroll.
+pub(crate) const SIZE: (u32, u32) = (480, 668);
+/// The shortest transition and the range above it, in milliseconds.
+const DURATIONS: (f32, f32) = (200.0, 2800.0);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SettingsEvent {
+    Matugen(bool),
+    Light(bool),
+    WallpaperColors(bool),
+    /// The sliders, from 0 to 1.
+    Contrast(f32),
+    Duration(f32),
+    /// Contain the position in the list.
+    Scheme(usize),
+    Template(usize),
+    Glitch(bool),
+    DoNotDisturb(bool),
+    EditFolder,
+    /// Returns to `deploy.cfg`.
+    Reset,
+}
+
+/// Settings to write. `None` removes them from `user.cfg`.
+pub(crate) type Changes = Vec<(&'static [&'static str], Option<Item>)>;
+
+#[derive(Default)]
+pub(crate) struct SettingsView {
+    /// The folder while it is being edited.
+    draft: Option<String>,
+    is_draft_wrong: bool,
+    previews: HashMap<&'static str, Preview>,
+    /// Why the colors could not be changed.
+    problem: String,
+}
+
+impl SettingsView {
+    pub(crate) fn close(&mut self) {
+        self.draft = None;
+        self.is_draft_wrong = false;
+    }
+
+    pub(crate) fn is_editing(&self) -> bool {
+        self.draft.is_some()
+    }
+
+    pub(crate) fn update_preview(&mut self, scheme: &'static str, preview: Preview) {
+        self.previews.insert(scheme, preview);
+    }
+
+    pub(crate) fn set_problem(&mut self, problem: String) {
+        self.problem = problem;
+    }
+
+    /// Edits the folder, and returns the change once it is confirmed.
+    pub(crate) fn press(&mut self, key: &Key) -> Changes {
+        let Some(draft) = &mut self.draft else {
+            return Vec::new();
+        };
+        self.is_draft_wrong = false;
+        if *key != Key::Launch {
+            key.edit(draft);
+            return Vec::new();
+        }
+        let folder = draft.trim().to_owned();
+        if !config::expand(&folder).is_dir() {
+            self.is_draft_wrong = true;
+            return Vec::new();
+        }
+        self.close();
+        vec![(&["wallpaper", "folder"], Some(value(folder)))]
+    }
+
+    pub(crate) fn handle(&mut self, event: SettingsEvent, settings: &Settings) -> Changes {
+        // A click elsewhere ends it without a change.
+        self.close();
+        let (keys, value): (&'static [&'static str], Item) = match event {
+            SettingsEvent::Matugen(is_on) => (&["theme", "matugen"], value(is_on)),
+            SettingsEvent::Light(is_light) => {
+                let mode = if is_light { Mode::Light } else { Mode::Dark };
+                (&["theme", "mode"], value(mode.name()))
+            }
+            SettingsEvent::WallpaperColors(is_on) => {
+                let colors = if is_on {
+                    Colors::Wallpaper
+                } else {
+                    Colors::Cyberpunk
+                };
+                (&["theme", "colors"], value(colors.name()))
+            }
+            SettingsEvent::Contrast(position) => {
+                // Steps of a tenth, written without the errors of binary fractions.
+                let tenths = (f64::from(position) * 20.0).round() - 10.0;
+                (&["theme", "contrast"], value(tenths / 10.0))
+            }
+            SettingsEvent::Duration(position) => {
+                let duration = DURATIONS.0 + DURATIONS.1 * position;
+                let rounded = (duration / 100.0).round() as i64 * 100;
+                (&["wallpaper", "duration"], value(rounded))
+            }
+            SettingsEvent::Scheme(index) => {
+                let Some(scheme) = theme::SCHEMES.get(index) else {
+                    return Vec::new();
+                };
+                (&["theme", "scheme"], value(*scheme))
+            }
+            SettingsEvent::Template(index) => match TEMPLATES.get(index) {
+                Some(template) => (
+                    &["theme", "templates"],
+                    value(toggle(&settings.theme.templates, template.name)),
+                ),
+                // Follows the ones of Rillway.
+                None => (
+                    &["theme", "user-templates"],
+                    value(!settings.theme.user_templates),
+                ),
+            },
+            SettingsEvent::Glitch(is_on) => {
+                let transition = if is_on {
+                    Transition::Glitch
+                } else {
+                    Transition::None
+                };
+                (&["wallpaper", "transition"], value(transition.name()))
+            }
+            SettingsEvent::DoNotDisturb(is_on) => {
+                (&["notifications", "do-not-disturb"], value(is_on))
+            }
+            SettingsEvent::EditFolder => {
+                self.draft = Some(settings.wallpaper.folder.clone());
+                return Vec::new();
+            }
+            SettingsEvent::Reset => {
+                // The wallpaper itself stays, because it is not changed here.
+                return vec![
+                    (&["theme"], None),
+                    (&["notifications"], None),
+                    (&["wallpaper", "folder"], None),
+                    (&["wallpaper", "transition"], None),
+                    (&["wallpaper", "duration"], None),
+                ];
+            }
+        };
+        vec![(keys, Some(value))]
+    }
+
+    pub(crate) fn show(&self, window: &SettingsWindow, settings: &Settings) {
+        let theme = &settings.theme;
+        window.set_matugen(theme.matugen);
+        window.set_light(theme.mode == Mode::Light);
+        window.set_wallpaper_colors(theme.colors == Colors::Wallpaper);
+        window.set_contrast(((theme.contrast as f32 + 1.0) / 2.0).clamp(0.0, 1.0));
+        window.set_contrast_text(contrast_text(theme.contrast).into());
+        window.set_problem(self.problem.as_str().into());
+
+        let schemes = theme::SCHEMES
+            .iter()
+            .map(|scheme| SchemeTile {
+                name: scheme
+                    .trim_start_matches("scheme-")
+                    .replace('-', " ")
+                    .to_uppercase()
+                    .into(),
+                active: theme.scheme == *scheme,
+                colors: self
+                    .previews
+                    .get(scheme)
+                    .map_or_else(ModelRc::default, |preview| {
+                        let colors: Vec<Color> = preview.iter().copied().map(color).collect();
+                        ModelRc::from(colors.as_slice())
+                    }),
+            })
+            .collect::<Vec<_>>();
+        window.set_schemes(ModelRc::from(schemes.as_slice()));
+
+        let mut chips: Vec<TemplateChip> = TEMPLATES
+            .iter()
+            .map(|template| TemplateChip {
+                name: template.title.into(),
+                active: theme.templates.iter().any(|name| name == template.name),
+                available: template.is_available(),
+            })
+            .collect();
+        chips.push(TemplateChip {
+            name: "MY TEMPLATES".into(),
+            active: theme.user_templates,
+            available: theme::has_user_templates(),
+        });
+        window.set_templates(models::update(window.get_templates(), chips));
+
+        let wallpaper = &settings.wallpaper;
+        window.set_glitch(wallpaper.transition == Transition::Glitch);
+        window.set_duration(
+            ((wallpaper.duration as f32 - DURATIONS.0) / DURATIONS.1).clamp(0.0, 1.0),
+        );
+        window.set_duration_text(format!("{:.1} s", wallpaper.duration as f32 / 1000.0).into());
+        window.set_editing(self.is_editing());
+        window.set_folder_wrong(self.is_draft_wrong);
+        window.set_folder(self.draft.as_ref().unwrap_or(&wallpaper.folder).into());
+        window.set_do_not_disturb(settings.notifications.do_not_disturb);
+    }
+}
+
+/// Only a real change has a sign.
+fn contrast_text(contrast: f64) -> String {
+    if contrast.abs() < 0.05 {
+        "0.0".into()
+    } else {
+        format!("{contrast:+.1}")
+    }
+}
+
+fn color(rgb: Rgb) -> Color {
+    let [r, g, b] = rgb.bytes();
+    Color::from_rgb_u8(r, g, b)
+}
+
+/// Adds the name to the list or removes it.
+fn toggle(names: &[String], name: &str) -> Array {
+    let is_added = !names.iter().any(|known| known == name);
+    names
+        .iter()
+        .map(String::as_str)
+        .filter(|known| *known != name)
+        .chain(is_added.then_some(name))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(event: SettingsEvent) -> (String, String) {
+        let changes = SettingsView::default().handle(event, &Settings::default());
+        assert_eq!(changes.len(), 1);
+        let (keys, value) = &changes[0];
+        let value = value.as_ref().map(ToString::to_string);
+        (keys.join("."), value.unwrap_or_default().trim().to_owned())
+    }
+
+    #[test]
+    fn clicks_become_settings() {
+        for (event, key, value) in [
+            (SettingsEvent::Light(true), "theme.mode", "\"light\""),
+            (SettingsEvent::Contrast(0.0), "theme.contrast", "-1.0"),
+            (SettingsEvent::Contrast(0.66), "theme.contrast", "0.3"),
+            (SettingsEvent::Duration(0.0), "wallpaper.duration", "200"),
+            (SettingsEvent::Duration(1.0), "wallpaper.duration", "3000"),
+            (
+                SettingsEvent::Glitch(false),
+                "wallpaper.transition",
+                "\"none\"",
+            ),
+            (
+                SettingsEvent::Template(TEMPLATES.len()),
+                "theme.user-templates",
+                "false",
+            ),
+        ] {
+            assert_eq!(change(event), (key.into(), value.into()));
+        }
+        let mut view = SettingsView::default();
+        let unknown = SettingsEvent::Scheme(theme::SCHEMES.len());
+        assert!(view.handle(unknown, &Settings::default()).is_empty());
+    }
+
+    #[test]
+    fn neutral_contrast_has_no_sign() {
+        assert_eq!(contrast_text(-0.0), "0.0");
+        assert_eq!(contrast_text(0.3), "+0.3");
+        assert_eq!(contrast_text(-1.0), "-1.0");
+    }
+
+    #[test]
+    fn templates_can_be_removed_and_added() {
+        let names = ["gtk".to_owned(), "kitty".to_owned()];
+        assert_eq!(toggle(&names, "gtk").to_string(), "[\"kitty\"]");
+        assert_eq!(
+            toggle(&names[..1], "kitty").to_string(),
+            "[\"gtk\", \"kitty\"]"
+        );
+    }
+
+    #[test]
+    fn folder_has_to_exist() {
+        let mut view = SettingsView::default();
+        let settings = Settings::default();
+        assert!(view.handle(SettingsEvent::EditFolder, &settings).is_empty());
+        view.press(&Key::DeleteAll);
+        view.press(&Key::Text("/does/not/exist".into()));
+        assert!(view.press(&Key::Launch).is_empty());
+        assert!(view.is_editing() && view.is_draft_wrong);
+        view.press(&Key::DeleteAll);
+        view.press(&Key::Text("/tmp".into()));
+        assert_eq!(view.press(&Key::Launch).len(), 1);
+        assert!(!view.is_editing());
+        // Anything else ends it.
+        view.handle(SettingsEvent::EditFolder, &settings);
+        view.handle(SettingsEvent::Matugen(false), &settings);
+        assert!(!view.is_editing());
+    }
+}

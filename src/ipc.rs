@@ -20,7 +20,7 @@ Usage: rillway [command]
 Without a command, Rillway starts the bar. The commands control the running one:
 
   launcher | notifications | radio | calendar | system | control-center | desktops
-  | activity | wallpapers
+  | activity | wallpapers | settings
                       [toggle | open | close]   a window on the focused monitor
   close               close whichever window is open
   dnd                 [toggle | on | off | status]
@@ -52,6 +52,7 @@ pub(crate) enum Window {
     Desktops,
     Activity,
     Wallpapers,
+    Settings,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -140,6 +141,7 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Command, String> {
         ["desktops", change @ ..] => window(Window::Desktops, change)?,
         ["activity", change @ ..] => window(Window::Activity, change)?,
         ["wallpapers", change @ ..] => window(Window::Wallpapers, change)?,
+        ["settings", change @ ..] => window(Window::Settings, change)?,
         ["wallpaper", "random"] => Command::Panel(PanelCommand::Wallpaper(None)),
         ["wallpaper", image] => {
             // The bar may run in another directory. Links stay, so that the picker, which lists

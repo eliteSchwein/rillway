@@ -95,11 +95,13 @@ With [matugen](https://github.com/InioX/matugen) 4, other applications get color
 - GTK, Qt (`qt5ct` and `qt6ct`), KDE color schemes, Hyprland, kitty, Vencord and dgop. The files are the same ones that DankMaterialShell writes, so applications that were set up for it need no changes. Hyprland's are only written if `~/.config/hypr/dms` exists
 - Your own templates in `~/.config/matugen/config.toml`, including their hooks
 
-Rillway writes them when the wallpaper or a setting changes, not at every start. It keeps its own colors unless `BAR COLORS` in the wallpaper window, or `colors` in the settings, is set to those of the wallpaper.
+The settings window chooses the scheme, dark or light, the contrast, and which applications are colored. Rillway writes the files when the wallpaper or a setting changes, not at every start. It keeps its own colors unless `BAR COLORS` in the wallpaper window, or `colors` in the settings, is set to those of the wallpaper.
 
 The templates in `matugen/` come from DankMaterialShell and have their own license, see `matugen/LICENSE`.
 
 ## Settings
+
+Click `SETTINGS` in the control center or run `rillway settings`. `RESET` returns everything in this window to `deploy.cfg`.
 
 Rillway reads two files in `~/.config/rillway`:
 
@@ -152,7 +154,7 @@ Applications come from the desktop entries, including newly installed ones. With
 
 | Command | Effect |
 |---|---|
-| `launcher`, `notifications`, `radio`, `calendar`, `system`, `control-center`, `desktops`, `activity`, `wallpapers` | toggle the window on the focused monitor; `open` or `close` can follow |
+| `launcher`, `notifications`, `radio`, `calendar`, `system`, `control-center`, `desktops`, `activity`, `wallpapers`, `settings` | toggle the window on the focused monitor; `open` or `close` can follow |
 | `close` | close whichever window is open |
 | `dnd [toggle\|on\|off\|status]` | "do not disturb"; prints the new state |
 | `volume up\|down [percent]`, `volume mute` | default audio output, 5% without a number |

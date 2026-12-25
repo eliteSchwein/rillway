@@ -505,6 +505,7 @@ export component ControlCenter inherits Window {
     callback lock;
     // Opens the wallpaper picker.
     callback wallpapers;
+    callback settings;
     callback log-out;
     callback suspend;
     callback restart;
@@ -572,6 +573,13 @@ export component ControlCenter inherits Window {
                 y: 4px;
                 text: "WALLPAPER";
                 clicked => { root.wallpapers(); }
+            }
+
+            SlantedButton {
+                x: root.width - self.width - 152px;
+                y: 4px;
+                text: "SETTINGS";
+                clicked => { root.settings(); }
             }
 
             SplitButton {

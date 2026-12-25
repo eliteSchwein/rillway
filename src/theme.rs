@@ -4,7 +4,11 @@ use std::{
     env, fs, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc::{self, Sender},
+    sync::{
+        Mutex,
+        atomic::{AtomicU32, Ordering},
+        mpsc::{self, Sender},
+    },
     thread,
     time::{Duration, SystemTime},
 };
@@ -31,12 +35,47 @@ enum Base {
 /// were set up for it need no changes.
 pub(crate) struct Template {
     pub(crate) name: &'static str,
+    /// What the settings call it.
+    pub(crate) title: &'static str,
     base: Base,
     /// Has to exist, relative to the base.
     directory: &'static str,
     /// The name of the template, its contents, and where to write it, relative to the base.
     files: &'static [(&'static str, &'static str, &'static str)],
 }
+
+impl Template {
+    /// Whether the application seems to be used.
+    pub(crate) fn is_available(&self) -> bool {
+        Directories::find().is_ok_and(|directories| self.has_directory(&directories))
+    }
+
+    fn has_directory(&self, directories: &Directories) -> bool {
+        directories.base(self.base).join(self.directory).is_dir()
+    }
+}
+
+pub(crate) fn has_user_templates() -> bool {
+    config::config_home().is_some_and(|config| config.join("matugen/config.toml").is_file())
+}
+
+/// The types that matugen knows, except for "smart", which picks one of the others.
+pub(crate) const SCHEMES: [&str; 9] = [
+    "scheme-tonal-spot",
+    "scheme-vibrant",
+    "scheme-expressive",
+    "scheme-content",
+    "scheme-fidelity",
+    "scheme-fruit-salad",
+    "scheme-rainbow",
+    "scheme-neutral",
+    "scheme-monochrome",
+];
+/// How many of them are calculated at the same time.
+const PREVIEW_WORKERS: usize = 3;
+
+/// The most important colors of a scheme.
+pub(crate) type Preview = [Rgb; 4];
 
 macro_rules! file {
     ($name:literal, $output:literal) => {
@@ -47,6 +86,7 @@ macro_rules! file {
 pub(crate) const TEMPLATES: &[Template] = &[
     Template {
         name: "gtk",
+        title: "GTK",
         base: Base::Config,
         directory: "",
         files: &[
@@ -56,24 +96,28 @@ pub(crate) const TEMPLATES: &[Template] = &[
     },
     Template {
         name: "hyprland",
+        title: "HYPRLAND",
         base: Base::Config,
         directory: "hypr/dms",
         files: &[file!("hypr-colors.lua", "hypr/dms/colors.lua")],
     },
     Template {
         name: "qt5ct",
+        title: "QT 5",
         base: Base::Config,
         directory: "qt5ct",
         files: &[file!("qtct-colors.conf", "qt5ct/colors/matugen.conf")],
     },
     Template {
         name: "qt6ct",
+        title: "QT 6",
         base: Base::Config,
         directory: "qt6ct",
         files: &[file!("qtct-colors.conf", "qt6ct/colors/matugen.conf")],
     },
     Template {
         name: "kcolorscheme",
+        title: "KDE",
         base: Base::Data,
         directory: "",
         files: &[
@@ -90,6 +134,7 @@ pub(crate) const TEMPLATES: &[Template] = &[
     },
     Template {
         name: "kitty",
+        title: "KITTY",
         base: Base::Config,
         directory: "kitty",
         files: &[
@@ -99,12 +144,14 @@ pub(crate) const TEMPLATES: &[Template] = &[
     },
     Template {
         name: "vencord",
+        title: "VENCORD",
         base: Base::Config,
         directory: "Vencord",
         files: &[file!("vesktop.css", "Vencord/themes/dank-discord.css")],
     },
     Template {
         name: "dgop",
+        title: "DGOP",
         base: Base::Config,
         directory: "dgop",
         files: &[file!("dgop.json", "dgop/colors.json")],
@@ -158,26 +205,83 @@ impl Directories {
     }
 }
 
-/// Colors everything for each request and publishes the colors for Rillway itself.
+/// Colors everything for each request and publishes the colors for Rillway itself, or what
+/// went wrong.
 pub(crate) fn start(
-    publish: impl Fn(Scheme) -> bool + Send + 'static,
+    publish: impl Fn(Result<Scheme, String>) -> bool + Send + 'static,
 ) -> io::Result<Sender<Request>> {
     let (sender, requests) = mpsc::channel::<Request>();
     thread::Builder::new().name("theme".into()).spawn(move || {
         while let Ok(request) = requests.recv() {
             // Only the latest one matters after picking several wallpapers.
             let request = requests.try_iter().last().unwrap_or(request);
-            match Directories::find().and_then(|directories| handle(&request, &directories)) {
-                Ok(scheme) => {
-                    if !publish(scheme) {
-                        return;
-                    }
-                }
-                Err(error) => eprintln!("rillway: could not change the colors: {error}"),
+            let result = Directories::find()
+                .and_then(|directories| handle(&request, &directories))
+                .map_err(|error| error.to_string());
+            if let Err(error) = &result {
+                eprintln!("rillway: could not change the colors: {error}");
+            }
+            if !publish(result) {
+                return;
             }
         }
     })?;
     Ok(sender)
+}
+
+/// Publishes how every scheme would look like, without changing anything.
+pub(crate) fn start_previews(
+    publish: impl Fn(&'static str, Preview) -> bool + Send + Sync + 'static,
+) -> io::Result<Sender<Request>> {
+    let (sender, requests) = mpsc::channel::<Request>();
+    thread::Builder::new()
+        .name("schemes".into())
+        .spawn(move || {
+            while let Ok(request) = requests.recv() {
+                let request = requests.try_iter().last().unwrap_or(request);
+                let schemes = Mutex::new(SCHEMES.iter());
+                let next = || schemes.lock().ok()?.next();
+                thread::scope(|scope| {
+                    for _ in 0..PREVIEW_WORKERS {
+                        scope.spawn(|| {
+                            while let Some(scheme) = next() {
+                                let mut request = request.clone();
+                                request.settings.scheme = (*scheme).into();
+                                // The reason is the same as for the real colors, which tell it.
+                                let Ok(preview) = preview(&request) else {
+                                    return;
+                                };
+                                if !publish(scheme, preview) {
+                                    return;
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        })?;
+    Ok(sender)
+}
+
+fn preview(request: &Request) -> io::Result<Preview> {
+    let colors = read_colors(request)?;
+    let color = |role| colors.rgb(role, request.settings.mode);
+    Ok([
+        color("primary")?,
+        color("secondary")?,
+        color("tertiary")?,
+        color("primary_container")?,
+    ])
+}
+
+/// Asks matugen for the colors without writing anything.
+fn read_colors(request: &Request) -> io::Result<Colors> {
+    // Several of them can be at work.
+    let work = WorkDirectory::new()?;
+    let empty = work.write("empty.toml", "[config]\n[templates]\n")?;
+    let mut command = matugen(request, &empty);
+    command.args(["--json", "hex", "--dry-run"]);
+    Colors::read(&run(command)?)
 }
 
 fn handle(request: &Request, directories: &Directories) -> io::Result<Scheme> {
@@ -214,13 +318,10 @@ fn key(request: &Request, directories: &Directories) -> String {
 }
 
 fn generate(request: &Request, directories: &Directories) -> io::Result<Colors> {
-    let work = WorkDirectory::new()?;
     let settings = &request.settings;
-    let empty = work.write("empty.toml", "[config]\n[templates]\n")?;
-    let mut preview = matugen(request, &empty);
-    preview.args(["--json", "hex", "--dry-run"]);
-    let colors = Colors::read(&run(preview)?)?;
+    let colors = read_colors(request)?;
     if settings.matugen {
+        let work = WorkDirectory::new()?;
         let config = work.write(
             "config.toml",
             &build_config(settings, directories, &work)?.to_string(),
@@ -373,7 +474,7 @@ fn build_config(
             continue;
         };
         let base = directories.base(template.base);
-        if !base.join(template.directory).is_dir() {
+        if !template.has_directory(directories) {
             continue;
         }
         for (index, (source, contents, output)) in template.files.iter().enumerate() {
@@ -453,7 +554,10 @@ impl WorkDirectory {
         let parent = env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .ok_or_else(|| io::Error::other("XDG_RUNTIME_DIR is not set"))?;
-        let path = parent.join(format!("rillway-theme-{}", std::process::id()));
+        // Every run has its own.
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let number = COUNT.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!("rillway-theme-{}-{number}", std::process::id()));
         fs::create_dir_all(&path)?;
         Ok(Self(path))
     }

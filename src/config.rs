@@ -108,6 +108,15 @@ impl Mode {
     }
 }
 
+impl Transition {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Glitch => "glitch",
+            Self::None => "none",
+        }
+    }
+}
+
 /// The colors of Rillway itself.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
