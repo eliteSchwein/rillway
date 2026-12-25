@@ -54,18 +54,18 @@ pub(crate) fn show(bar: &TopBar, snapshot: &Snapshot) {
         .gpus
         .iter()
         .enumerate()
-        .map(|(index, usage)| GpuReading {
+        .map(|(index, gpu)| GpuReading {
             label: match snapshot.gpus.len() {
                 1 => "GPU".into(),
                 _ => format!("GPU{}", index + 1).into(),
             },
-            reading: match usage {
-                Usage::Percent(value) => percent(*value),
+            reading: match gpu.usage {
+                Usage::Percent(value) => percent(value),
                 Usage::Asleep => "OFF".into(),
                 Usage::Unknown => "—".into(),
             },
-            percent: match usage {
-                Usage::Percent(value) => *value,
+            percent: match gpu.usage {
+                Usage::Percent(value) => value,
                 Usage::Asleep | Usage::Unknown => 0,
             },
         })

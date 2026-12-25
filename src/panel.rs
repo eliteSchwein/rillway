@@ -565,6 +565,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
 
     let (reports, report_source) = channel::channel();
     let monitor = monitor::start(move |report| reports.send(report).is_ok())?;
+    monitor_ui::connect(&ui.system, &monitor);
 
     let (calls, call_source) = channel::channel();
     if let Err(error) = ipc::start(move |call| calls.send(call).is_ok(), actions.clone()) {
@@ -782,13 +783,14 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         let now = Instant::now();
         if now >= next_update {
             panel.status.read();
+            panel.status.record_gpus(&panel.snapshot.gpus);
             for bar in &panel.bars {
                 panel.status.show(&bar.ui);
                 // The date does not always have the same width.
                 bar.update_input_region(&panel.compositor);
             }
             if panel.overlay == Some(SYSTEM) {
-                monitor_ui::show_status(&panel.ui.system, &panel.status);
+                panel.show_system();
             }
             next_update = now + Duration::from_secs(1);
         }
@@ -1101,7 +1103,7 @@ struct Panel {
     center_requests: Sender<center::Request>,
     activity: ActivityView,
     /// Starts and stops the measurements for the system window.
-    monitor: Sender<bool>,
+    monitor: Sender<monitor::Request>,
     /// The latest one.
     report: Report,
     bars: Vec<Bar>,
@@ -1671,12 +1673,21 @@ impl Panel {
     fn show_system(&self) {
         if self.overlay == Some(SYSTEM) {
             monitor_ui::show_status(&self.ui.system, &self.status);
-            monitor_ui::show(&self.ui.system, &self.report, &self.snapshot.gpus);
+            monitor_ui::show(
+                &self.ui.system,
+                &self.report,
+                &self.snapshot.gpus,
+                &self.status,
+            );
         }
     }
 
     fn watch_system(&self, is_watched: bool) {
-        if self.monitor.send(is_watched).is_err() {
+        if self
+            .monitor
+            .send(monitor::Request::Watch(is_watched))
+            .is_err()
+        {
             eprintln!("rillway: the system monitor has stopped");
         }
     }
@@ -2735,8 +2746,10 @@ mod tests {
     #[test]
     fn system_window_fits_its_contents() -> Result<(), Box<dyn Error>> {
         use crate::{
-            gpu::{Details, Usage},
-            monitor::{Drive, Memory},
+            PowerProfile,
+            gpu::{self, Details, Usage},
+            monitor::{Drive, Memory, Request},
+            power::Power,
         };
 
         let ui = Ui::new()?;
@@ -2746,7 +2759,9 @@ mod tests {
         let window = &ui.system_window.window;
         // The height of everything that is visible.
         let shown = |report: &Report| {
-            monitor_ui::show(&ui.system, report, &[Usage::Percent(120), Usage::Asleep]);
+            let readings = [Usage::Percent(120), Usage::Asleep]
+                .map(|usage| gpu::Reading { usage, power: None });
+            monitor_ui::show(&ui.system, report, &readings, &Status::default());
             // The first drawing only finds out how high the contents are.
             render(window, width, height);
             let pixels = render(window, width, height);
@@ -2766,6 +2781,21 @@ mod tests {
         ];
         let with_gpus = shown(&report);
         assert!(with_gpus > empty);
+        report.power = Some(Power {
+            active: PowerProfile::Balanced,
+            available: vec![PowerProfile::Balanced, PowerProfile::Performance],
+            degraded: Some("lap-detected".into()),
+        });
+        let with_profiles = shown(&report);
+        assert!(with_profiles > with_gpus);
+        let (requests, selected) = mpsc::channel();
+        monitor_ui::connect(&ui.system, &requests);
+        // Below the title and the heading.
+        click(window, 330.0, 74.0);
+        assert_eq!(
+            selected.try_iter().collect::<Vec<_>>(),
+            [Request::SelectProfile(PowerProfile::Performance)]
+        );
         assert_eq!(events.try_iter().count(), 0);
         click(window, 200.0, height as f32 - 10.0);
         assert_eq!(events.try_iter().collect::<Vec<_>>(), [UiEvent::ClosePopup]);
@@ -3783,13 +3813,16 @@ mod tests {
 
     #[test]
     fn every_graphics_card_gets_a_meter_while_there_is_room() -> Result<(), Box<dyn Error>> {
-        use crate::gpu::Usage;
+        use crate::gpu::{Reading, Usage};
 
         let ui = Ui::new()?;
         let bar = ui.new_bar()?;
         let left_edge = |gpus: Vec<Usage>, width: u32| {
             let snapshot = Snapshot {
-                gpus,
+                gpus: gpus
+                    .into_iter()
+                    .map(|usage| Reading { usage, power: None })
+                    .collect(),
                 ..Snapshot::default()
             };
             controls::show(&bar.bar, &snapshot);

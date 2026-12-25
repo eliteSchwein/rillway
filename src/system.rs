@@ -21,7 +21,7 @@ pub(crate) struct Snapshot {
     pub(crate) wifi: Option<Wifi>,
     pub(crate) bluetooth: Option<Bluetooth>,
     pub(crate) output: Option<Audio>,
-    pub(crate) gpus: Vec<gpu::Usage>,
+    pub(crate) gpus: Vec<gpu::Reading>,
 }
 
 #[derive(Debug, PartialEq)]

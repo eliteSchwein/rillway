@@ -1,12 +1,22 @@
 import { BarText, Icon, Theme } from "common.slint";
-import { SlantedBar } from "controls.slint";
+import { SlantedBar, SlantedButton } from "controls.slint";
 import { PopupFrame, Unfold } from "popup.slint";
+
+export enum PowerProfile {
+    power-saver,
+    balanced,
+    performance,
+}
 
 export struct SystemGpu {
     name: string,
     reading: string,
     percent: int,
     detail: string,
+    history: [int],
+    has-power: bool,
+    power: string,
+    power-history: [int],
     has-memory: bool,
     memory-percent: int,
     memory: string,
@@ -40,6 +50,7 @@ global Levels {
 component Heading inherits HorizontalLayout {
     in property <string> text;
     in property <string> note;
+    in property <color> note-color: Theme.text-muted;
 
     height: 22px;
     spacing: 8px;
@@ -63,9 +74,30 @@ component Heading inherits HorizontalLayout {
 
     if root.note != "": BarText {
         text: root.note;
-        color: Theme.text-muted;
+        color: root.note-color;
         font-size: 13px;
         letter-spacing: 1px;
+    }
+}
+
+// One bar for each of the last seconds, the latest on the right.
+component Graph inherits Rectangle {
+    // In percent of the height.
+    in property <[int]> values;
+    in property <color> tint: Theme.cyan;
+    // Marks high values, as in the bar.
+    in property <bool> warns;
+    // Grows from the top.
+    in property <bool> hanging;
+
+    private property <length> pitch: (self.width + 2px) / max(1, root.values.length);
+
+    for percent[second] in root.values: Rectangle {
+        x: round(second * root.pitch / 1px) * 1px;
+        y: root.hanging ? 0px : parent.height - self.height;
+        width: max(1px, floor(root.pitch / 1px) * 1px - 2px);
+        height: max(1px, percent / 100 * parent.height);
+        background: (root.warns ? Levels.tint(percent) : root.tint).with-alpha(70%);
     }
 }
 
@@ -144,8 +176,17 @@ export component SystemWindow inherits Window {
     in property <string> processor;
     in property <int> cpu-percent;
     in property <string> cpu-detail;
-    // The usage in each of the last seconds, the latest at the end.
+    // The histories contain a value for each of the last seconds, the latest at the end.
     in property <[int]> history;
+    in property <[int]> memory-history;
+    in property <[int]> down-history;
+    in property <[int]> up-history;
+    in property <string> traffic-peak;
+    // Empty if they cannot be changed.
+    in property <[PowerProfile]> profiles;
+    in property <PowerProfile> profile;
+    // Why the computer does not reach its full speed.
+    in property <string> slowed-down;
     in property <[int]> cores;
     in property <int> memory-percent;
     in property <string> memory-detail;
@@ -157,6 +198,7 @@ export component SystemWindow inherits Window {
     in property <[SystemConnection]> connections;
     in property <[SystemProgram]> programs;
     in property <string> uptime;
+    callback select-profile(PowerProfile);
     // A click below the frame.
     callback dismissed;
 
@@ -197,6 +239,27 @@ export component SystemWindow inherits Window {
                     alignment: start;
                     spacing: 8px;
 
+                    if root.profiles.length > 0: VerticalLayout {
+                        spacing: 4px;
+
+                        Heading {
+                            text: "POWER PROFILE";
+                            note: root.slowed-down;
+                            note-color: Theme.yellow;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 4px;
+
+                            for profile in root.profiles: SlantedButton {
+                                width: (list.width - (root.profiles.length - 1) * 4px) / root.profiles.length;
+                                text: profile == PowerProfile.power-saver ? "POWER SAVER" : profile == PowerProfile.balanced ? "BALANCED" : "PERFORMANCE";
+                                active: profile == root.profile;
+                                clicked => { root.select-profile(profile); }
+                            }
+                        }
+                    }
+
                     VerticalLayout {
                         Heading {
                             text: "PROCESSOR";
@@ -223,16 +286,10 @@ export component SystemWindow inherits Window {
                             }
                         }
 
-                        Rectangle {
+                        Graph {
                             height: 48px;
-
-                            for percent[second] in root.history: Rectangle {
-                                x: second * 7px;
-                                y: parent.height - self.height;
-                                width: 5px;
-                                height: max(1px, percent / 100 * parent.height);
-                                background: Levels.tint(percent).with-alpha(70%);
-                            }
+                            values: root.history;
+                            warns: true;
                         }
 
                         // One for each core.
@@ -264,6 +321,12 @@ export component SystemWindow inherits Window {
                             name: "RAM";
                             percent: root.memory-percent;
                             detail: root.memory-detail;
+                        }
+
+                        Graph {
+                            height: 28px;
+                            values: root.memory-history;
+                            warns: true;
                         }
 
                         if root.has-swap: Usage {
@@ -305,12 +368,35 @@ export component SystemWindow inherits Window {
                                 }
                             }
 
-                            VerticalLayout {
-                                padding-bottom: 4px;
+                            Graph {
+                                height: 28px;
+                                values: gpu.history;
+                                warns: true;
+                            }
 
-                                SlantedBar {
-                                    value: gpu.percent / 100;
-                                    tint: Levels.tint(gpu.percent);
+                            if gpu.has-power: VerticalLayout {
+                                HorizontalLayout {
+                                    height: 24px;
+
+                                    BarText {
+                                        text: "Power";
+                                        color: Theme.text;
+                                        font-size: 15px;
+                                    }
+
+                                    Rectangle { }
+
+                                    BarText {
+                                        text: gpu.power;
+                                        color: Theme.text-muted;
+                                        font-size: 13px;
+                                    }
+                                }
+
+                                Graph {
+                                    height: 20px;
+                                    values: gpu.power-history;
+                                    tint: Theme.red;
                                 }
                             }
 
@@ -333,7 +419,10 @@ export component SystemWindow inherits Window {
                     }
 
                     if root.connections.length > 0: VerticalLayout {
-                        Heading { text: "NETWORK"; }
+                        Heading {
+                            text: "NETWORK";
+                            note: root.traffic-peak;
+                        }
 
                         for connection in root.connections: HorizontalLayout {
                             height: 24px;
@@ -354,6 +443,21 @@ export component SystemWindow inherits Window {
                                 text: connection.up;
                                 is-up: true;
                             }
+                        }
+
+                        // Each has its own scale, because uploads are usually far smaller.
+                        Graph {
+                            height: 24px;
+                            values: root.down-history;
+                        }
+
+                        Rectangle { height: 2px; }
+
+                        Graph {
+                            height: 16px;
+                            values: root.up-history;
+                            tint: Theme.red;
+                            hanging: true;
                         }
                     }
 

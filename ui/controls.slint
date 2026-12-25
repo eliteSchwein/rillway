@@ -31,6 +31,8 @@ export component Sweep inherits Rectangle {
 export component SlantedButton inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
+    // For the current one of several choices.
+    in property <bool> active;
     callback clicked;
 
     private property <bool> hovered: touch.has-hover && root.enabled;
@@ -47,8 +49,8 @@ export component SlantedButton inherits Rectangle {
         viewbox-width: root.w;
         viewbox-height: 21;
         commands: root.outline;
-        fill: Theme.ink;
-        stroke: root.hovered ? Theme.red : Theme.red-muted;
+        fill: root.active ? Theme.cyan.transparentize(0.85) : Theme.ink;
+        stroke: root.hovered ? Theme.red : root.active ? Theme.cyan : Theme.red-muted;
         stroke-width: 1px;
     }
 
@@ -63,7 +65,7 @@ export component SlantedButton inherits Rectangle {
         horizontal-alignment: center;
         overflow: elide;
         text: root.text;
-        color: root.hovered ? Theme.ink : Theme.text;
+        color: root.hovered ? Theme.ink : root.active ? Theme.cyan : Theme.text;
         animate color { duration: Theme.hover-time; }
         font-size: 13px;
         letter-spacing: 1px;

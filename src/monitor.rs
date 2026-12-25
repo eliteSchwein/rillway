@@ -10,14 +10,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+use zbus::blocking::Connection;
+
 use crate::{
-    gpu,
+    PowerProfile, bus, gpu,
+    power::{self, Power},
     status::{CpuTimes, memory_value},
 };
 
 const INTERVAL: Duration = Duration::from_secs(1);
-/// The time between the first two measurements, of which only the difference tells something.
-const FIRST_INTERVAL: Duration = Duration::from_millis(250);
+/// The time between the first two measurements, of which only the difference tells something,
+/// and until a change is shown.
+const SHORT_INTERVAL: Duration = Duration::from_millis(250);
+const BUS_TIMEOUT: Duration = Duration::from_secs(2);
 /// Drives fill up slowly.
 const DRIVES_INTERVAL: Duration = Duration::from_secs(10);
 /// The names of the sensors in processors.
@@ -40,14 +45,6 @@ pub(crate) struct Drive {
     pub(crate) path: String,
     pub(crate) used: u64,
     pub(crate) available: u64,
-}
-
-/// The current speed in bytes per second.
-#[derive(Debug, PartialEq)]
-pub(crate) struct Connection {
-    pub(crate) name: String,
-    pub(crate) down: u64,
-    pub(crate) up: u64,
 }
 
 /// All processes of a program together.
@@ -74,29 +71,43 @@ pub(crate) struct Report {
     /// In the same order as their usage in the bar.
     pub(crate) gpus: Vec<gpu::Details>,
     pub(crate) drives: Vec<Drive>,
-    pub(crate) connections: Vec<Connection>,
     /// The busiest ones.
     pub(crate) programs: Vec<Program>,
     pub(crate) uptime: Duration,
+    /// `None` without power-profiles-daemon.
+    pub(crate) power: Option<Power>,
 }
 
-/// Measures every second while the returned sender was last sent `true`.
-pub(crate) fn start(publish: impl Fn(Report) -> bool + Send + 'static) -> io::Result<Sender<bool>> {
+#[derive(Debug, PartialEq)]
+pub(crate) enum Request {
+    /// Whether the window is open, and the measurements are needed.
+    Watch(bool),
+    SelectProfile(PowerProfile),
+}
+
+/// Measures every second while the returned sender was last asked to watch.
+pub(crate) fn start(
+    publish: impl Fn(Report) -> bool + Send + 'static,
+) -> io::Result<Sender<Request>> {
     let (sender, requests) = mpsc::channel();
     thread::Builder::new()
         .name("monitor".into())
         .spawn(move || {
-            while let Ok(is_watched) = requests.recv() {
-                if !is_watched {
+            while let Ok(request) = requests.recv() {
+                if request != Request::Watch(true) {
                     continue;
                 }
                 let mut sampler = Sampler::default();
                 sampler.sample();
-                let mut interval = FIRST_INTERVAL;
+                let mut interval = SHORT_INTERVAL;
                 loop {
                     match requests.recv_timeout(interval) {
-                        Ok(true) => {}
-                        Ok(false) => break,
+                        Ok(Request::Watch(true)) => {}
+                        Ok(Request::Watch(false)) => break,
+                        Ok(Request::SelectProfile(profile)) => {
+                            sampler.select_profile(profile);
+                            interval = SHORT_INTERVAL;
+                        }
                         Err(RecvTimeoutError::Disconnected) => return,
                         Err(RecvTimeoutError::Timeout) => {
                             if !publish(sampler.sample()) {
@@ -126,11 +137,12 @@ struct Sampler {
     cpu: Option<CpuTimes>,
     cores: Vec<CpuTimes>,
     processes: HashMap<u32, Process>,
-    traffic: HashMap<String, (Instant, u64, u64)>,
     drives: Option<Instant>,
     /// Whether the drives were read, and what was found.
     known_drives: Vec<(String, u64, u64)>,
     gpu_names: gpu::Names,
+    /// `None` until it is needed, and if the bus cannot be reached.
+    bus: Option<Connection>,
 }
 
 impl Sampler {
@@ -171,9 +183,9 @@ impl Sampler {
                     available: *available,
                 })
                 .collect(),
-            connections: self.read_connections(),
             programs: self.read_programs(elapsed),
             uptime: uptime(),
+            power: self.bus().and_then(power::read),
         }
     }
 
@@ -206,38 +218,17 @@ impl Sampler {
             .collect()
     }
 
-    fn read_connections(&mut self) -> Vec<Connection> {
-        let mut names: Vec<String> = fs::read_dir("/sys/class/net")
-            .into_iter()
-            .flatten()
-            .flatten()
-            // Virtual ones, such as of containers, only pass on what the others transfer.
-            .filter(|entry| entry.path().join("device").exists())
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .collect();
-        names.sort();
-        let mut connections = Vec::new();
-        for name in names {
-            let path = Path::new("/sys/class/net").join(&name);
-            if fs::read_to_string(path.join("operstate")).is_ok_and(|state| state.trim() != "up") {
-                continue;
-            }
-            let counter = |file: &str| read::<u64>(&path.join("statistics").join(file));
-            let (Some(down), Some(up)) = (counter("rx_bytes"), counter("tx_bytes")) else {
-                continue;
-            };
-            let now = Instant::now();
-            let previous = self.traffic.insert(name.clone(), (now, down, up));
-            let speed = |now: u64, before: u64, seconds: f64| {
-                (now.saturating_sub(before) as f64 / seconds).round() as u64
-            };
-            let (down, up) = previous.map_or((0, 0), |(since, old_down, old_up)| {
-                let seconds = now.duration_since(since).as_secs_f64().max(0.001);
-                (speed(down, old_down, seconds), speed(up, old_up, seconds))
-            });
-            connections.push(Connection { name, down, up });
+    fn bus(&mut self) -> Option<&Connection> {
+        if self.bus.is_none() {
+            self.bus = bus::connect(BUS_TIMEOUT).ok();
         }
-        connections
+        self.bus.as_ref()
+    }
+
+    fn select_profile(&mut self, profile: PowerProfile) {
+        if let Some(Err(error)) = self.bus().map(|bus| power::select(bus, profile)) {
+            eprintln!("rillway: cannot change the power profile: {error}");
+        }
     }
 
     /// `elapsed` is the time that all processors together had.

@@ -18,6 +18,20 @@ pub(crate) enum Usage {
     Unknown,
 }
 
+/// In watts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Power {
+    pub(crate) watts: u64,
+    pub(crate) limit: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Reading {
+    pub(crate) usage: Usage,
+    /// `None` if the driver does not report it, or the card is asleep.
+    pub(crate) power: Option<Power>,
+}
+
 #[derive(Default)]
 pub(crate) struct Sampler {
     /// The last idle time in milliseconds of each Intel graphics unit.
@@ -26,26 +40,34 @@ pub(crate) struct Sampler {
 
 impl Sampler {
     /// Returns one entry per card, starting with the one used for booting.
-    pub(crate) fn sample(&mut self) -> Vec<Usage> {
+    pub(crate) fn sample(&mut self) -> Vec<Reading> {
         let cards = cards();
         let needs_nvidia = cards
             .iter()
             .any(|card| card.driver == "nvidia" && !card.is_asleep());
-        let nvidia = needs_nvidia.then(nvidia_usage).unwrap_or_default();
+        let nvidia = if needs_nvidia {
+            query_nvidia("utilization.gpu,power.draw,power.limit")
+        } else {
+            String::new()
+        };
         cards
             .iter()
             .map(|card| {
                 if card.is_asleep() {
-                    return Usage::Asleep;
+                    return Reading {
+                        usage: Usage::Asleep,
+                        power: None,
+                    };
                 }
-                let percent = match card.driver.as_str() {
-                    "nvidia" => find_nvidia(&nvidia, &card.slot),
-                    "i915" | "xe" => self.intel_usage(card),
-                    _ => read(&card.device.join("gpu_busy_percent")),
+                let (percent, power) = match card.driver.as_str() {
+                    "nvidia" => parse_nvidia_usage(&nvidia, &card.slot),
+                    "i915" | "xe" => (self.intel_usage(card), None),
+                    _ => (read(&card.device.join("gpu_busy_percent")), card.power()),
                 };
-                percent.map_or(Usage::Unknown, |percent| {
+                let usage = percent.map_or(Usage::Unknown, |percent| {
                     Usage::Percent(percent.clamp(0, 100))
-                })
+                });
+                Reading { usage, power }
             })
             .collect()
     }
@@ -72,8 +94,6 @@ pub(crate) struct Details {
     pub(crate) name: String,
     /// In degrees Celsius.
     pub(crate) temperature: Option<i32>,
-    /// In watts.
-    pub(crate) power: Option<i32>,
     /// `None` for cards that use the memory of the computer.
     pub(crate) memory: Option<Memory>,
 }
@@ -87,7 +107,11 @@ pub(crate) fn details(names: &mut Names) -> Vec<Details> {
     let needs_nvidia = cards
         .iter()
         .any(|card| card.driver == "nvidia" && !card.is_asleep());
-    let nvidia = needs_nvidia.then(nvidia_details).unwrap_or_default();
+    let nvidia = if needs_nvidia {
+        query_nvidia("temperature.gpu,memory.used,memory.total")
+    } else {
+        String::new()
+    };
     cards
         .iter()
         .map(|card| {
@@ -98,7 +122,7 @@ pub(crate) fn details(names: &mut Names) -> Vec<Details> {
             let details = if card.is_asleep() {
                 Details::default()
             } else if card.driver == "nvidia" {
-                parse_nvidia_details(&nvidia, &card.slot).unwrap_or_default()
+                parse_nvidia_details(&nvidia, &card.slot)
             } else {
                 card.details()
             };
@@ -140,15 +164,29 @@ impl Card {
             .unwrap_or_else(|| format!("{} graphics", self.driver))
     }
 
+    /// A file with measurements of the driver in the kernel.
+    fn sensor(&self, file: &str) -> Option<u64> {
+        let sensors = children(&self.device.join("hwmon"), "hwmon").pop()?;
+        read(&sensors.join(file))
+    }
+
+    fn power(&self) -> Option<Power> {
+        // In microwatts.
+        let watts = |file| Some(self.sensor(file)? / 1_000_000);
+        Some(Power {
+            watts: watts("power1_average").or_else(|| watts("power1_input"))?,
+            limit: watts("power1_cap")?,
+        })
+    }
+
     /// As reported by the drivers in the kernel.
     fn details(&self) -> Details {
-        let sensor = children(&self.device.join("hwmon"), "hwmon").pop();
-        let measure = |file: &str| read::<i64>(&sensor.as_ref()?.join(file));
         let bytes = |file: &str| read::<u64>(&self.device.join(file));
         Details {
             name: String::new(),
-            temperature: measure("temp1_input").map(|value| (value / 1000) as i32),
-            power: measure("power1_average").map(|value| (value / 1_000_000) as i32),
+            temperature: self
+                .sensor("temp1_input")
+                .map(|value| (value / 1000) as i32),
             memory: bytes("mem_info_vram_used")
                 .zip(bytes("mem_info_vram_total"))
                 .map(|(used, total)| Memory { used, total }),
@@ -237,14 +275,6 @@ fn busy_percent(idle: u64, elapsed: f64) -> Option<i32> {
     (elapsed > 0.0).then(|| (100.0 * (1.0 - idle as f64 / elapsed)).round().max(0.0) as i32)
 }
 
-fn nvidia_usage() -> Vec<(String, i32)> {
-    parse_nvidia(&query_nvidia("utilization.gpu"))
-}
-
-fn nvidia_details() -> String {
-    query_nvidia("temperature.gpu,power.draw,memory.used,memory.total")
-}
-
 /// Every line starts with the slot. Empty if `nvidia-smi` is missing or fails.
 fn query_nvidia(values: &str) -> String {
     let output = Command::new("nvidia-smi")
@@ -258,47 +288,45 @@ fn query_nvidia(values: &str) -> String {
     }
 }
 
-/// The values of older cards can be missing.
-fn parse_nvidia_details(output: &str, slot: &str) -> Option<Details> {
-    let mut fields = output.lines().find_map(|line| {
-        let (candidate, values) = line.split_once(',')?;
-        candidate.trim().to_lowercase().ends_with(slot).then(|| {
-            values
-                .split(',')
-                .map(|value| value.trim().parse::<f64>().ok())
-        })
-    })?;
-    let mut next = || fields.next().flatten();
-    let (temperature, power, used, total) = (next(), next(), next(), next());
+/// Returns the values of a card. Those of older cards can be missing.
+fn nvidia_values<const COUNT: usize>(output: &str, slot: &str) -> [Option<f64>; COUNT] {
+    let mut values = [None; COUNT];
+    let fields = output.lines().find_map(|line| {
+        let (candidate, fields) = line.split_once(',')?;
+        // It writes the PCI domain with eight digits, the kernel with four.
+        candidate
+            .trim()
+            .to_lowercase()
+            .ends_with(slot)
+            .then_some(fields)
+    });
+    for (value, field) in values.iter_mut().zip(fields.unwrap_or_default().split(',')) {
+        *value = field.trim().parse().ok();
+    }
+    values
+}
+
+fn parse_nvidia_usage(output: &str, slot: &str) -> (Option<i32>, Option<Power>) {
+    let [percent, watts, limit] = nvidia_values(output, slot);
+    let power = watts.zip(limit).map(|(watts, limit)| Power {
+        watts: watts.round() as u64,
+        limit: limit.round() as u64,
+    });
+    (percent.map(|percent| percent.round() as i32), power)
+}
+
+fn parse_nvidia_details(output: &str, slot: &str) -> Details {
+    let [temperature, used, total] = nvidia_values(output, slot);
     // In mebibytes.
     let bytes = |value: f64| value as u64 * 1024 * 1024;
-    Some(Details {
+    Details {
         name: String::new(),
         temperature: temperature.map(|value| value.round() as i32),
-        power: power.map(|value| value.round() as i32),
         memory: used.zip(total).map(|(used, total)| Memory {
             used: bytes(used),
             total: bytes(total),
         }),
-    })
-}
-
-fn parse_nvidia(output: &str) -> Vec<(String, i32)> {
-    output
-        .lines()
-        .filter_map(|line| {
-            let (slot, percent) = line.split_once(',')?;
-            Some((slot.trim().to_lowercase(), percent.trim().parse().ok()?))
-        })
-        .collect()
-}
-
-/// `nvidia-smi` writes the PCI domain with eight digits, the kernel with four.
-fn find_nvidia(usage: &[(String, i32)], slot: &str) -> Option<i32> {
-    usage
-        .iter()
-        .find(|(candidate, _)| candidate.ends_with(slot))
-        .map(|(_, percent)| *percent)
+    }
 }
 
 #[cfg(test)]
@@ -307,12 +335,19 @@ mod tests {
 
     #[test]
     fn nvidia_cards_are_matched_by_slot() {
-        let usage =
-            parse_nvidia("00000000:01:00.0, 11\n00000000:0A:00.0, 97\n00000000:0B:00.0, [N/A]\n");
-        assert_eq!(find_nvidia(&usage, "0000:01:00.0"), Some(11));
-        assert_eq!(find_nvidia(&usage, "0000:0a:00.0"), Some(97));
-        assert_eq!(find_nvidia(&usage, "0000:0b:00.0"), None);
-        assert!(parse_nvidia("NVIDIA-SMI has failed").is_empty());
+        let output = "00000000:01:00.0, 11, 101.51, 480.00\n\
+            00000000:0A:00.0, 97, [N/A], [N/A]\n00000000:0B:00.0, [N/A], 20, 100\n";
+        let power = |watts, limit| Some(Power { watts, limit });
+        for (slot, expected) in [
+            ("0000:01:00.0", (Some(11), power(102, 480))),
+            ("0000:0a:00.0", (Some(97), None)),
+            ("0000:0b:00.0", (None, power(20, 100))),
+            ("0000:0c:00.0", (None, None)),
+        ] {
+            assert_eq!(parse_nvidia_usage(output, slot), expected, "{slot}");
+        }
+        let failed = parse_nvidia_usage("NVIDIA-SMI has failed", "0000:01:00.0");
+        assert_eq!(failed, (None, None));
     }
 
     #[test]
@@ -339,28 +374,26 @@ mod tests {
 
     #[test]
     fn nvidia_details_can_be_incomplete() {
-        let output = "00000000:01:00.0, 42, 101.51, 5484, 24564\n\
-            00000000:0A:00.0, 50, [N/A], [N/A], [N/A]\n";
+        let output = "00000000:01:00.0, 42, 5484, 24564\n00000000:0A:00.0, 50, [N/A], [N/A]\n";
         let mebibyte = 1024 * 1024;
         assert_eq!(
             parse_nvidia_details(output, "0000:01:00.0"),
-            Some(Details {
+            Details {
                 name: String::new(),
                 temperature: Some(42),
-                power: Some(102),
                 memory: Some(Memory {
                     used: 5484 * mebibyte,
                     total: 24564 * mebibyte
                 }),
-            })
+            }
         );
         assert_eq!(
             parse_nvidia_details(output, "0000:0a:00.0"),
-            Some(Details {
+            Details {
                 temperature: Some(50),
                 ..Details::default()
-            })
+            }
         );
-        assert_eq!(parse_nvidia_details("", "0000:01:00.0"), None);
+        assert_eq!(parse_nvidia_details("", "0000:01:00.0"), Details::default());
     }
 }

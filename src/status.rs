@@ -1,9 +1,14 @@
-use std::{collections::VecDeque, fs};
+use std::fs;
 
 use chrono::{DateTime, Local};
 use slint::{ModelRc, SharedString};
 
-use crate::TopBar;
+use crate::{
+    TopBar,
+    gpu::{self, Usage},
+    history::History,
+    traffic::Traffic,
+};
 
 /// The latest readings, which every bar shows.
 #[derive(Default)]
@@ -12,12 +17,19 @@ pub(crate) struct Status {
     cpu: Option<i32>,
     memory: Option<i32>,
     previous_cpu: Option<CpuTimes>,
-    /// The latest usages of the processor.
-    history: VecDeque<i32>,
+    pub(crate) cpu_history: History,
+    pub(crate) memory_history: History,
+    /// In the same order as the graphics cards themselves.
+    pub(crate) gpu_histories: Vec<GpuHistory>,
+    pub(crate) traffic: Traffic,
 }
 
-/// How many seconds the history covers. Fills the width of the graph in `system.slint`.
-const HISTORY: usize = 61;
+#[derive(Clone, Default)]
+pub(crate) struct GpuHistory {
+    pub(crate) usage: History,
+    /// In watts.
+    pub(crate) power: History,
+}
 
 /// The counters of one processor, or of all together.
 #[derive(Clone, Copy)]
@@ -53,10 +65,22 @@ impl Status {
         self.time = Local::now();
         self.cpu = self.cpu_usage();
         self.memory = memory_usage();
-        if self.history.len() == HISTORY {
-            self.history.pop_front();
+        self.cpu_history.push(as_value(self.cpu));
+        self.memory_history.push(as_value(self.memory));
+        self.traffic.read();
+    }
+
+    /// Must be called once per second, like `read`.
+    pub(crate) fn record_gpus(&mut self, gpus: &[gpu::Reading]) {
+        self.gpu_histories
+            .resize_with(gpus.len(), GpuHistory::default);
+        for (history, gpu) in self.gpu_histories.iter_mut().zip(gpus) {
+            history.usage.push(match gpu.usage {
+                Usage::Percent(percent) => as_value(Some(percent)),
+                Usage::Asleep | Usage::Unknown => 0,
+            });
+            history.power.push(gpu.power.map_or(0, |power| power.watts));
         }
-        self.history.push_back(self.cpu.unwrap_or_default());
     }
 
     pub(crate) fn show(&self, bar: &TopBar) {
@@ -79,14 +103,6 @@ impl Status {
 
     pub(crate) fn cpu(&self) -> Option<i32> {
         self.cpu
-    }
-
-    /// Always has the same length, so that the graph grows from the right.
-    pub(crate) fn history(&self) -> Vec<i32> {
-        let missing = HISTORY - self.history.len();
-        std::iter::repeat_n(0, missing)
-            .chain(self.history.iter().copied())
-            .collect()
     }
 }
 
@@ -115,6 +131,10 @@ pub(crate) fn memory_value(meminfo: &str, key: &str) -> Option<u64> {
         .ok()
 }
 
+fn as_value(percent: Option<i32>) -> u64 {
+    percent.map_or(0, |percent| percent.unsigned_abs().into())
+}
+
 fn percentage(used: u64, total: u64) -> Option<i32> {
     (total > 0).then(|| (100.0 * used as f64 / total as f64).round() as i32)
 }
@@ -139,15 +159,24 @@ mod tests {
     }
 
     #[test]
-    fn history_keeps_its_length() {
+    fn graphics_cards_can_come_and_go() {
+        let reading = |percent, watts| gpu::Reading {
+            usage: Usage::Percent(percent),
+            power: Some(gpu::Power { watts, limit: 480 }),
+        };
+        let asleep = gpu::Reading {
+            usage: Usage::Asleep,
+            power: None,
+        };
         let mut status = Status::default();
-        assert_eq!(status.history(), [0; HISTORY]);
-        status.history.push_back(7);
-        assert_eq!(status.history().len(), HISTORY);
-        assert_eq!(status.history().last(), Some(&7));
-        for _ in 0..2 * HISTORY {
-            status.read();
-        }
-        assert_eq!(status.history().len(), HISTORY);
+        status.record_gpus(&[reading(20, 100), asleep]);
+        status.record_gpus(&[reading(10, 90), asleep]);
+        let maximums = |status: &Status| -> Vec<_> {
+            let histories = status.gpu_histories.iter();
+            histories.map(|h| (h.usage.max(), h.power.max())).collect()
+        };
+        assert_eq!(maximums(&status), [(20, 100), (0, 0)]);
+        status.record_gpus(&[reading(5, 50)]);
+        assert_eq!(maximums(&status), [(20, 100)]);
     }
 }

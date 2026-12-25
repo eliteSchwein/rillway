@@ -45,13 +45,13 @@ pub(crate) fn objects(
     )
 }
 
-pub(crate) fn set(
+pub(crate) fn set<'a>(
     connection: &Connection,
     service: &str,
     path: &ObjectPath<'_>,
     interface: &str,
     property: &str,
-    value: bool,
+    value: impl Into<Value<'a>>,
 ) -> zbus::Result<()> {
     call(
         connection,
@@ -59,7 +59,7 @@ pub(crate) fn set(
         path,
         "org.freedesktop.DBus.Properties",
         "Set",
-        &(interface, property, Value::from(value)),
+        &(interface, property, value.into()),
     )
 }
 
