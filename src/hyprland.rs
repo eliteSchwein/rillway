@@ -41,6 +41,8 @@ struct Monitor {
     scale: f32,
     transform: i32,
     active_workspace: WorkspaceId,
+    #[serde(default)]
+    focused: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -184,6 +186,12 @@ impl State {
             .into_iter()
             .map(|monitor| monitor.name.as_str())
             .collect()
+    }
+
+    /// The monitor with the keyboard focus.
+    pub(crate) fn focused_monitor(&self) -> Option<&str> {
+        let monitor = self.monitors.iter().find(|monitor| monitor.focused)?;
+        Some(&monitor.name)
     }
 
     /// In logical pixels.

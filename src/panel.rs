@@ -7,7 +7,7 @@ use std::{
 };
 
 use calloop::{
-    EventLoop,
+    EventLoop, LoopHandle,
     channel::{self, Event as ChannelEvent},
 };
 use calloop_wayland_source::WaylandSource;
@@ -22,8 +22,8 @@ use slint::{
 };
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, Region},
-    delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
-    delegate_seat, delegate_shm,
+    delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
+    delegate_registry, delegate_seat, delegate_shm,
     output::{OutputHandler, OutputState},
     reexports::protocols::wp::{
         cursor_shape::v1::client::wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
@@ -33,6 +33,7 @@ use smithay_client_toolkit::{
     registry_handlers,
     seat::{
         Capability, SeatHandler, SeatState,
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
         pointer::{
             BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, PointerData, PointerEvent, PointerEventKind,
             PointerHandler, cursor_shape::CursorShapeManager,
@@ -51,14 +52,14 @@ use smithay_client_toolkit::{
     },
 };
 use wayland_client::{
-    Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop,
+    Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
     globals::registry_queue_init,
     protocol::{wl_callback, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
 };
 
 use crate::{
-    Cursor, DesktopOverview, DesktopPreview, NotificationCenter, Overlay, RadioWindow, TopBar,
-    TrayMenu,
+    AppLauncher, Cursor, DesktopOverview, DesktopPreview, NotificationCenter, Overlay, RadioWindow,
+    TopBar, TrayMenu,
     capture::{
         Capture, Progress,
         protocol::{
@@ -69,6 +70,8 @@ use crate::{
     controls,
     focus::FocusView,
     hyprland::{self, State},
+    ipc::{self, Call, MediaKey, PanelCommand},
+    launcher::{self, Key as LauncherKey, Launcher},
     media::{self, Artwork, Players},
     notifications::{self, History, Key},
     preview::{OverviewView, Picture, PreviewView, Tile},
@@ -99,8 +102,6 @@ const CLOSE_TIME: Duration = Duration::from_millis(140);
 const PREVIEW_DELAY: Duration = Duration::from_millis(150);
 /// How long to wait for the next step of an animation that no frame callback drives.
 const ANIMATION_STEP: Duration = Duration::from_millis(16);
-/// From linux/input-event-codes.h, which `wl_keyboard` key codes follow.
-const KEY_ESC: u32 = 1;
 
 /// Identifies the bar of one output.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,6 +125,10 @@ enum UiEvent {
     ClearNotifications,
     ToggleDoNotDisturb,
     MenuBack,
+    /// Contain the position among the visible rows of the launcher.
+    LaunchRow(usize),
+    PointAtRow(usize),
+    ScrollLauncher(i32),
 }
 
 #[derive(Clone, Copy)]
@@ -282,6 +287,8 @@ struct Ui {
     notifications_window: UiWindow,
     radio: RadioWindow,
     radio_window: UiWindow,
+    launcher: AppLauncher,
+    launcher_window: UiWindow,
 }
 
 impl Ui {
@@ -301,6 +308,8 @@ impl Ui {
         let notifications_window = UiWindow::new(&notifications, &windows)?;
         let radio = RadioWindow::new()?;
         let radio_window = UiWindow::new(&radio, &windows)?;
+        let launcher = AppLauncher::new()?;
+        let launcher_window = UiWindow::new(&launcher, &windows)?;
         Ok(Self {
             windows,
             overlay,
@@ -315,6 +324,8 @@ impl Ui {
             notifications_window,
             radio,
             radio_window,
+            launcher,
+            launcher_window,
         })
     }
 
@@ -360,6 +371,20 @@ impl Ui {
         self.notifications.on_toggle_do_not_disturb({
             let events = events.clone();
             move || emit(&events, UiEvent::ToggleDoNotDisturb)
+        });
+        let on_row = |event: fn(usize) -> UiEvent| {
+            let events = events.clone();
+            move |row| {
+                if let Ok(row) = usize::try_from(row) {
+                    emit(&events, event(row));
+                }
+            }
+        };
+        self.launcher.on_launched(on_row(UiEvent::LaunchRow));
+        self.launcher.on_pointed(on_row(UiEvent::PointAtRow));
+        self.launcher.on_scrolled({
+            let events = events.clone();
+            move |rows| emit(&events, UiEvent::ScrollLauncher(rows))
         });
         self.overview.on_select_desktop({
             let events = events.clone();
@@ -417,6 +442,14 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let (desktop_updates, desktop_source) = channel::channel();
     let switcher = hyprland::start(move |state| desktop_updates.send(state).is_ok())?;
 
+    let (catalogs, catalog_source) = channel::channel();
+    let catalog_requests = launcher::start(move |catalog| catalogs.send(catalog).is_ok())?;
+
+    let (calls, call_source) = channel::channel();
+    if let Err(error) = ipc::start(move |call| calls.send(call).is_ok(), actions.clone()) {
+        eprintln!("rillway: commands are unavailable: {error}");
+    }
+
     let levels = Rc::new(VecModel::from(vec![0; visualizer::BARS]));
     ui.radio.set_levels(ModelRc::from(levels.clone()));
 
@@ -436,6 +469,10 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         cursor_shapes: CursorShapeManager::bind(&globals, &qh).ok(),
         pointer: None,
         keyboard: None,
+        loop_handle: event_loop.handle(),
+        is_ctrl_pressed: false,
+        launcher: Launcher::default(),
+        catalog_requests,
         // Filled as soon as the event loop reports the outputs.
         bars: Vec::new(),
         next_bar_id: 0,
@@ -510,6 +547,24 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
                 panel.show_artwork();
             }
             ChannelEvent::Closed => {}
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
+        .insert_source(catalog_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg(catalog) = event {
+                panel.launcher.update(catalog);
+                panel.show_launcher();
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
+        .insert_source(call_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg(Call { command, reply }) = event {
+                // The caller may have given up.
+                let _ = reply.send(panel.perform(command));
+            }
         })
         .map_err(|error| error.error)?;
     event_loop
@@ -869,6 +924,12 @@ struct Panel {
     cursor_shapes: Option<CursorShapeManager>,
     pointer: Option<Pointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    /// Repeats keys that are held down.
+    loop_handle: LoopHandle<'static, Self>,
+    is_ctrl_pressed: bool,
+    launcher: Launcher,
+    /// Asks for the applications again.
+    catalog_requests: Sender<()>,
     bars: Vec<Bar>,
     next_bar_id: u32,
     /// The control center or a tray menu; only one is open at a time.
@@ -1169,6 +1230,7 @@ impl Panel {
         self.ui.overview.set_reveal(visible);
         self.ui.notifications.set_reveal(visible);
         self.ui.radio.set_reveal(visible);
+        self.ui.launcher.set_reveal(visible);
     }
 
     fn handle_ui_events(&mut self) {
@@ -1177,12 +1239,8 @@ impl Panel {
                 UiEvent::ToggleOverlay(bar, title) => {
                     let was_open = self.popup_bar == Some(bar) && self.overlay == Some(title);
                     self.close_popup();
-                    match title {
-                        _ if was_open => {}
-                        DESKTOPS => self.open_overview(bar),
-                        NOTIFICATIONS => self.open_notifications(bar),
-                        RADIO => self.open_radio(bar),
-                        _ => self.open_overlay(bar, title),
+                    if !was_open {
+                        self.open_window(bar, title);
                     }
                 }
                 UiEvent::SelectMenuRow(row) => {
@@ -1244,6 +1302,18 @@ impl Panel {
                     self.do_not_disturb = !self.do_not_disturb;
                     self.show_notifications();
                 }
+                UiEvent::LaunchRow(row) => {
+                    self.launcher.select_row(row);
+                    self.launch();
+                }
+                UiEvent::PointAtRow(row) => {
+                    self.launcher.select_row(row);
+                    self.show_launcher();
+                }
+                UiEvent::ScrollLauncher(rows) => {
+                    self.launcher.scroll(rows as isize);
+                    self.show_launcher();
+                }
                 UiEvent::MenuBack => {
                     if let Some(menu) = &mut self.menu {
                         menu.back();
@@ -1254,21 +1324,137 @@ impl Panel {
         }
     }
 
+    /// Closes nothing, so another window has to be closed before.
+    fn open_window(&mut self, bar: BarId, title: &'static str) {
+        match title {
+            DESKTOPS => self.open_overview(bar),
+            NOTIFICATIONS => self.open_notifications(bar),
+            RADIO => self.open_radio(bar),
+            APPS => self.open_launcher(bar),
+            _ => self.open_overlay(bar, title),
+        }
+    }
+
+    /// Carries out a command from the command line and returns what to print.
+    fn perform(&mut self, command: PanelCommand) -> Result<String, String> {
+        match command {
+            PanelCommand::Window(window, change) => {
+                let title = match window {
+                    ipc::Window::Launcher => APPS,
+                    ipc::Window::Notifications => NOTIFICATIONS,
+                    ipc::Window::Radio => RADIO,
+                    ipc::Window::Calendar => CALENDAR,
+                    ipc::Window::System => SYSTEM,
+                    ipc::Window::ControlCenter => CONTROL_CENTER,
+                    ipc::Window::Desktops => DESKTOPS,
+                };
+                let is_open = self.overlay == Some(title);
+                if change.apply(is_open) == is_open {
+                    return Ok(String::new());
+                }
+                self.close_popup();
+                if !is_open {
+                    let monitor = self.desktops.focused_monitor();
+                    let bar = self
+                        .bars
+                        .iter()
+                        .find(|bar| Some(bar.output_name.as_str()) == monitor)
+                        .or(self.bars.first())
+                        .ok_or("there is no bar")?;
+                    self.open_window(bar.id, title);
+                    if self.overlay != Some(title) {
+                        return Err(match window {
+                            ipc::Window::Radio => "no media player is running",
+                            _ => "the window is unavailable",
+                        }
+                        .into());
+                    }
+                }
+            }
+            PanelCommand::CloseWindow => self.close_popup(),
+            PanelCommand::DoNotDisturb(change) => {
+                if let Some(change) = change {
+                    self.do_not_disturb = change.apply(self.do_not_disturb);
+                    self.show_notifications();
+                }
+                return Ok(if self.do_not_disturb { "on" } else { "off" }.into());
+            }
+            PanelCommand::Media(key) => {
+                if self.players.current().is_none() {
+                    return Err("no media player is running".into());
+                }
+                self.request_media(match key {
+                    MediaKey::Toggle => media::Request::Toggle,
+                    MediaKey::Next => media::Request::Next,
+                    MediaKey::Previous => media::Request::Previous,
+                });
+            }
+        }
+        Ok(String::new())
+    }
+
+    fn open_launcher(&mut self, id: BarId) {
+        let Some(bar) = self.bar(id) else {
+            return;
+        };
+        let (width, height) = launcher::SIZE;
+        let height = self.limit_height(bar, height);
+        bar.ui.set_open_overlay(APPS.into());
+        self.overlay = Some(APPS);
+        self.launcher.reset();
+        // Finds what was installed in the meantime. Until then, the known ones are shown.
+        if self.catalog_requests.send(()).is_err() {
+            eprintln!("rillway: the list of applications is no longer updated");
+        }
+        self.open_popup(
+            id,
+            self.ui.launcher_window.clone(),
+            (width, height),
+            Placement::Left,
+            "rillway-launcher",
+        );
+        self.show_launcher();
+    }
+
+    fn show_launcher(&mut self) {
+        if self.overlay == Some(APPS) {
+            let scale = self.popup.as_ref().map_or(1, |popup| popup.scale);
+            self.launcher.show(&self.ui.launcher, scale);
+        }
+    }
+
+    fn launch(&mut self) {
+        if self.launcher.launch() {
+            self.close_popup();
+        }
+    }
+
+    fn press_key(&mut self, event: &KeyEvent) {
+        if event.keysym == Keysym::Escape {
+            self.close_popup();
+        } else if self.overlay == Some(APPS)
+            && let Some(key) =
+                LauncherKey::read(event.keysym, event.utf8.as_deref(), self.is_ctrl_pressed)
+        {
+            if self.launcher.handle(key) {
+                self.launch();
+            } else {
+                self.show_launcher();
+            }
+        }
+    }
+
     fn open_overlay(&mut self, id: BarId, title: &'static str) {
         let Some(bar) = self.bar(id) else {
             return;
         };
         let placement = match title {
-            APPS => Placement::Left,
             CALENDAR => Placement::Center,
             SYSTEM => Placement::Right(bar.ui.get_usage_margin() as i32),
             _ => Placement::Right(0),
         };
         bar.ui.set_open_overlay(title.into());
         self.ui.overlay.set_overlay_title(title.into());
-        self.ui
-            .overlay
-            .set_mirrored(matches!(placement, Placement::Left));
         self.overlay = Some(title);
         self.open_popup(
             id,
@@ -1854,7 +2040,17 @@ impl SeatHandler for Panel {
                 }
             }
             Capability::Keyboard if self.keyboard.is_none() => {
-                self.keyboard = Some(seat.get_keyboard(qh, ()));
+                let keyboard = self.seats.get_keyboard_with_repeat(
+                    qh,
+                    &seat,
+                    None,
+                    self.loop_handle.clone(),
+                    Box::new(|panel: &mut Self, _, event| panel.press_key(&event)),
+                );
+                match keyboard {
+                    Ok(keyboard) => self.keyboard = Some(keyboard),
+                    Err(error) => eprintln!("rillway: the keyboard is unavailable: {error}"),
+                }
             }
             _ => {}
         }
@@ -1922,23 +2118,72 @@ impl PointerHandler for Panel {
     }
 }
 
-impl Dispatch<wl_keyboard::WlKeyboard, ()> for Panel {
-    fn event(
-        panel: &mut Self,
-        _: &wl_keyboard::WlKeyboard,
-        event: wl_keyboard::Event,
-        _: &(),
+impl KeyboardHandler for Panel {
+    fn enter(
+        &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+        _: &[u32],
+        _: &[Keysym],
     ) {
-        if let wl_keyboard::Event::Key {
-            key: KEY_ESC,
-            state: WEnum::Value(wl_keyboard::KeyState::Pressed),
-            ..
-        } = event
-        {
-            panel.close_popup();
-        }
+    }
+
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+    }
+
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        Panel::press_key(self, &event);
+    }
+
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        Panel::press_key(self, &event);
+    }
+
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        modifiers: Modifiers,
+        _: RawModifiers,
+        _: u32,
+    ) {
+        self.is_ctrl_pressed = modifiers.ctrl;
     }
 }
 
@@ -2011,6 +2256,7 @@ delegate_shm!(Panel);
 delegate_layer!(Panel);
 delegate_seat!(Panel);
 delegate_pointer!(Panel);
+delegate_keyboard!(Panel);
 delegate_registry!(Panel);
 delegate_noop!(Panel: WpViewporter);
 delegate_noop!(Panel: WpViewport);
@@ -2135,6 +2381,52 @@ mod tests {
         history.apply(notifications::Update::Invokable(None), 1);
         history.show(&ui.notifications);
         assert_eq!(clicked_at(160.0), []);
+        Ok(())
+    }
+
+    #[test]
+    fn launcher_rows_can_be_pointed_at_clicked_and_scrolled() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
+        let names: Vec<String> = (10..30).map(|number| format!("App {number}")).collect();
+        let mut launcher =
+            launcher::tests::launcher(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        launcher.show(&ui.launcher, 1);
+        let window = &ui.launcher_window.window;
+        let (width, height) = launcher::SIZE;
+        render(window, width, height);
+        assert_eq!(ui.launcher.get_rows().row_count(), 8);
+
+        // The third row. A pointer that has not moved yet selects nothing.
+        let (x, y) = (200.0, 96.0 + 2.0 * 46.0 + 20.0);
+        click(window, x, y);
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [UiEvent::LaunchRow(2)]
+        );
+        window.dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(x, y + 46.0),
+        });
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [UiEvent::PointAtRow(3)]
+        );
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(200.0, 200.0),
+            delta_x: 0.0,
+            delta_y: -15.0,
+        });
+        assert!(
+            events
+                .try_iter()
+                .any(|event| event == UiEvent::ScrollLauncher(1))
+        );
+
+        launcher.scroll(1);
+        launcher.show(&ui.launcher, 1);
+        let first = ui.launcher.get_rows().row_data(0).ok_or("no rows")?;
+        assert_eq!((first.name.as_str(), first.selected), ("App 11", true));
         Ok(())
     }
 

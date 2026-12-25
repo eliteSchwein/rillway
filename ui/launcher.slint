@@ -1,0 +1,281 @@
+import { BarText, ClickArea, Icon, Theme } from "common.slint";
+import { PopupFrame, Unfold } from "popup.slint";
+
+export struct LauncherRow {
+    name: string,
+    detail: string,
+    has-icon: bool,
+    icon: image,
+    selected: bool,
+}
+
+component AppRow inherits Rectangle {
+    in property <LauncherRow> app;
+    callback clicked;
+    // Receives the position of the pointer.
+    callback pointed(length, length);
+
+    height: 46px;
+
+    Path {
+        y: 0px;
+        width: 100%;
+        height: 42px;
+        viewbox-width: self.width / 1px - 1;
+        viewbox-height: 41;
+        commands: "M 0 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 1) + " 29 L " + (self.width / 1px - 13) + " 41 L 0 41 Z";
+        fill: root.app.selected ? Theme.cyan.transparentize(0.8) : Theme.ink;
+        stroke: root.app.selected ? Theme.cyan : Theme.outline;
+        stroke-width: 1px;
+    }
+
+    if root.app.selected: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 4px;
+        height: 42px;
+        background: Theme.cyan;
+    }
+
+    if root.app.has-icon: Image {
+        x: 14px;
+        y: 7px;
+        width: 28px;
+        height: 28px;
+        image-fit: contain;
+        source: root.app.icon;
+    }
+
+    if !root.app.has-icon: BarText {
+        x: 14px;
+        y: 7px;
+        width: 28px;
+        height: 28px;
+        text: "?";
+        horizontal-alignment: center;
+        color: Theme.red;
+        font-size: 22px;
+    }
+
+    BarText {
+        x: 54px;
+        y: root.app.detail != "" ? 4px : 0px;
+        width: root.width - self.x - (root.app.selected ? 62px : 16px);
+        height: root.app.detail != "" ? 20px : 42px;
+        text: root.app.name;
+        overflow: elide;
+        color: Theme.text;
+        font-size: 17px;
+    }
+
+    BarText {
+        x: 54px;
+        y: 22px;
+        width: root.width - self.x - (root.app.selected ? 62px : 16px);
+        height: 16px;
+        text: root.app.detail;
+        overflow: elide;
+        color: Theme.text-muted;
+        font-size: 13px;
+    }
+
+    if root.app.selected: BarText {
+        x: root.width - self.width - 16px;
+        y: 0px;
+        height: 42px;
+        text: "RUN";
+        color: Theme.cyan;
+        font-size: 14px;
+        letter-spacing: 1px;
+    }
+
+    touch := ClickArea {
+        height: 42px;
+        y: 0px;
+        accessible-label: root.app.name;
+        clicked => { root.clicked(); }
+        moved-over => { root.pointed(self.mouse-x, root.y + self.mouse-y); }
+    }
+}
+
+// Searches and starts applications. The panel handles the keyboard.
+export component AppLauncher inherits Window {
+    // Only the visible ones.
+    in property <[LauncherRow]> rows;
+    in property <string> query;
+    // How many match, and which of them is the first visible one.
+    in property <int> found;
+    in property <int> first-visible;
+    in property <bool> loading;
+    in property <float> reveal: 1;
+    // Receive the position among the visible rows.
+    callback launched(int);
+    callback pointed(int);
+    callback scrolled(int);
+
+    private property <bool> cursor-lit: true;
+    // Where the pointer was seen last, once it was seen.
+    private property <bool> pointer-known;
+    private property <length> pointer-x;
+    private property <length> pointer-y;
+
+    title: "Rillway launcher";
+    background: transparent;
+
+    changed reveal => {
+        if root.reveal < 1 {
+            root.pointer-known = false;
+        }
+    }
+    changed query => { root.cursor-lit = true; }
+
+    Timer {
+        interval: 530ms;
+        running: root.reveal == 1;
+        triggered => { root.cursor-lit = !root.cursor-lit; }
+    }
+
+    Unfold {
+        width: 100%;
+        height: 100%;
+        reveal: root.reveal;
+
+        PopupFrame {
+            width: 100%;
+            height: 100%;
+            cut: 16px;
+            mirrored: true;
+            popup-title: "APPS";
+
+            // The search field.
+            Rectangle {
+                x: 16px;
+                y: 44px;
+                width: root.width - 32px;
+                height: 40px;
+
+                Path {
+                    width: 100%;
+                    height: 100%;
+                    viewbox-width: self.width / 1px - 1;
+                    viewbox-height: 39;
+                    commands: "M 10 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 1) + " 39 L 0 39 L 0 10 Z";
+                    fill: Theme.ink;
+                    stroke: Theme.red;
+                    stroke-width: 1px;
+                }
+
+                Icon {
+                    x: 14px;
+                    width: 16px;
+                    commands: "M 9 5.5 A 3.5 3.5 0 1 1 2 5.5 A 3.5 3.5 0 1 1 9 5.5 M 8 8 L 12.5 12.5";
+                    stroke: Theme.red;
+                }
+
+                Rectangle {
+                    x: 42px;
+                    width: parent.width - self.x - count.width - 28px;
+                    clip: true;
+
+                    typed := BarText {
+                        // Keeps the end visible.
+                        x: min(0px, parent.width - self.width - 4px);
+                        width: self.preferred-width;
+                        height: 100%;
+                        text: root.query;
+                        color: Theme.text;
+                        font-size: 19px;
+                    }
+
+                    if root.query == "": BarText {
+                        x: 8px;
+                        height: 100%;
+                        text: "SEARCH APPS";
+                        color: Theme.text-muted.with-alpha(45%);
+                        font-size: 16px;
+                        letter-spacing: 1px;
+                    }
+
+                    Rectangle {
+                        x: typed.x + typed.width + 1px;
+                        width: 2px;
+                        height: 20px;
+                        background: Theme.cyan;
+                        visible: root.cursor-lit;
+                    }
+                }
+
+                count := BarText {
+                    x: parent.width - self.width - 14px;
+                    height: 100%;
+                    text: root.found;
+                    color: root.found > 0 ? Theme.cyan : Theme.red;
+                    font-size: 16px;
+                }
+            }
+
+            list := TouchArea {
+                // Touchpads send many small steps, so collect them into whole rows.
+                private property <length> scrolled;
+
+                x: 16px;
+                y: 96px;
+                width: root.width - 32px;
+                height: 8 * 46px;
+                scroll-event(event) => {
+                    self.scrolled += event.delta-y;
+                    if abs(self.scrolled / 1px) >= 10 {
+                        root.scrolled(self.scrolled > 0px ? -1 : 1);
+                        self.scrolled = 0px;
+                    }
+                    return EventResult.accept;
+                }
+
+                for app[i] in root.rows: AppRow {
+                    y: i * 46px;
+                    width: list.width;
+                    app: app;
+                    clicked => { root.launched(i); }
+                    pointed(x, y) => {
+                        // A pointer that rests where the window opens must not change what
+                        // Enter starts.
+                        if root.pointer-known && (x != root.pointer-x || y != root.pointer-y) {
+                            root.pointed(i);
+                        }
+                        root.pointer-known = true;
+                        root.pointer-x = x;
+                        root.pointer-y = y;
+                    }
+                }
+
+                if root.found == 0: BarText {
+                    y: 60px;
+                    text: root.loading ? "LOADING" : "NO SIGNAL";
+                    horizontal-alignment: center;
+                    color: Theme.text-muted;
+                    font-size: 18px;
+                    letter-spacing: 4px;
+                }
+            }
+
+            BarText {
+                x: 16px;
+                y: root.height - 34px;
+                height: 20px;
+                text: "↑ ↓  SELECT     ENTER  RUN     ESC  CLOSE";
+                color: Theme.text-muted.with-alpha(60%);
+                font-size: 12px;
+                letter-spacing: 1px;
+            }
+
+            // Shows the position while there is more than fits.
+            if root.found > 8: Rectangle {
+                x: root.width - 9px;
+                y: list.y + list.height * root.first-visible / root.found;
+                width: 3px;
+                height: list.height * 8 / root.found;
+                background: Theme.red;
+            }
+        }
+    }
+}

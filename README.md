@@ -58,9 +58,42 @@ Click the visualizer or the title to open the radio, where every player is a sta
 
 Covers with an `https` address, as sent by streaming services, are downloaded with `curl` while the radio is open. The section is left out if there is not enough room next to the tray.
 
+## App launcher
+
+Click the menu icon or run `rillway launcher`, then type to search names, descriptions and keywords. Several words narrow the search down, and abbreviations such as `ffx` work, too. Applications that were started more often come first; the counts are kept in `~/.local/state/rillway/launches.json`.
+
+- Up, Down, Tab, Page Up, Page Down, Home, End: select
+- Enter or a click: start
+- Ctrl+Backspace deletes a word, Ctrl+U everything
+
+Applications come from the desktop entries, including newly installed ones. With systemd, each runs in its own scope and is not affected when Rillway stops.
+
+## Commands
+
+`rillway <command>` controls the running bar, for example from the key bindings of the compositor:
+
+| Command | Effect |
+|---|---|
+| `launcher`, `notifications`, `radio`, `calendar`, `system`, `control-center`, `desktops` | toggle the window on the focused monitor; `open` or `close` can follow |
+| `close` | close whichever window is open |
+| `dnd [toggle\|on\|off\|status]` | "do not disturb"; prints the new state |
+| `volume up\|down [percent]`, `volume mute` | default audio output, 5% without a number |
+| `mic mute` | default microphone |
+| `brightness up\|down [percent]` | built-in screens, needs `brightnessctl` |
+| `media toggle\|next\|previous` | the player that is shown in the bar |
+
+With Hyprland's Lua configuration:
+
+```lua
+hl.bind("SUPER + R", hl.dsp.exec_cmd("rillway launcher"))
+hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("rillway volume up 3"), { locked = true, repeating = true })
+```
+
+The commands use the socket `$XDG_RUNTIME_DIR/rillway-$WAYLAND_DISPLAY.sock`. They fail with a message and exit code 1 if the bar is not running.
+
 ## Overlays
 
-Click a section to open its overlay: the menu icon on the left opens the future app launcher, the clock opens the calendar, the usage lines open the system overlay, and the status section opens the control center. It opens on the output that was clicked. Click the section again, click outside on any output, or press Escape to close it. Overlays and tray menus unfold from the bar and fold back up when closed. The overlays are currently empty.
+Click a section to open its overlay: the menu icon on the left opens the app launcher, the clock opens the calendar, the usage lines open the system overlay, and the status section opens the control center. It opens on the output that was clicked. Click the section again, click outside on any output, or press Escape to close it. Overlays and tray menus unfold from the bar and fold back up when closed. The calendar, system and control center are currently empty.
 
 ## Run
 

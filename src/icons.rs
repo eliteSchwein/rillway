@@ -22,17 +22,27 @@ pub(crate) struct IconFinder {
 
 impl IconFinder {
     pub(crate) fn new() -> Self {
-        let roots = icon_roots();
-        let mut themes = vec![current_theme().unwrap_or_else(|| "hicolor".into())];
+        let theme = current_theme().unwrap_or_else(|| "hicolor".into());
+        Self::with(icon_roots(), theme)
+    }
+
+    fn with(roots: Vec<PathBuf>, theme: String) -> Self {
+        let mut themes = vec![theme];
         let mut directories = Vec::new();
         let mut index = 0;
         while let Some(theme) = themes.get(index).cloned() {
-            for root in &roots {
-                let base = root.join(&theme);
-                let Ok(description) = fs::read_to_string(base.join("index.theme")) else {
-                    continue;
+            let bases: Vec<PathBuf> = roots.iter().map(|root| root.join(&theme)).collect();
+            let descriptions: Vec<Option<String>> = bases
+                .iter()
+                .map(|base| fs::read_to_string(base.join("index.theme")).ok())
+                .collect();
+            // Applications also add icons to a theme that is described in another directory.
+            let shared = descriptions.iter().flatten().next();
+            for (base, description) in bases.iter().zip(&descriptions) {
+                let Some(description) = description.as_ref().or(shared) else {
+                    break;
                 };
-                let (inherited, sizes) = parse_theme(&description);
+                let (inherited, sizes) = parse_theme(description);
                 directories.extend(sizes.into_iter().map(|directory| base.join(directory)));
                 for theme in inherited {
                     if !themes.contains(&theme) {
@@ -197,6 +207,24 @@ fn coverage(position: u32, target: u32, source: u32) -> impl Iterator<Item = (u3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icons_are_found_next_to_a_theme_described_elsewhere() -> std::io::Result<()> {
+        let root = env::temp_dir().join(format!("rillway-icons-{}", std::process::id()));
+        let (user, system) = (root.join("user"), root.join("system"));
+        let icon = user.join("hicolor/32x32/apps/game.png");
+        fs::create_dir_all(user.join("hicolor/32x32/apps"))?;
+        fs::create_dir_all(system.join("hicolor"))?;
+        fs::write(&icon, "")?;
+        fs::write(
+            system.join("hicolor/index.theme"),
+            "[Icon Theme]\nName=Hicolor\n[32x32/apps]\nSize=32\n",
+        )?;
+        let finder = IconFinder::with(vec![user, system], "missing".into());
+        assert_eq!(finder.find("game", None), Some(icon));
+        assert_eq!(finder.find("other", None), None);
+        fs::remove_dir_all(root)
+    }
 
     #[test]
     fn theme_directories_prefer_the_closest_larger_size() {

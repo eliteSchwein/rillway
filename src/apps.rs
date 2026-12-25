@@ -104,7 +104,7 @@ fn icon_name(directories: &[PathBuf], class: &str) -> Option<String> {
 }
 
 /// Includes subdirectories, which some applications use for their entries.
-fn desktop_entries(directory: &Path) -> Vec<PathBuf> {
+pub(crate) fn desktop_entries(directory: &Path) -> Vec<PathBuf> {
     let mut entries = Vec::new();
     for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
         let path = entry.path();

@@ -27,6 +27,7 @@ export global Cursor {
 
 export component ClickArea inherits TouchArea {
     callback pressed-with(PointerEventButton);
+    callback moved-over;
 
     accessible-role: button;
     accessible-enabled: self.enabled;
@@ -35,6 +36,7 @@ export component ClickArea inherits TouchArea {
     pointer-event(event) => {
         if event.kind == PointerEventKind.move {
             Cursor.over-clickable();
+            root.moved-over();
         } else if event.kind == PointerEventKind.down {
             root.pressed-with(event.button);
         }

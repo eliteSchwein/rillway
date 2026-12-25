@@ -5,6 +5,8 @@ mod focus;
 mod gpu;
 mod hyprland;
 mod icons;
+mod ipc;
+mod launcher;
 mod media;
 mod notifications;
 mod panel;
@@ -17,21 +19,38 @@ mod tray;
 mod tray_ui;
 mod visualizer;
 
-use std::{error::Error, time::Duration};
+use std::{error::Error, process::ExitCode, time::Duration};
 
 use status::Status;
 
 slint::include_modules!();
 
-fn main() -> Result<(), Box<dyn Error>> {
-    match std::env::args().nth(1).as_deref() {
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("rillway: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    match arguments.first().map(String::as_str) {
         None => panel::run(),
         Some("--preview") => preview(),
         Some("--help" | "-h") => {
-            println!("Usage: rillway [--preview]");
+            println!("{}", ipc::HELP);
             Ok(())
         }
-        Some(argument) => Err(format!("unknown argument {argument:?}; use --help").into()),
+        Some(_) => {
+            let reply = ipc::send(ipc::parse(&arguments)?)?;
+            if !reply.is_empty() {
+                println!("{reply}");
+            }
+            Ok(())
+        }
     }
 }
 

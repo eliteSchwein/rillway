@@ -7,9 +7,12 @@ use std::{
     time::Duration,
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::gpu;
 
 const OUTPUT: &str = "@DEFAULT_AUDIO_SINK@";
+const MICROPHONE: &str = "@DEFAULT_AUDIO_SOURCE@";
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Snapshot {
@@ -40,9 +43,15 @@ pub(crate) struct Audio {
     pub(crate) muted: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) enum Action {
+    /// Contains the change in percent, as for the brightness.
     NudgeVolume(i32),
+    ToggleMute,
+    ToggleMicrophone,
+    NudgeBrightness(i32),
+    /// Reads everything again.
+    Refresh,
 }
 
 /// Samples and runs actions on its own thread because system services may respond slowly.
@@ -81,13 +90,22 @@ fn sample(gpus: &mut gpu::Sampler) -> Snapshot {
     }
 }
 
-fn perform(action: Action) -> io::Result<()> {
+pub(crate) fn perform(action: Action) -> io::Result<()> {
+    let step = |change: i32| format!("{}%{}", change.abs(), if change < 0 { '-' } else { '+' });
+    let run = |program, arguments: &[&str]| command_output(program, arguments).map(drop);
     match action {
-        Action::NudgeVolume(change) => {
-            let sign = if change < 0 { '-' } else { '+' };
-            let step = format!("{}%{sign}", change.abs());
-            command_output("wpctl", &["set-volume", "--limit", "1.0", OUTPUT, &step]).map(drop)
-        }
+        Action::NudgeVolume(change) => run(
+            "wpctl",
+            &["set-volume", "--limit", "1.0", OUTPUT, &step(change)],
+        ),
+        Action::ToggleMute => run("wpctl", &["set-mute", OUTPUT, "toggle"]),
+        Action::ToggleMicrophone => run("wpctl", &["set-mute", MICROPHONE, "toggle"]),
+        // The class keeps it from changing the lights of a keyboard.
+        Action::NudgeBrightness(change) => run(
+            "brightnessctl",
+            &["--class=backlight", "--quiet", "set", &step(change)],
+        ),
+        Action::Refresh => Ok(()),
     }
 }
 
