@@ -1,6 +1,6 @@
 import { BarText, ClickArea, Icon, Icons, Tag, Theme } from "common.slint";
 import { PopupFrame, Unfold } from "popup.slint";
-import { SlantedSlider } from "controls.slint";
+import { SlantedSlider, Sweep } from "controls.slint";
 
 export struct Station {
     // Identifies the media player.
@@ -106,19 +106,27 @@ component RadioButton inherits Rectangle {
     private property <bool> lit: touch.has-hover && root.enabled;
     private property <color> tint: root.lit ? Theme.ink : root.active ? Theme.cyan : Theme.text;
 
+    private property <float> w: self.width / 1px - 1;
+    private property <string> outline: "M 14 0 L " + root.w + " 0 L " + (root.w - 14) + " 35 L 0 35 Z";
+
     height: 36px;
+    animate tint { duration: Theme.hover-time; }
     opacity: root.enabled ? 1 : 0.3;
 
     Path {
         width: 100%;
         height: 100%;
-        viewbox-width: self.width / 1px;
-        viewbox-height: 36;
-        commands: "M 14 0.5 L " + (self.width / 1px - 0.5) + " 0.5 L " + (self.width / 1px - 14) + " 35.5 L 0.5 35.5 Z";
-        fill: root.lit ? Theme.red : Theme.ink;
-        stroke: root.active ? Theme.cyan : Theme.red-muted;
+        viewbox-width: root.w;
+        viewbox-height: 35;
+        commands: root.outline;
+        fill: Theme.ink;
+        stroke: root.lit ? Theme.red : root.active ? Theme.cyan : Theme.red-muted;
         stroke-width: 1px;
-        animate fill { duration: Theme.hover-time; }
+    }
+
+    Sweep {
+        lit: root.lit;
+        outline: root.outline;
     }
 
     Path {
@@ -151,6 +159,14 @@ component StationRow inherits Rectangle {
     in property <Station> station;
     callback tune;
 
+    private property <float> w: self.width / 1px - 1;
+    private property <string> outline: "M 0 0 L " + root.w + " 0 L " + root.w + " 25 L " + (root.w - 12) + " 37 L 0 37 Z";
+    private property <color> strong: touch.has-hover ? Theme.ink : Theme.text;
+    private property <color> weak: touch.has-hover ? Theme.ink : Theme.text-muted;
+    private property <color> mark: touch.has-hover ? Theme.ink : Theme.cyan;
+
+    animate strong, weak, mark { duration: Theme.hover-time; }
+
     // Matches `STATION_HEIGHT` in `radio.rs`.
     height: 44px;
 
@@ -158,55 +174,59 @@ component StationRow inherits Rectangle {
         y: 0px;
         width: 100%;
         height: 38px;
-        // Without the width of the stroke, as for the plates of the bar.
-        viewbox-width: self.width / 1px - 1;
+        viewbox-width: root.w;
         viewbox-height: 37;
-        commands: "M 0 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 1) + " 25 L " + (self.width / 1px - 13) + " 37 L 0 37 Z";
+        commands: root.outline;
         fill: root.station.selected ? Theme.red-faint : Theme.ink;
         stroke: root.station.selected || touch.has-hover ? Theme.red : Theme.outline;
         stroke-width: 1px;
     }
 
-    // Sweeps in from the left.
-    Rectangle {
+    if root.station.selected: Rectangle {
         x: 0px;
         y: 0px;
-        width: root.station.selected ? 4px : touch.has-hover ? root.width : 0px;
+        width: 4px;
         height: 38px;
-        background: root.station.selected ? Theme.red : Theme.red.with-alpha(16%);
-        animate width { duration: Theme.hover-time * 1.4; easing: ease-out; }
+        background: Theme.red;
+    }
+
+    sweep := Sweep {
+        y: 0px;
+        height: 38px;
+        lit: touch.has-hover;
+        outline: root.outline;
     }
 
     BarText {
-        x: 14px;
+        x: 14px + sweep.shift;
         y: 0px;
         width: 58px;
         height: 38px;
         text: root.station.frequency;
-        color: root.station.selected ? Theme.cyan : Theme.text-muted;
+        color: root.station.selected ? root.mark : root.weak;
         font-size: 22px;
     }
 
     BarText {
-        x: 78px;
+        x: 78px + sweep.shift;
         y: 3px;
-        width: root.width - 78px - 40px;
+        width: root.width - self.x - 40px;
         height: 16px;
         text: root.station.name;
         overflow: elide;
-        color: root.station.selected ? Theme.red : Theme.text-muted;
+        color: root.station.selected && !touch.has-hover ? Theme.red : root.weak;
         font-size: 13px;
         letter-spacing: 1px;
     }
 
     BarText {
-        x: 78px;
+        x: 78px + sweep.shift;
         y: 18px;
-        width: root.width - 78px - 40px;
+        width: root.width - self.x - 40px;
         height: 18px;
         text: root.station.title;
         overflow: elide;
-        color: Theme.text;
+        color: root.strong;
         font-size: 15px;
     }
 
@@ -218,8 +238,8 @@ component StationRow inherits Rectangle {
         viewbox-width: 14;
         viewbox-height: 14;
         commands: root.station.playing ? Icons.speaker : Icons.pause;
-        fill: root.station.playing ? transparent : Theme.text-muted.with-alpha(50%);
-        stroke: root.station.playing ? Theme.cyan : transparent;
+        fill: root.station.playing ? transparent : root.weak.with-alpha(50%);
+        stroke: root.station.playing ? root.mark : transparent;
         stroke-width: root.station.playing ? 1.4px : 0px;
     }
 

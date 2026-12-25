@@ -1,6 +1,6 @@
 import { BarText, ClickArea, Icon, Icons, Tag, Theme } from "common.slint";
 import { PopupFrame, Unfold } from "popup.slint";
-import { SlantedButton } from "controls.slint";
+import { SlantedButton, Sweep } from "controls.slint";
 
 export struct NotificationRow {
     application: string,
@@ -77,15 +77,21 @@ component NotificationCard inherits Rectangle {
     callback invoked(int);
 
     private property <bool> hovered: touch.has-hover;
+    // Only while a click would open it, so not on its buttons.
+    private property <bool> lit: open-touch.has-hover && open-touch.enabled;
+    private property <color> strong: root.lit ? Theme.ink : Theme.text;
+    private property <color> weak: root.lit ? Theme.ink : Theme.text-muted;
+
+    animate strong, weak { duration: Theme.hover-time; }
     // More than three actions continue in the next row.
     private property <int> action-columns: min(3, max(1, root.notification.actions.length));
     private property <int> action-rows: ceil(root.notification.actions.length / 3);
     private property <color> accent: root.notification.critical ? Theme.yellow : Theme.red;
     private property <bool> marked: root.notification.is-new || root.notification.critical;
-    private property <float> w: root.width / 1px;
-    private property <float> h: root.height / 1px;
+    private property <float> w: root.width / 1px - 1;
+    private property <float> h: root.height / 1px - 1;
     // The upper left and the lower right corner are cut.
-    private property <string> outline: "M 10 0.5 L " + (root.w - 0.5) + " 0.5 L " + (root.w - 0.5) + " " + (root.h - 14) + " L " + (root.w - 14) + " " + (root.h - 0.5) + " L 0.5 " + (root.h - 0.5) + " L 0.5 10 Z";
+    private property <string> outline: "M 10 0 L " + root.w + " 0 L " + root.w + " " + (root.h - 13) + " L " + (root.w - 13) + " " + root.h + " L 0 " + root.h + " L 0 10 Z";
 
     Path {
         width: 100%;
@@ -98,22 +104,9 @@ component NotificationCard inherits Rectangle {
         stroke-width: 1px;
     }
 
-    // Sweeps in from the left.
-    Rectangle {
-        x: 0px;
-        width: root.hovered ? root.width : 0px;
-        clip: true;
-        animate width { duration: Theme.hover-time * 1.4; easing: ease-out; }
-
-        Path {
-            x: 0px;
-            width: root.width;
-            height: root.height;
-            viewbox-width: root.w;
-            viewbox-height: root.h;
-            commands: root.outline;
-            fill: @linear-gradient(90deg, Theme.red.with-alpha(28%) 0%, Theme.red.with-alpha(4%) 100%);
-        }
+    sweep := Sweep {
+        lit: root.lit;
+        outline: root.outline;
     }
 
     // The edge of notifications that were not seen yet.
@@ -130,13 +123,14 @@ component NotificationCard inherits Rectangle {
 
     // Contains everything that can be clicked, so that it stays hovered there as well.
     touch := TouchArea {
-        if root.notification.can-open: ClickArea {
+        open-touch := ClickArea {
+            enabled: root.notification.can-open;
             accessible-label: "Open";
             clicked => { root.opened(); }
         }
 
         HorizontalLayout {
-            padding-left: 16px;
+            padding-left: 16px + sweep.shift;
             padding-right: 14px;
             padding-top: 10px;
             padding-bottom: 12px;
@@ -188,7 +182,7 @@ component NotificationCard inherits Rectangle {
                         text: root.notification.application;
                         max-width: 170px;
                         overflow: elide;
-                        color: Theme.cyan;
+                        color: root.lit ? Theme.ink : Theme.cyan;
                         font-size: 13px;
                         letter-spacing: 1px;
                     }
@@ -209,13 +203,13 @@ component NotificationCard inherits Rectangle {
 
                         Rectangle {
                             height: 1px;
-                            background: Theme.outline;
+                            background: root.lit ? Theme.red-muted : Theme.outline;
                         }
                     }
 
                     BarText {
                         text: root.notification.time;
-                        color: Theme.text-muted;
+                        color: root.weak;
                         font-size: 13px;
                         // Makes room for the cross.
                         opacity: root.hovered ? 0 : 1;
@@ -225,7 +219,7 @@ component NotificationCard inherits Rectangle {
                 if root.notification.summary != "": BarText {
                     text: root.notification.summary;
                     overflow: elide;
-                    color: Theme.text;
+                    color: root.strong;
                     font-size: 17px;
                 }
 
@@ -240,7 +234,7 @@ component NotificationCard inherits Rectangle {
                         wrap: word-wrap;
                         vertical-alignment: top;
                         overflow: elide;
-                        color: Theme.text-muted;
+                        color: root.weak;
                         font-size: 14px;
                     }
                 }
@@ -275,7 +269,7 @@ component NotificationCard inherits Rectangle {
                 viewbox-width: 10;
                 viewbox-height: 10;
                 commands: "M 1 1 L 9 9 M 9 1 L 1 9";
-                stroke: dismiss.has-hover ? Theme.red : Theme.text;
+                stroke: dismiss.has-hover ? Theme.red : root.strong;
                 stroke-width: 2px;
                 opacity: root.hovered ? 1 : 0;
             }

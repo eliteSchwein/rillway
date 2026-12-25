@@ -1,4 +1,5 @@
 import { BarText, ClickArea, Icon, Theme } from "common.slint";
+import { Sweep } from "controls.slint";
 import { PopupFrame, Unfold } from "popup.slint";
 
 export struct LauncherRow {
@@ -15,30 +16,36 @@ component AppRow inherits Rectangle {
     // Receives the position of the pointer.
     callback pointed(length, length);
 
+    private property <float> w: self.width / 1px - 1;
+    private property <string> outline: "M 0 0 L " + root.w + " 0 L " + root.w + " 29 L " + (root.w - 12) + " 41 L 0 41 Z";
+    private property <color> strong: root.app.selected ? Theme.ink : Theme.text;
+    private property <color> weak: root.app.selected ? Theme.ink : Theme.text-muted;
+
     height: 46px;
+    animate strong, weak { duration: Theme.hover-time; }
 
     Path {
         y: 0px;
         width: 100%;
         height: 42px;
-        viewbox-width: self.width / 1px - 1;
+        viewbox-width: root.w;
         viewbox-height: 41;
-        commands: "M 0 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 1) + " 29 L " + (self.width / 1px - 13) + " 41 L 0 41 Z";
-        fill: root.app.selected ? Theme.cyan.transparentize(0.8) : Theme.ink;
-        stroke: root.app.selected ? Theme.cyan : Theme.outline;
+        commands: root.outline;
+        fill: Theme.ink;
+        stroke: root.app.selected ? Theme.red : Theme.outline;
         stroke-width: 1px;
     }
 
-    if root.app.selected: Rectangle {
-        x: 0px;
+    // The pointer selects as well, so this also is the effect of hovering.
+    sweep := Sweep {
         y: 0px;
-        width: 4px;
         height: 42px;
-        background: Theme.cyan;
+        lit: root.app.selected;
+        outline: root.outline;
     }
 
     if root.app.has-icon: Image {
-        x: 14px;
+        x: 14px + sweep.shift;
         y: 7px;
         width: 28px;
         height: 28px;
@@ -47,35 +54,35 @@ component AppRow inherits Rectangle {
     }
 
     if !root.app.has-icon: BarText {
-        x: 14px;
+        x: 14px + sweep.shift;
         y: 7px;
         width: 28px;
         height: 28px;
         text: "?";
         horizontal-alignment: center;
-        color: Theme.red;
+        color: root.app.selected ? Theme.ink : Theme.red;
         font-size: 22px;
     }
 
     BarText {
-        x: 54px;
+        x: 54px + sweep.shift;
         y: root.app.detail != "" ? 4px : 0px;
         width: root.width - self.x - (root.app.selected ? 62px : 16px);
         height: root.app.detail != "" ? 20px : 42px;
         text: root.app.name;
         overflow: elide;
-        color: Theme.text;
+        color: root.strong;
         font-size: 17px;
     }
 
     BarText {
-        x: 54px;
+        x: 54px + sweep.shift;
         y: 22px;
         width: root.width - self.x - (root.app.selected ? 62px : 16px);
         height: 16px;
         text: root.app.detail;
         overflow: elide;
-        color: Theme.text-muted;
+        color: root.weak;
         font-size: 13px;
     }
 
@@ -84,7 +91,7 @@ component AppRow inherits Rectangle {
         y: 0px;
         height: 42px;
         text: "RUN";
-        color: Theme.cyan;
+        color: Theme.ink;
         font-size: 14px;
         letter-spacing: 1px;
     }

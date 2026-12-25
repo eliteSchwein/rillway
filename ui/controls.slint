@@ -1,9 +1,41 @@
 import { BarText, ClickArea, Theme } from "common.slint";
 
+// How all buttons in the windows react to the pointer: red sweeps in from the left. Their
+// text turns dark meanwhile, and moves aside by `shift` if it starts at the left.
+export component Sweep inherits Rectangle {
+    in property <bool> lit;
+    // The shape to fill, drawn on a grid of one pixel less than the size.
+    in property <string> outline;
+    out property <length> shift: root.lit ? 5px : 0px;
+
+    animate shift { duration: Theme.hover-time; easing: ease-out; }
+
+    Rectangle {
+        x: 0px;
+        width: root.lit ? root.width : 0px;
+        clip: true;
+        animate width { duration: Theme.hover-time; easing: ease-out; }
+
+        Path {
+            x: 0px;
+            width: root.width;
+            height: root.height;
+            viewbox-width: root.width / 1px - 1;
+            viewbox-height: root.height / 1px - 1;
+            commands: root.outline;
+            fill: Theme.red;
+        }
+    }
+}
+
 export component SlantedButton inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
     callback clicked;
+
+    private property <bool> hovered: touch.has-hover && root.enabled;
+    private property <float> w: self.width / 1px - 1;
+    private property <string> outline: "M 9 0 L " + root.w + " 0 L " + (root.w - 9) + " 21 L 0 21 Z";
 
     width: label.preferred-width + 28px;
     height: 22px;
@@ -12,13 +44,17 @@ export component SlantedButton inherits Rectangle {
     Path {
         width: 100%;
         height: 100%;
-        viewbox-width: self.width / 1px;
-        viewbox-height: 22;
-        commands: "M 9 0.5 L " + (self.width / 1px - 0.5) + " 0.5 L " + (self.width / 1px - 9) + " 21.5 L 0.5 21.5 Z";
-        fill: touch.has-hover && root.enabled ? Theme.red : Theme.ink;
-        stroke: Theme.red-muted;
+        viewbox-width: root.w;
+        viewbox-height: 21;
+        commands: root.outline;
+        fill: Theme.ink;
+        stroke: root.hovered ? Theme.red : Theme.red-muted;
         stroke-width: 1px;
-        animate fill { duration: Theme.hover-time; }
+    }
+
+    Sweep {
+        lit: root.hovered;
+        outline: root.outline;
     }
 
     label := BarText {
@@ -27,7 +63,8 @@ export component SlantedButton inherits Rectangle {
         horizontal-alignment: center;
         overflow: elide;
         text: root.text;
-        color: touch.has-hover && root.enabled ? Theme.ink : Theme.text;
+        color: root.hovered ? Theme.ink : Theme.text;
+        animate color { duration: Theme.hover-time; }
         font-size: 13px;
         letter-spacing: 1px;
     }
@@ -117,57 +154,5 @@ export component SlantedSlider inherits Rectangle {
             }
         }
         clicked => { root.moved(root.shown); }
-    }
-}
-
-// Light that spreads from the pointer, as in the bar.
-export component Glow inherits Rectangle {
-    in property <bool> hovered;
-    // The horizontal position of the pointer.
-    in property <length> pointer;
-    // The shape to fill, drawn on a grid of one pixel less than the size.
-    in property <string> outline;
-    // Where its bottom edge starts and ends.
-    in property <length> line-start;
-    in property <length> line-end: root.width;
-    in property <color> accent: Theme.red;
-    // The opacity at the bottom.
-    in property <float> intensity: 0.42;
-
-    private property <float> strength: root.hovered ? root.intensity : 0;
-    private property <float> spread: root.hovered ? 1 : 0;
-    private property <length> origin;
-
-    animate strength { duration: Theme.hover-time; }
-    animate spread { duration: Theme.hover-time * 1.5; easing: ease-out; }
-
-    changed hovered => {
-        if self.hovered {
-            self.origin = clamp(self.pointer, 0px, self.width);
-        }
-    }
-
-    lit := Rectangle {
-        x: root.origin * (1 - root.spread);
-        width: root.width * root.spread;
-        clip: true;
-
-        Path {
-            x: -lit.x;
-            width: root.width;
-            height: 100%;
-            viewbox-width: root.width / 1px - 1;
-            viewbox-height: root.height / 1px - 1;
-            commands: root.outline;
-            fill: @linear-gradient(180deg, root.accent.with-alpha(0.15 * root.strength) 0%, root.accent.with-alpha(root.strength) 100%);
-        }
-
-        Rectangle {
-            x: root.line-start - lit.x;
-            y: root.height - 2px;
-            width: root.line-end - root.line-start;
-            height: 2px;
-            background: root.accent;
-        }
     }
 }
