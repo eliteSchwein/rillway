@@ -363,55 +363,26 @@ export component RadioWindow inherits Window {
                 }
             }
 
-            // The display next to the cover. The sound moves behind its text.
-            Rectangle {
-                x: 172px;
-                y: 104px;
-                width: 272px;
-                height: 148px;
-                background: Theme.ink;
+            // The sound moves behind the text, from the lower edge of the cover.
+            for level[column] in root.levels: Rectangle {
+                x: 180px + column * 4px;
+                y: 252px - self.height;
+                width: 3px;
+                height: max(1px, level * 1px);
+                // Dark enough to read the text in front of it.
+                background: root.station.playing ? @linear-gradient(0deg, Theme.red-muted.with-alpha(70%) 0%, Theme.red-faint.with-alpha(60%) 100%) : Theme.red-faint;
 
-                for level[column] in root.levels: Rectangle {
-                    x: column * 4px;
-                    y: parent.height - self.height;
-                    width: 3px;
-                    height: max(1px, level * 1px);
-                    // Dark enough to read the text in front of it.
-                    background: root.station.playing ? @linear-gradient(0deg, Theme.red-muted.with-alpha(65%) 0%, Theme.red-faint.with-alpha(75%) 100%) : Theme.red-faint;
-
-                    Rectangle {
-                        y: 0px;
-                        height: 2px;
-                        visible: root.station.playing && level > 2;
-                        background: Theme.cyan.with-alpha(45%);
-                    }
-                }
-
-                Path {
-                    x: parent.width - self.width;
-                    y: parent.height - self.height;
-                    width: 24px;
-                    height: 24px;
-                    viewbox-width: 24;
-                    viewbox-height: 24;
-                    commands: "M 24 0 L 24 24 L 0 24 Z";
-                    fill: Theme.surface;
-                }
-
-                Path {
-                    width: 100%;
-                    height: 100%;
-                    viewbox-width: 272;
-                    viewbox-height: 148;
-                    commands: "M 0.5 0.5 L 271.5 0.5 L 271.5 124 L 248 147.5 L 0.5 147.5 Z";
-                    stroke: Theme.outline;
-                    stroke-width: 1px;
+                Rectangle {
+                    y: 0px;
+                    height: 2px;
+                    visible: root.station.playing && level > 2;
+                    background: Theme.cyan.with-alpha(45%);
                 }
             }
 
             frequency := BarText {
-                x: 184px;
-                y: 104px;
+                x: 180px;
+                y: 98px;
                 width: self.preferred-width;
                 height: 46px;
                 text: root.station.frequency;
@@ -421,7 +392,7 @@ export component RadioWindow inherits Window {
 
             BarText {
                 x: frequency.x + frequency.width + 8px;
-                y: 127px;
+                y: 121px;
                 height: 16px;
                 text: "MHZ";
                 color: Theme.text-muted;
@@ -430,16 +401,16 @@ export component RadioWindow inherits Window {
             }
 
             Tag {
-                x: root.width - self.width - 24px;
-                y: 112px;
+                x: root.width - self.width - 16px;
+                y: 108px;
                 text: root.station.playing ? "ON AIR" : "PAUSED";
                 fill: root.station.playing ? Theme.red : Theme.text-muted;
             }
 
             BarText {
-                x: 184px;
-                y: 148px;
-                width: root.width - self.x - 28px;
+                x: 180px;
+                y: 146px;
+                width: root.width - self.x - 16px;
                 height: 18px;
                 text: root.station.name;
                 overflow: elide;
@@ -449,10 +420,10 @@ export component RadioWindow inherits Window {
             }
 
             VerticalLayout {
-                x: 184px;
+                x: 180px;
                 y: 168px;
-                width: root.width - self.x - 28px;
-                height: 82px;
+                width: root.width - self.x - 16px;
+                height: 84px;
                 alignment: start;
                 spacing: 4px;
 

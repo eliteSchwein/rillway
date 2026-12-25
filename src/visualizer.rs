@@ -14,8 +14,8 @@ use crate::{
     streams,
 };
 
-/// The width of the display in `radio.slint`, at four pixels for each bar.
-pub(crate) const BARS: usize = 68;
+/// Fills the space next to the cover in `radio.slint`, at four pixels for each bar.
+pub(crate) const BARS: usize = 66;
 /// The height of the highest bar there in pixels, which makes finer steps useless.
 const MAX_LEVEL: i32 = 130;
 /// The same for the small visualizer in `top-bar.slint`.
