@@ -562,7 +562,7 @@ export component RadioWindow inherits Window {
                 live: true;
                 value: root.has-volume ? min(1, root.volume / 100) : 0;
                 enabled: root.has-volume;
-                tint: root.muted ? Theme.red-muted : Theme.red;
+                tint: root.muted ? Theme.red-muted : Theme.cyan;
                 moved(share) => { root.set-volume(share); }
             }
 
@@ -573,7 +573,7 @@ export component RadioWindow inherits Window {
                 height: 20px;
                 horizontal-alignment: right;
                 text: !root.has-volume ? "—" : root.muted ? "MUTE" : root.volume + "%";
-                color: Theme.text;
+                color: root.muted ? Theme.red : root.has-volume ? Theme.cyan : Theme.text-muted;
                 font-size: 15px;
             }
 
