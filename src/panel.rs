@@ -58,8 +58,8 @@ use wayland_client::{
 };
 
 use crate::{
-    AppLauncher, Cursor, DesktopOverview, DesktopPreview, NotificationCenter, Overlay, RadioWindow,
-    TopBar, TrayMenu,
+    AppLauncher, ControlCenter, Cursor, DesktopOverview, DesktopPreview, NotificationCenter,
+    Overlay, RadioWindow, TopBar, TrayMenu,
     capture::{
         Capture, Progress,
         protocol::{
@@ -67,6 +67,8 @@ use crate::{
             hyprland_toplevel_export_manager_v1::HyprlandToplevelExportManagerV1,
         },
     },
+    center::{self, Direction, PowerAction},
+    center_ui::{self, CenterView, Event as CenterEvent},
     controls,
     focus::FocusView,
     hyprland::{self, State},
@@ -129,6 +131,7 @@ enum UiEvent {
     LaunchRow(usize),
     PointAtRow(usize),
     ScrollLauncher(i32),
+    Center(CenterEvent),
 }
 
 #[derive(Clone, Copy)]
@@ -289,6 +292,8 @@ struct Ui {
     radio_window: UiWindow,
     launcher: AppLauncher,
     launcher_window: UiWindow,
+    center: ControlCenter,
+    center_window: UiWindow,
 }
 
 impl Ui {
@@ -310,6 +315,8 @@ impl Ui {
         let radio_window = UiWindow::new(&radio, &windows)?;
         let launcher = AppLauncher::new()?;
         let launcher_window = UiWindow::new(&launcher, &windows)?;
+        let center = ControlCenter::new()?;
+        let center_window = UiWindow::new(&center, &windows)?;
         Ok(Self {
             windows,
             overlay,
@@ -326,6 +333,8 @@ impl Ui {
             radio_window,
             launcher,
             launcher_window,
+            center,
+            center_window,
         })
     }
 
@@ -372,6 +381,11 @@ impl Ui {
             let events = events.clone();
             move || emit(&events, UiEvent::ToggleDoNotDisturb)
         });
+        self.center.on_toggle_do_not_disturb({
+            let events = events.clone();
+            move || emit(&events, UiEvent::ToggleDoNotDisturb)
+        });
+        self.connect_center(events);
         let on_row = |event: fn(usize) -> UiEvent| {
             let events = events.clone();
             move |row| {
@@ -398,6 +412,48 @@ impl Ui {
                 }
             }
         });
+    }
+
+    fn connect_center(&self, events: &Sender<UiEvent>) {
+        let on_click = |event: CenterEvent| {
+            let events = events.clone();
+            move || emit(&events, UiEvent::Center(event))
+        };
+        let on_volume = |direction: Direction| {
+            let events = events.clone();
+            move |share: f32| {
+                let percent = (share * 100.0).round() as i32;
+                let event = CenterEvent::SetVolume(direction, percent);
+                emit(&events, UiEvent::Center(event));
+            }
+        };
+        let center = &self.center;
+        center.on_show_tab({
+            let events = events.clone();
+            move |tab| emit(&events, UiEvent::Center(CenterEvent::ShowTab(tab)))
+        });
+        center.on_row_clicked({
+            let events = events.clone();
+            move |row| {
+                if let Ok(row) = usize::try_from(row) {
+                    emit(&events, UiEvent::Center(CenterEvent::ClickRow(row)));
+                }
+            }
+        });
+        center.on_toggle_wifi(on_click(CenterEvent::ToggleWifi));
+        center.on_toggle_bluetooth(on_click(CenterEvent::ToggleBluetooth));
+        center.on_toggle_night(on_click(CenterEvent::ToggleNight));
+        center.on_set_output(on_volume(Direction::Output));
+        center.on_set_input(on_volume(Direction::Input));
+        center.on_toggle_output(on_click(CenterEvent::ToggleMute(Direction::Output)));
+        center.on_toggle_input(on_click(CenterEvent::ToggleMute(Direction::Input)));
+        center.on_join(on_click(CenterEvent::Join));
+        center.on_cancel_password(on_click(CenterEvent::CancelPassword));
+        center.on_lock(on_click(CenterEvent::Power(PowerAction::Lock)));
+        center.on_log_out(on_click(CenterEvent::Power(PowerAction::LogOut)));
+        center.on_suspend(on_click(CenterEvent::Power(PowerAction::Suspend)));
+        center.on_restart(on_click(CenterEvent::Power(PowerAction::Restart)));
+        center.on_shut_down(on_click(CenterEvent::Power(PowerAction::ShutDown)));
     }
 }
 
@@ -445,6 +501,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let (catalogs, catalog_source) = channel::channel();
     let catalog_requests = launcher::start(move |catalog| catalogs.send(catalog).is_ok())?;
 
+    let (center_updates, center_source) = channel::channel();
+    let center_requests = center::start(move |state| center_updates.send(state).is_ok())?;
+
     let (calls, call_source) = channel::channel();
     if let Err(error) = ipc::start(move |call| calls.send(call).is_ok(), actions.clone()) {
         eprintln!("rillway: commands are unavailable: {error}");
@@ -473,6 +532,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         is_ctrl_pressed: false,
         launcher: Launcher::default(),
         catalog_requests,
+        center: CenterView::default(),
+        center_requests,
         // Filled as soon as the event loop reports the outputs.
         bars: Vec::new(),
         next_bar_id: 0,
@@ -555,6 +616,15 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             if let ChannelEvent::Msg(catalog) = event {
                 panel.launcher.update(catalog);
                 panel.show_launcher();
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
+        .insert_source(center_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg(state) = event {
+                panel.center.update(state);
+                panel.show_center();
             }
         })
         .map_err(|error| error.error)?;
@@ -930,6 +1000,8 @@ struct Panel {
     launcher: Launcher,
     /// Asks for the applications again.
     catalog_requests: Sender<()>,
+    center: CenterView,
+    center_requests: Sender<center::Request>,
     bars: Vec<Bar>,
     next_bar_id: u32,
     /// The control center or a tray menu; only one is open at a time.
@@ -1231,6 +1303,7 @@ impl Panel {
         self.ui.notifications.set_reveal(visible);
         self.ui.radio.set_reveal(visible);
         self.ui.launcher.set_reveal(visible);
+        self.ui.center.set_reveal(visible);
     }
 
     fn handle_ui_events(&mut self) {
@@ -1310,6 +1383,15 @@ impl Panel {
                     self.launcher.select_row(row);
                     self.show_launcher();
                 }
+                UiEvent::Center(event) => {
+                    let request = self.center.handle(event);
+                    if let CenterEvent::Power(_) = event {
+                        // Would otherwise keep the keyboard from the lock screen.
+                        self.close_popup();
+                    }
+                    self.show_center();
+                    self.request_center(request);
+                }
                 UiEvent::ScrollLauncher(rows) => {
                     self.launcher.scroll(rows as isize);
                     self.show_launcher();
@@ -1331,6 +1413,7 @@ impl Panel {
             NOTIFICATIONS => self.open_notifications(bar),
             RADIO => self.open_radio(bar),
             APPS => self.open_launcher(bar),
+            CONTROL_CENTER => self.open_center(bar),
             _ => self.open_overlay(bar, title),
         }
     }
@@ -1416,6 +1499,40 @@ impl Panel {
         self.show_launcher();
     }
 
+    fn open_center(&mut self, id: BarId) {
+        let Some(bar) = self.bar(id) else {
+            return;
+        };
+        let (width, height) = center_ui::SIZE;
+        let height = self.limit_height(bar, height);
+        bar.ui.set_open_overlay(CONTROL_CENTER.into());
+        self.overlay = Some(CONTROL_CENTER);
+        self.open_popup(
+            id,
+            self.ui.center_window.clone(),
+            (width, height),
+            Placement::Right(0),
+            "rillway-control-center",
+        );
+        // The previous state until the new one arrives.
+        self.show_center();
+        self.request_center(Some(center::Request::Watch(true)));
+    }
+
+    fn show_center(&mut self) {
+        if self.overlay == Some(CONTROL_CENTER) {
+            self.center.show(&self.ui.center);
+        }
+    }
+
+    fn request_center(&self, request: Option<center::Request>) {
+        if let Some(request) = request
+            && self.center_requests.send(request).is_err()
+        {
+            eprintln!("rillway: the control center has stopped");
+        }
+    }
+
     fn show_launcher(&mut self) {
         if self.overlay == Some(APPS) {
             let scale = self.popup.as_ref().map_or(1, |popup| popup.scale);
@@ -1430,7 +1547,17 @@ impl Panel {
     }
 
     fn press_key(&mut self, event: &KeyEvent) {
-        if event.keysym == Keysym::Escape {
+        if self.overlay == Some(CONTROL_CENTER) && self.center.is_asking() {
+            if event.keysym == Keysym::Escape {
+                self.center.handle(CenterEvent::CancelPassword);
+            } else if let Some(key) =
+                LauncherKey::read(event.keysym, event.utf8.as_deref(), self.is_ctrl_pressed)
+            {
+                let request = self.center.press(key);
+                self.request_center(request);
+            }
+            self.show_center();
+        } else if event.keysym == Keysym::Escape {
             self.close_popup();
         } else if self.overlay == Some(APPS)
             && let Some(key) =
@@ -1563,6 +1690,7 @@ impl Panel {
     }
 
     fn show_notifications(&mut self) {
+        self.ui.center.set_do_not_disturb(self.do_not_disturb);
         if self.overlay == Some(NOTIFICATIONS) {
             self.history.mark_read();
             self.history.show(&self.ui.notifications);
@@ -1768,8 +1896,13 @@ impl Panel {
     fn close_popup(&mut self) {
         self.click_catchers.clear();
         self.menu = None;
-        if self.overlay.take() == Some(RADIO) {
-            self.request_media(media::Request::Watch(false));
+        match self.overlay.take() {
+            Some(RADIO) => self.request_media(media::Request::Watch(false)),
+            Some(CONTROL_CENTER) => {
+                self.center.close();
+                self.request_center(Some(center::Request::Watch(false)));
+            }
+            _ => {}
         }
         self.overview = None;
         if let Some(bar) = self.popup_bar.take().and_then(|id| self.bar(id)) {
@@ -2265,6 +2398,7 @@ delegate_noop!(Panel: HyprlandToplevelExportManagerV1);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CenterTab;
 
     const BAR: BarId = BarId(7);
     use crate::{DesktopCell, hyprland::WindowInfo, system::Wifi};
@@ -2381,6 +2515,63 @@ mod tests {
         history.apply(notifications::Update::Invokable(None), 1);
         history.show(&ui.notifications);
         assert_eq!(clicked_at(160.0), []);
+        Ok(())
+    }
+
+    #[test]
+    fn control_center_reports_clicks_and_confirms_power_actions() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
+        let mut view = CenterView::default();
+        view.update(center_ui::tests::state());
+        view.show(&ui.center);
+        let window = &ui.center_window.window;
+        let (width, height) = center_ui::SIZE;
+        render(window, width, height);
+        let clicked = |x, y| {
+            click(window, x, y);
+            events.try_iter().last()
+        };
+        let center = |event| Some(UiEvent::Center(event));
+
+        assert_eq!(clicked(100.0, 66.0), center(CenterEvent::ToggleWifi));
+        assert_eq!(clicked(340.0, 66.0), center(CenterEvent::ToggleBluetooth));
+        assert_eq!(clicked(100.0, 120.0), center(CenterEvent::ToggleNight));
+        assert_eq!(clicked(340.0, 120.0), Some(UiEvent::ToggleDoNotDisturb));
+        // The middle of the slider.
+        let middle = 52.0 + (428.0 - 92.0) / 2.0;
+        assert_eq!(
+            clicked(middle, 168.0),
+            center(CenterEvent::SetVolume(Direction::Output, 50))
+        );
+        assert_eq!(
+            clicked(28.0, 202.0),
+            center(CenterEvent::ToggleMute(Direction::Input))
+        );
+        assert_eq!(
+            clicked(230.0, 242.0),
+            center(CenterEvent::ShowTab(CenterTab::Network))
+        );
+        // The heading, the device in use, and another one.
+        assert_eq!(clicked(200.0, 275.0), None);
+        assert_eq!(clicked(200.0, 305.0), None);
+        assert_eq!(clicked(200.0, 347.0), center(CenterEvent::ClickRow(2)));
+
+        let y = 584.0 - 37.0;
+        assert_eq!(
+            clicked(60.0, y),
+            center(CenterEvent::Power(PowerAction::Lock))
+        );
+        assert_eq!(clicked(400.0, y), None);
+        // Another button does not confirm it.
+        assert_eq!(clicked(315.0, y), None);
+        assert_eq!(clicked(400.0, y), None);
+        assert_eq!(
+            clicked(400.0, y),
+            center(CenterEvent::Power(PowerAction::ShutDown))
+        );
+        assert_eq!(clicked(400.0, y), None);
         Ok(())
     }
 

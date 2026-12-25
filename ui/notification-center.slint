@@ -1,5 +1,6 @@
 import { BarText, ClickArea, Icon, Icons, Tag, Theme } from "common.slint";
 import { PopupFrame, Unfold } from "popup.slint";
+import { SlantedButton } from "controls.slint";
 
 export struct NotificationRow {
     application: string,
@@ -15,45 +16,6 @@ export struct NotificationRow {
     is-new: bool,
     has-icon: bool,
     icon: image,
-}
-
-component SlantedButton inherits Rectangle {
-    in property <string> text;
-    in property <bool> enabled: true;
-    callback clicked;
-
-    width: label.preferred-width + 28px;
-    height: 22px;
-    opacity: root.enabled ? 1 : 0.35;
-
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: self.width / 1px;
-        viewbox-height: 22;
-        commands: "M 9 0.5 L " + (self.width / 1px - 0.5) + " 0.5 L " + (self.width / 1px - 9) + " 21.5 L 0.5 21.5 Z";
-        fill: touch.has-hover && root.enabled ? Theme.red : Theme.ink;
-        stroke: Theme.red-muted;
-        stroke-width: 1px;
-        animate fill { duration: Theme.hover-time; }
-    }
-
-    label := BarText {
-        // Only matters if the button is narrower than its text.
-        width: parent.width - 20px;
-        horizontal-alignment: center;
-        overflow: elide;
-        text: root.text;
-        color: touch.has-hover && root.enabled ? Theme.ink : Theme.text;
-        font-size: 13px;
-        letter-spacing: 1px;
-    }
-
-    touch := ClickArea {
-        enabled: root.enabled;
-        accessible-label: root.text;
-        clicked => { root.clicked(); }
-    }
 }
 
 // A switch whose slanted knob slides to the right and lights up.

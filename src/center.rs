@@ -1,0 +1,422 @@
+//! Reads and changes everything in the control center on its own thread.
+
+use std::{
+    collections::HashMap,
+    env, io,
+    process::{Command, Stdio},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde::Deserialize;
+use zbus::{blocking::Connection, zvariant::OwnedObjectPath};
+
+use crate::{
+    bluetooth::{self, Bluetooth},
+    bus,
+    network::{self, Network},
+    streams::{Channel, read_list},
+};
+
+/// Only while the control center is open.
+const INTERVAL: Duration = Duration::from_millis(500);
+const SCAN_INTERVAL: Duration = Duration::from_secs(15);
+const CALL_TIMEOUT: Duration = Duration::from_secs(2);
+/// For devices that have to be woken up first.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(40);
+
+/// Warm light. Turning it off uses the neutral value instead of a reset, so that scripts that
+/// compare the temperature notice it.
+const NIGHT_TEMPERATURE: u32 = 3500;
+const DAY_TEMPERATURE: u32 = 6500;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Direction {
+    Output,
+    Input,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AudioDevice {
+    /// Identifies it.
+    pub(crate) id: String,
+    pub(crate) description: String,
+    pub(crate) percent: i32,
+    pub(crate) is_muted: bool,
+    pub(crate) is_default: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct State {
+    pub(crate) outputs: Vec<AudioDevice>,
+    pub(crate) inputs: Vec<AudioDevice>,
+    pub(crate) network: Option<Network>,
+    pub(crate) bluetooth: Option<Bluetooth>,
+    /// Whether the night light is on. `None` without `hyprsunset`.
+    pub(crate) night: Option<bool>,
+    /// Bluetooth devices that are connecting or disconnecting.
+    pub(crate) busy: Vec<OwnedObjectPath>,
+    /// What went wrong last.
+    pub(crate) problem: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PowerAction {
+    Lock,
+    LogOut,
+    Suspend,
+    Restart,
+    ShutDown,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Request {
+    /// Whether the control center is open.
+    Watch(bool),
+    /// In percent, for the device in use.
+    SetVolume(Direction, i32),
+    ToggleMute(Direction),
+    /// Contains the id of the device to use.
+    UseDevice(Direction, String),
+    Network(network::Command),
+    Bluetooth(bluetooth::Command),
+    SetNight(bool),
+    Power(PowerAction),
+    /// Sent by the service itself when something slow has ended.
+    Finished(Option<OwnedObjectPath>, Result<(), String>),
+}
+
+#[derive(Deserialize)]
+struct PulseDevice {
+    name: String,
+    description: String,
+    mute: bool,
+    #[serde(default)]
+    volume: HashMap<String, Channel>,
+    #[serde(default)]
+    properties: HashMap<String, serde_json::Value>,
+}
+
+impl State {
+    pub(crate) fn device(&self, direction: Direction) -> Option<&AudioDevice> {
+        let devices = match direction {
+            Direction::Output => &self.outputs,
+            Direction::Input => &self.inputs,
+        };
+        devices.iter().find(|device| device.is_default)
+    }
+}
+
+/// Publishes the state until `publish` returns false.
+pub(crate) fn start(
+    publish: impl FnMut(State) -> bool + Send + 'static,
+) -> io::Result<Sender<Request>> {
+    let (sender, requests) = mpsc::channel();
+    let service = Service {
+        connection: None,
+        own_requests: sender.clone(),
+        state: State::default(),
+    };
+    thread::Builder::new()
+        .name("control-center".into())
+        .spawn(move || service.run(&requests, publish))?;
+    Ok(sender)
+}
+
+struct Service {
+    /// To the system bus.
+    connection: Option<Connection>,
+    own_requests: Sender<Request>,
+    state: State,
+}
+
+impl Service {
+    fn run(mut self, requests: &Receiver<Request>, mut publish: impl FnMut(State) -> bool) {
+        let mut is_watched = false;
+        let mut scanned: Option<Instant> = None;
+        loop {
+            let request = if is_watched {
+                requests.recv_timeout(INTERVAL)
+            } else {
+                requests.recv().map_err(RecvTimeoutError::from)
+            };
+            let first = match request {
+                Ok(request) => Some(request),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            let waiting = first.into_iter().chain(requests.try_iter()).collect();
+            for request in skip_outdated(waiting) {
+                if let Request::Watch(is_open) = request {
+                    is_watched = is_open;
+                    self.state.problem = None;
+                } else {
+                    self.handle(request);
+                }
+            }
+            if !is_watched {
+                continue;
+            }
+            self.read();
+            if scanned.is_none_or(|time| time.elapsed() >= SCAN_INTERVAL)
+                && let (Some(connection), Some(network)) = (&self.connection, &self.state.network)
+            {
+                network::scan(connection, network);
+                scanned = Some(Instant::now());
+            }
+            if !publish(self.state.clone()) {
+                return;
+            }
+        }
+    }
+
+    fn read(&mut self) {
+        if self.connection.is_none() {
+            // Tried again the next time.
+            self.connection = bus::connect(CALL_TIMEOUT).ok();
+        }
+        let connection = self.connection.as_ref();
+        self.state.network = connection.and_then(network::read);
+        self.state.bluetooth = connection.and_then(bluetooth::read);
+        self.state.outputs = audio_devices("sinks", "get-default-sink");
+        self.state.inputs = audio_devices("sources", "get-default-source");
+        self.state.night = is_night();
+    }
+
+    fn handle(&mut self, request: Request) {
+        if !matches!(request, Request::Finished(..)) {
+            self.state.problem = None;
+        }
+        let result = match request {
+            Request::Watch(_) => Ok(()),
+            Request::SetVolume(direction, percent) => self.set_volume(direction, percent),
+            Request::ToggleMute(direction) => pactl(&[
+                &format!("set-{}-mute", kind(direction)),
+                &default(direction),
+                "toggle",
+            ]),
+            Request::UseDevice(direction, id) => {
+                pactl(&[&format!("set-default-{}", kind(direction)), &id])
+            }
+            Request::SetNight(is_on) => {
+                let temperature = if is_on {
+                    NIGHT_TEMPERATURE
+                } else {
+                    DAY_TEMPERATURE
+                };
+                output(
+                    "hyprctl",
+                    &["hyprsunset", "temperature", &temperature.to_string()],
+                )
+                .map(drop)
+            }
+            Request::Network(command) => self.run_slowly(None, move |connection| {
+                network::perform(connection, &command)
+            }),
+            Request::Bluetooth(command) => {
+                let object = command.object().clone();
+                self.state.busy.push(object.clone());
+                self.run_slowly(Some(object), move |connection| {
+                    bluetooth::perform(connection, &command)
+                })
+            }
+            Request::Power(action) => power(action),
+            Request::Finished(object, result) => {
+                self.state.busy.retain(|busy| Some(busy) != object.as_ref());
+                result.map_err(io::Error::other)
+            }
+        };
+        if let Err(error) = result {
+            eprintln!("rillway: the control center failed: {error}");
+            self.state.problem = Some(error.to_string());
+        }
+    }
+
+    /// Also makes it audible again.
+    fn set_volume(&self, direction: Direction, percent: i32) -> io::Result<()> {
+        let (kind, device) = (kind(direction), default(direction));
+        let percent = format!("{}%", percent.clamp(0, 100));
+        pactl(&[&format!("set-{kind}-volume"), &device, &percent])?;
+        if self
+            .state
+            .device(direction)
+            .is_some_and(|device| device.is_muted)
+        {
+            pactl(&[&format!("set-{kind}-mute"), &device, "0"])?;
+        }
+        Ok(())
+    }
+
+    /// Keeps the rest of the control center usable meanwhile.
+    fn run_slowly(
+        &self,
+        object: Option<OwnedObjectPath>,
+        action: impl FnOnce(&Connection) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<()> {
+        let requests = self.own_requests.clone();
+        thread::Builder::new()
+            .name("connecting".into())
+            .spawn(move || {
+                let result = bus::connect(CONNECT_TIMEOUT)
+                    .map_err(io::Error::other)
+                    .and_then(|connection| action(&connection));
+                // Fails if Rillway is being stopped.
+                let _ = requests.send(Request::Finished(
+                    object,
+                    result.map_err(|error| error.to_string()),
+                ));
+            })
+            .map(drop)
+    }
+}
+
+/// A slider sends more values than can be set in time, of which only the last one matters.
+fn skip_outdated(requests: Vec<Request>) -> Vec<Request> {
+    let mut kept: Vec<Request> = Vec::with_capacity(requests.len());
+    for request in requests {
+        if let (Some(Request::SetVolume(previous, _)), Request::SetVolume(next, _)) =
+            (kept.last(), &request)
+            && previous == next
+        {
+            kept.pop();
+        }
+        kept.push(request);
+    }
+    kept
+}
+
+fn kind(direction: Direction) -> &'static str {
+    match direction {
+        Direction::Output => "sink",
+        Direction::Input => "source",
+    }
+}
+
+/// The name that stands for the device in use.
+fn default(direction: Direction) -> String {
+    format!("@DEFAULT_{}@", kind(direction).to_uppercase())
+}
+
+fn audio_devices(list: &str, default: &str) -> Vec<AudioDevice> {
+    let current = output("pactl", &[default]).unwrap_or_default();
+    parse_devices(read_list(list).unwrap_or_default(), current.trim())
+}
+
+fn parse_devices(devices: Vec<PulseDevice>, current: &str) -> Vec<AudioDevice> {
+    devices
+        .into_iter()
+        // Every output can also be recorded, which is no microphone.
+        .filter(|device| {
+            device.properties.get("device.class") != Some(&serde_json::json!("monitor"))
+        })
+        .map(|device| AudioDevice {
+            is_default: device.name == current,
+            id: device.name,
+            description: device.description,
+            percent: device
+                .volume
+                .values()
+                .filter_map(Channel::percent)
+                .max()
+                .unwrap_or(0),
+            is_muted: device.mute,
+        })
+        .collect()
+}
+
+fn is_night() -> Option<bool> {
+    let read = |arguments: &[&str]| output("hyprctl", arguments).ok();
+    let temperature = read(&["hyprsunset", "temperature"])?.trim().parse().ok()?;
+    let is_neutral = read(&["hyprsunset", "identity", "get"])?.trim() == "true";
+    Some(!is_neutral && (0..DAY_TEMPERATURE).contains(&temperature))
+}
+
+fn power(action: PowerAction) -> io::Result<()> {
+    let run = |program, arguments: &[&str]| output(program, arguments).map(drop);
+    match action {
+        // Whichever lock screen is running reacts to this.
+        PowerAction::Lock => run("loginctl", &["lock-session"]),
+        PowerAction::LogOut => {
+            // Ends the services of the session properly, if it was started that way.
+            if run("uwsm", &["check", "is-active"]).is_ok() {
+                run("uwsm", &["stop"])
+            } else {
+                let session = env::var("XDG_SESSION_ID").map_err(io::Error::other)?;
+                run("loginctl", &["terminate-session", &session])
+            }
+        }
+        PowerAction::Suspend => run("systemctl", &["suspend"]),
+        PowerAction::Restart => run("systemctl", &["reboot"]),
+        PowerAction::ShutDown => run("systemctl", &["poweroff"]),
+    }
+}
+
+fn pactl(arguments: &[&str]) -> io::Result<()> {
+    output("pactl", arguments).map(drop)
+}
+
+fn output(program: &str, arguments: &[&str]) -> io::Result<String> {
+    let output = Command::new(program)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| io::Error::new(error.kind(), format!("{program}: {error}")))?;
+    if !output.status.success() {
+        let message = String::from_utf8_lossy(&output.stderr);
+        return Err(io::Error::other(format!("{program}: {}", message.trim())));
+    }
+    String::from_utf8(output.stdout).map_err(io::Error::other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_devices_leave_out_monitors() -> serde_json::Result<()> {
+        let devices = serde_json::from_str(
+            r#"[
+            {"name": "a", "description": "Speakers", "mute": true,
+             "volume": {"l": {"value_percent": "30%"}, "r": {"value_percent": "50%"}},
+             "properties": {"device.class": "sound"}},
+            {"name": "a.monitor", "description": "Monitor", "mute": false,
+             "properties": {"device.class": "monitor"}},
+            {"name": "b", "description": "Headset", "mute": false, "properties": {}}
+            ]"#,
+        )?;
+        let devices = parse_devices(devices, "b");
+        let found: Vec<_> = devices
+            .iter()
+            .map(|device| {
+                (
+                    device.id.as_str(),
+                    device.percent,
+                    device.is_muted,
+                    device.is_default,
+                )
+            })
+            .collect();
+        assert_eq!(found, [("a", 50, true, false), ("b", 0, false, true)]);
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_last_position_of_a_slider_is_used() {
+        let volume = |percent| Request::SetVolume(Direction::Output, percent);
+        let mute = Request::ToggleMute(Direction::Output);
+        let microphone = Request::SetVolume(Direction::Input, 5);
+        assert_eq!(
+            skip_outdated(vec![
+                volume(1),
+                volume(2),
+                mute.clone(),
+                volume(3),
+                microphone.clone(),
+                volume(4),
+                volume(5),
+            ]),
+            [volume(2), mute, volume(3), microphone, volume(5)]
+        );
+    }
+}

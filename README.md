@@ -58,6 +58,21 @@ Click the visualizer or the title to open the radio, where every player is a sta
 
 Covers with an `https` address, as sent by streaming services, are downloaded with `curl` while the radio is open. The section is left out if there is not enough room next to the tray.
 
+## Control center
+
+Click the status section or run `rillway control-center`:
+
+- Wi-Fi and Bluetooth: turn them on or off
+- Night light: warm colors at 3500 K, needs a running `hyprsunset`
+- Do not disturb
+- Volume of the audio output and the microphone; a click on the symbol mutes it
+- `SOUND`: choose the audio output and the microphone, needs `pactl`
+- `NETWORK`: the wired connection, Wi-Fi networks and VPNs. Click one to connect or disconnect. New networks ask for their password, which NetworkManager saves if it was right. Networks that also need a user name have to be set up elsewhere
+- `BLUETOOTH`: connect or disconnect paired devices. New devices have to be paired elsewhere, such as with `bluetoothctl`
+- Lock, log out, suspend, restart and shut down. Logging out, restarting and shutting down need a second click within three seconds
+
+Networks need NetworkManager and Bluetooth needs BlueZ. Locking sends the lock signal of `loginctl`, so a lock screen has to be running that reacts to it, such as through `hypridle`.
+
 ## App launcher
 
 Click the menu icon or run `rillway launcher`, then type to search names, descriptions and keywords. Several words narrow the search down, and abbreviations such as `ffx` work, too. Applications that were started more often come first; the counts are kept in `~/.local/state/rillway/launches.json`.
@@ -93,7 +108,7 @@ The commands use the socket `$XDG_RUNTIME_DIR/rillway-$WAYLAND_DISPLAY.sock`. Th
 
 ## Overlays
 
-Click a section to open its overlay: the menu icon on the left opens the app launcher, the clock opens the calendar, the usage lines open the system overlay, and the status section opens the control center. It opens on the output that was clicked. Click the section again, click outside on any output, or press Escape to close it. Overlays and tray menus unfold from the bar and fold back up when closed. The calendar, system and control center are currently empty.
+Click a section to open its overlay: the menu icon on the left opens the app launcher, the clock opens the calendar, the usage lines open the system overlay, and the status section opens the control center. It opens on the output that was clicked. Click the section again, click outside on any output, or press Escape to close it. Overlays and tray menus unfold from the bar and fold back up when closed. The calendar and the system overlay are currently empty.
 
 ## Run
 

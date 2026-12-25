@@ -1,0 +1,121 @@
+import { BarText, ClickArea, Theme } from "common.slint";
+
+export component SlantedButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    width: label.preferred-width + 28px;
+    height: 22px;
+    opacity: root.enabled ? 1 : 0.35;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: self.width / 1px;
+        viewbox-height: 22;
+        commands: "M 9 0.5 L " + (self.width / 1px - 0.5) + " 0.5 L " + (self.width / 1px - 9) + " 21.5 L 0.5 21.5 Z";
+        fill: touch.has-hover && root.enabled ? Theme.red : Theme.ink;
+        stroke: Theme.red-muted;
+        stroke-width: 1px;
+        animate fill { duration: Theme.hover-time; }
+    }
+
+    label := BarText {
+        // Only matters if the button is narrower than its text.
+        width: parent.width - 20px;
+        horizontal-alignment: center;
+        overflow: elide;
+        text: root.text;
+        color: touch.has-hover && root.enabled ? Theme.ink : Theme.text;
+        font-size: 13px;
+        letter-spacing: 1px;
+    }
+
+    touch := ClickArea {
+        enabled: root.enabled;
+        accessible-label: root.text;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SlantedSlider inherits Rectangle {
+    // From 0 to 1.
+    in property <float> value;
+    in property <bool> enabled: true;
+    in property <color> tint: Theme.cyan;
+    in property <string> label;
+    // Reports every step instead of only the final value.
+    in property <bool> live;
+    callback moved(float);
+
+    // Stays where it was released until the new value arrives.
+    private property <float> shown: root.value;
+
+    height: 20px;
+
+    changed value => {
+        if !touch.pressed {
+            root.shown = root.value;
+        }
+    }
+
+    Path {
+        y: 6px;
+        width: 100%;
+        height: 8px;
+        viewbox-width: self.width / 1px;
+        viewbox-height: 8;
+        commands: "M 4 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 4) + " 8 L 0 8 Z";
+        fill: Theme.red-faint;
+    }
+
+    Rectangle {
+        x: 0px;
+        y: 6px;
+        width: root.width * root.shown;
+        height: 8px;
+        clip: true;
+
+        Path {
+            x: 0px;
+            width: root.width;
+            height: 8px;
+            viewbox-width: self.width / 1px;
+            viewbox-height: 8;
+            commands: "M 4 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 4) + " 8 L 0 8 Z";
+            fill: root.tint;
+        }
+    }
+
+    if root.enabled: Path {
+        x: (root.width - self.width) * root.shown;
+        y: 1px;
+        width: 13px;
+        height: 18px;
+        viewbox-width: 13;
+        viewbox-height: 18;
+        commands: "M 8 0 L 13 0 L 5 18 L 0 18 Z";
+        fill: touch.has-hover || touch.pressed ? Theme.red : Theme.text;
+        animate fill { duration: Theme.hover-time; }
+    }
+
+    touch := ClickArea {
+        function follow() {
+            root.shown = clamp(self.mouse-x / self.width, 0, 1);
+        }
+
+        enabled: root.enabled;
+        accessible-role: slider;
+        accessible-label: root.label;
+        accessible-value: round(root.shown * 100);
+        pressed-with => { self.follow(); }
+        moved => {
+            self.follow();
+            if root.live {
+                root.moved(root.shown);
+            }
+        }
+        clicked => { root.moved(root.shown); }
+    }
+}

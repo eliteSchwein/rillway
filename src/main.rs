@@ -1,5 +1,9 @@
 mod apps;
+mod bluetooth;
+mod bus;
 mod capture;
+mod center;
+mod center_ui;
 mod controls;
 mod focus;
 mod gpu;
@@ -8,6 +12,7 @@ mod icons;
 mod ipc;
 mod launcher;
 mod media;
+mod network;
 mod notifications;
 mod panel;
 mod preview;

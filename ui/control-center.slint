@@ -1,0 +1,648 @@
+import { BarText, ClickArea, Icon, Icons, Theme } from "common.slint";
+import { PopupFrame, Unfold } from "popup.slint";
+import { SlantedButton, SlantedSlider } from "controls.slint";
+
+export enum CenterTab { sound, network, bluetooth }
+
+export enum RowKind { heading, output, microphone, ethernet, wifi, vpn, bluetooth }
+
+export struct CenterRow {
+    kind: RowKind,
+    name: string,
+    detail: string,
+    // On the right, such as the strength.
+    value: string,
+    active: bool,
+    busy: bool,
+    clickable: bool,
+}
+
+component SwitchTile inherits Rectangle {
+    in property <string> commands;
+    in property <string> text;
+    in property <string> status;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled;
+
+    private property <bool> hovered: touch.has-hover && root.enabled;
+    private property <float> w: self.width / 1px - 1;
+    private property <string> outline: "M 10 0 L " + root.w + " 0 L " + root.w + " 35 L " + (root.w - 12) + " 47 L 0 47 L 0 10 Z";
+
+    height: 48px;
+    opacity: root.enabled ? 1 : 0.4;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: root.w;
+        viewbox-height: 47;
+        commands: root.outline;
+        fill: root.checked ? Theme.cyan.transparentize(0.82) : root.hovered ? Theme.red-faint : Theme.ink;
+        stroke: root.checked ? Theme.cyan : root.hovered ? Theme.red : Theme.outline;
+        stroke-width: 1px;
+        animate fill { duration: Theme.hover-time; }
+    }
+
+    // Slides in while it is on.
+    Rectangle {
+        x: 0px;
+        y: root.height - self.height;
+        width: root.checked ? root.width - 14px : 0px;
+        height: 3px;
+        background: Theme.cyan;
+        animate width { duration: Theme.hover-time * 1.4; easing: ease-out; }
+    }
+
+    Icon {
+        x: 14px;
+        width: 22px;
+        commands: root.commands;
+        stroke: root.checked ? Theme.cyan : root.hovered ? Theme.red : Theme.text-muted;
+        stroke-width: 1.8px;
+    }
+
+    BarText {
+        x: 48px;
+        y: 5px;
+        width: root.width - self.x - 12px;
+        height: 20px;
+        text: root.text;
+        overflow: elide;
+        color: Theme.text;
+        font-size: 16px;
+        letter-spacing: 1px;
+    }
+
+    BarText {
+        x: 48px;
+        y: 24px;
+        width: root.width - self.x - 16px;
+        height: 16px;
+        text: root.status;
+        overflow: elide;
+        color: root.checked ? Theme.cyan : Theme.text-muted;
+        font-size: 13px;
+    }
+
+    touch := ClickArea {
+        enabled: root.enabled;
+        accessible-role: switch;
+        accessible-label: root.text;
+        accessible-checked: root.checked;
+        clicked => { root.toggled(); }
+    }
+}
+
+component VolumeRow inherits Rectangle {
+    in property <string> commands;
+    in property <string> muted-commands;
+    in property <string> label;
+    in property <int> volume;
+    in property <bool> muted;
+    in property <bool> available;
+    callback changed-to(float);
+    callback toggle-mute;
+
+    height: 28px;
+
+    Icon {
+        x: 4px;
+        width: 18px;
+        commands: root.muted ? root.muted-commands : root.commands;
+        stroke: !root.available ? Theme.text-muted.with-alpha(45%)
+            : root.muted || mute.has-hover ? Theme.red
+            : Theme.text;
+    }
+
+    mute := ClickArea {
+        x: 0px;
+        width: 28px;
+        enabled: root.available;
+        accessible-label: "Mute " + root.label;
+        clicked => { root.toggle-mute(); }
+    }
+
+    SlantedSlider {
+        x: 36px;
+        width: root.width - self.x - 56px;
+        value: root.available ? min(1, root.volume / 100) : 0;
+        enabled: root.available;
+        tint: root.muted ? Theme.red-muted : Theme.cyan;
+        label: root.label;
+        live: true;
+        moved(value) => { root.changed-to(value); }
+    }
+
+    BarText {
+        x: root.width - self.width;
+        width: 48px;
+        height: 100%;
+        horizontal-alignment: right;
+        text: !root.available ? "—" : root.muted ? "MUTE" : root.volume + "%";
+        color: root.muted ? Theme.red : Theme.cyan;
+        font-size: 16px;
+    }
+}
+
+component TabButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked;
+
+    height: 28px;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: self.width / 1px - 1;
+        viewbox-height: 27;
+        commands: "M 12 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 13) + " 27 L 0 27 Z";
+        fill: root.selected ? Theme.red : touch.has-hover ? Theme.red-faint : Theme.ink;
+        stroke: root.selected || touch.has-hover ? Theme.red : Theme.outline;
+        stroke-width: 1px;
+        animate fill { duration: Theme.hover-time; }
+    }
+
+    BarText {
+        text: root.text;
+        color: root.selected ? Theme.ink : Theme.text;
+        font-size: 15px;
+        letter-spacing: 1px;
+    }
+
+    touch := ClickArea {
+        accessible-role: tab;
+        accessible-label: root.text;
+        accessible-item-selected: root.selected;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ListRow inherits Rectangle {
+    in property <CenterRow> entry;
+    callback clicked;
+
+    private property <bool> is-heading: root.entry.kind == RowKind.heading;
+    private property <bool> hovered: touch.has-hover && touch.enabled;
+
+    height: root.is-heading ? 22px : 42px;
+
+    if root.is-heading: HorizontalLayout {
+        spacing: 8px;
+
+        BarText {
+            text: root.entry.name;
+            color: Theme.red;
+            font-size: 13px;
+            letter-spacing: 1px;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+
+            Rectangle {
+                height: 1px;
+                background: Theme.outline;
+            }
+        }
+    }
+
+    if !root.is-heading: Rectangle {
+        y: 0px;
+        height: 38px;
+
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: self.width / 1px - 1;
+            viewbox-height: 37;
+            commands: "M 0 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 1) + " 25 L " + (self.width / 1px - 13) + " 37 L 0 37 Z";
+            fill: root.entry.active ? Theme.cyan.transparentize(0.85) : Theme.ink;
+            stroke: root.hovered ? Theme.red : root.entry.active ? Theme.cyan : Theme.outline;
+            stroke-width: 1px;
+        }
+
+        // Sweeps in from the left.
+        Rectangle {
+            x: 0px;
+            width: root.hovered ? parent.width : root.entry.active ? 4px : 0px;
+            height: 100%;
+            background: root.hovered ? Theme.red.with-alpha(16%) : Theme.cyan;
+            animate width { duration: Theme.hover-time * 1.4; easing: ease-out; }
+        }
+
+        Icon {
+            x: 14px;
+            width: 18px;
+            commands: root.entry.kind == RowKind.output ? Icons.speaker
+                : root.entry.kind == RowKind.microphone ? Icons.microphone
+                : root.entry.kind == RowKind.ethernet ? Icons.ethernet
+                : root.entry.kind == RowKind.wifi ? Icons.wifi
+                : root.entry.kind == RowKind.vpn ? Icons.lock
+                : Icons.bluetooth;
+            stroke: root.entry.active ? Theme.cyan : Theme.text-muted;
+        }
+
+        HorizontalLayout {
+            padding-left: 44px;
+            padding-right: 16px;
+            spacing: 12px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+
+                BarText {
+                    text: root.entry.name;
+                    overflow: elide;
+                    color: Theme.text;
+                    font-size: 16px;
+                }
+
+                if root.entry.detail != "": BarText {
+                    height: 13px;
+                    text: root.entry.detail;
+                    overflow: elide;
+                    color: root.entry.active || root.entry.busy ? Theme.cyan : Theme.text-muted;
+                    font-size: 12px;
+                    opacity: root.entry.busy ? 0.6 + 0.4 * sin(360deg * mod(animation-tick(), 1.2s) / 1.2s) : 1;
+                }
+            }
+
+            BarText {
+                text: root.entry.value;
+                color: root.entry.active ? Theme.cyan : Theme.text-muted;
+                font-size: 15px;
+            }
+        }
+    }
+
+    touch := ClickArea {
+        y: 0px;
+        height: 38px;
+        enabled: root.entry.clickable;
+        accessible-label: root.entry.name;
+        clicked => { root.clicked(); }
+    }
+}
+
+component PowerButton inherits Rectangle {
+    in property <string> commands;
+    in property <string> text;
+    // Waits for a second click.
+    in property <bool> armed;
+    callback clicked;
+
+    private property <color> tint: root.armed || touch.has-hover ? Theme.ink : Theme.text;
+
+    height: 42px;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: self.width / 1px - 1;
+        viewbox-height: 41;
+        commands: "M 12 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 13) + " 41 L 0 41 Z";
+        fill: root.armed ? Theme.yellow : touch.has-hover ? Theme.red : Theme.ink;
+        stroke: root.armed ? Theme.yellow : Theme.red-muted;
+        stroke-width: 1px;
+        animate fill { duration: Theme.hover-time; }
+    }
+
+    Icon {
+        y: 6px;
+        width: 15px;
+        commands: root.commands;
+        stroke: root.tint;
+    }
+
+    BarText {
+        y: 23px;
+        height: 14px;
+        text: root.armed ? "SURE?" : root.text;
+        color: root.tint;
+        font-size: 12px;
+    }
+
+    touch := ClickArea {
+        accessible-label: root.text;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ControlCenter inherits Window {
+    in property <float> reveal: 1;
+    in property <CenterTab> tab;
+    in property <[CenterRow]> rows;
+    in property <string> empty-text;
+    in property <string> problem;
+
+    in property <bool> has-wifi;
+    in property <bool> wifi;
+    in property <string> wifi-status;
+    in property <bool> has-bluetooth;
+    in property <bool> bluetooth;
+    in property <string> bluetooth-status;
+    in property <bool> has-night;
+    in property <bool> night;
+    in property <bool> do-not-disturb;
+
+    in property <bool> has-output;
+    in property <int> output-volume;
+    in property <bool> output-muted;
+    in property <bool> has-input;
+    in property <int> input-volume;
+    in property <bool> input-muted;
+
+    // The network to join, or empty. The panel handles the keyboard and only tells how much
+    // was typed.
+    in property <string> password-for;
+    in property <int> password-length;
+    in property <bool> can-join;
+
+    callback show-tab(CenterTab);
+    callback row-clicked(int);
+    callback toggle-wifi;
+    callback toggle-bluetooth;
+    callback toggle-night;
+    callback toggle-do-not-disturb;
+    callback set-output(float);
+    callback set-input(float);
+    callback toggle-output;
+    callback toggle-input;
+    callback join;
+    callback cancel-password;
+    callback lock;
+    callback log-out;
+    callback suspend;
+    callback restart;
+    callback shut-down;
+
+    // The power button that was clicked once: 1 log out, 3 restart, 4 shut down.
+    private property <int> armed: -1;
+    private property <length> tile-width: (root.width - 40px) / 2;
+
+    title: "Rillway control center";
+    background: transparent;
+
+    changed reveal => {
+        if root.reveal < 1 {
+            root.armed = -1;
+        }
+    }
+
+    Timer {
+        interval: 3s;
+        running: root.armed >= 0;
+        triggered => { root.armed = -1; }
+    }
+
+    Unfold {
+        width: 100%;
+        height: 100%;
+        reveal: root.reveal;
+
+        PopupFrame {
+            width: 100%;
+            height: 100%;
+            cut: 16px;
+            popup-title: "CONTROL CENTER";
+
+            SwitchTile {
+                x: 16px;
+                y: 42px;
+                width: root.tile-width;
+                commands: Icons.wifi;
+                text: "WI-FI";
+                status: root.wifi-status;
+                checked: root.wifi;
+                enabled: root.has-wifi;
+                toggled => { root.toggle-wifi(); }
+            }
+
+            SwitchTile {
+                x: 24px + root.tile-width;
+                y: 42px;
+                width: root.tile-width;
+                commands: Icons.bluetooth;
+                text: "BLUETOOTH";
+                status: root.bluetooth-status;
+                checked: root.bluetooth;
+                enabled: root.has-bluetooth;
+                toggled => { root.toggle-bluetooth(); }
+            }
+
+            SwitchTile {
+                x: 16px;
+                y: 96px;
+                width: root.tile-width;
+                commands: Icons.moon;
+                text: "NIGHT LIGHT";
+                status: !root.has-night ? "NOT AVAILABLE" : root.night ? "ON" : "OFF";
+                checked: root.night;
+                enabled: root.has-night;
+                toggled => { root.toggle-night(); }
+            }
+
+            SwitchTile {
+                x: 24px + root.tile-width;
+                y: 96px;
+                width: root.tile-width;
+                commands: root.do-not-disturb ? Icons.bell-muted : Icons.bell;
+                text: "DO NOT DISTURB";
+                status: root.do-not-disturb ? "ON" : "OFF";
+                checked: root.do-not-disturb;
+                toggled => { root.toggle-do-not-disturb(); }
+            }
+
+            VolumeRow {
+                x: 16px;
+                y: 154px;
+                width: root.width - 32px;
+                commands: Icons.speaker;
+                muted-commands: Icons.speaker-muted;
+                label: "Output volume";
+                volume: root.output-volume;
+                muted: root.output-muted;
+                available: root.has-output;
+                changed-to(value) => { root.set-output(value); }
+                toggle-mute => { root.toggle-output(); }
+            }
+
+            VolumeRow {
+                x: 16px;
+                y: 188px;
+                width: root.width - 32px;
+                commands: Icons.microphone;
+                muted-commands: Icons.microphone-muted;
+                label: "Microphone volume";
+                volume: root.input-volume;
+                muted: root.input-muted;
+                available: root.has-input;
+                changed-to(value) => { root.set-input(value); }
+                toggle-mute => { root.toggle-input(); }
+            }
+
+            for name[i] in ["SOUND", "NETWORK", "BLUETOOTH"]: TabButton {
+                private property <CenterTab> tab: i == 0 ? CenterTab.sound : i == 1 ? CenterTab.network : CenterTab.bluetooth;
+
+                // The slanted edges reach into each other.
+                x: 16px + i * (self.width - 7px);
+                y: 228px;
+                width: (root.width - 32px + 14px) / 3;
+                text: name;
+                selected: root.tab == self.tab;
+                clicked => { root.show-tab(self.tab); }
+            }
+
+            list := Flickable {
+                x: 16px;
+                y: 266px;
+                width: root.width - 32px;
+                height: root.height - self.y - 84px;
+                content-width: self.width;
+                content-height: entries.preferred-height;
+                visible: root.password-for == "";
+
+                entries := VerticalLayout {
+                    width: list.width;
+                    alignment: start;
+
+                    for entry[i] in root.rows: ListRow {
+                        entry: entry;
+                        clicked => { root.row-clicked(i); }
+                    }
+                }
+            }
+
+            // Shows the position while there is more than fits.
+            if list.visible && list.content-height > list.height: Rectangle {
+                x: root.width - 9px;
+                y: list.y + (-list.content-y / list.content-height) * list.height;
+                width: 3px;
+                height: list.height * (list.height / list.content-height);
+                background: Theme.red;
+            }
+
+            if list.visible && root.rows.length == 0: BarText {
+                y: list.y;
+                height: list.height;
+                text: root.empty-text;
+                color: Theme.text-muted;
+                font-size: 18px;
+                letter-spacing: 4px;
+            }
+
+            if root.password-for != "": Rectangle {
+                x: list.x;
+                y: list.y;
+                width: list.width;
+                height: list.height;
+
+                BarText {
+                    x: 0px;
+                    y: 14px;
+                    height: 18px;
+                    text: "PASSWORD FOR";
+                    color: Theme.red;
+                    font-size: 13px;
+                    letter-spacing: 1px;
+                }
+
+                BarText {
+                    x: 0px;
+                    y: 32px;
+                    width: 100%;
+                    height: 26px;
+                    text: root.password-for;
+                    overflow: elide;
+                    color: Theme.text;
+                    font-size: 21px;
+                }
+
+                Rectangle {
+                    y: 68px;
+                    height: 40px;
+                    clip: true;
+                    background: Theme.ink;
+                    border-width: 1px;
+                    border-color: Theme.red;
+
+                    for dot in min(root.password-length, 30): Rectangle {
+                        x: 14px + dot * 13px;
+                        width: 7px;
+                        height: 7px;
+                        background: Theme.cyan;
+                    }
+
+                    if root.password-length == 0: BarText {
+                        x: 14px;
+                        height: 100%;
+                        text: "TYPE THE PASSWORD";
+                        color: Theme.text-muted.with-alpha(45%);
+                        font-size: 15px;
+                        letter-spacing: 1px;
+                    }
+                }
+
+                SlantedButton {
+                    x: 0px;
+                    y: 122px;
+                    width: 120px;
+                    text: "CANCEL";
+                    clicked => { root.cancel-password(); }
+                }
+
+                SlantedButton {
+                    x: parent.width - self.width;
+                    y: 122px;
+                    width: 120px;
+                    text: "CONNECT";
+                    enabled: root.can-join;
+                    clicked => { root.join(); }
+                }
+            }
+
+            BarText {
+                x: 16px;
+                y: root.height - 80px;
+                width: root.width - 32px;
+                height: 18px;
+                text: root.problem;
+                overflow: elide;
+                color: Theme.yellow;
+                font-size: 13px;
+            }
+
+            for text[i] in ["LOCK", "LOG OUT", "SUSPEND", "RESTART", "SHUT DOWN"]: PowerButton {
+                // Kept clear of the cut corner.
+                x: 20px + i * (self.width - 7px);
+                y: root.height - 58px;
+                width: (root.width - 36px + 28px) / 5;
+                text: text;
+                commands: i == 0 ? Icons.lock : i == 1 ? Icons.leave : i == 2 ? Icons.moon : i == 3 ? Icons.restart : Icons.power;
+                armed: root.armed == i;
+                clicked => {
+                    if i == 0 {
+                        root.lock();
+                    } else if i == 2 {
+                        root.suspend();
+                    } else if root.armed != i {
+                        root.armed = i;
+                    } else {
+                        root.armed = -1;
+                        if i == 1 {
+                            root.log-out();
+                        } else if i == 3 {
+                            root.restart();
+                        } else {
+                            root.shut-down();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

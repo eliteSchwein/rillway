@@ -40,8 +40,14 @@ struct SinkInput {
 }
 
 #[derive(Deserialize)]
-struct Channel {
+pub(crate) struct Channel {
     value_percent: String,
+}
+
+impl Channel {
+    pub(crate) fn percent(&self) -> Option<i32> {
+        self.value_percent.trim_end_matches('%').parse().ok()
+    }
 }
 
 #[derive(Deserialize)]
@@ -57,7 +63,8 @@ pub(crate) fn list() -> Vec<Stream> {
     read().unwrap_or_default()
 }
 
-fn read_list<T: DeserializeOwned>(kind: &str) -> Option<Vec<T>> {
+/// Asks `pactl` for everything of a kind, such as `sinks`.
+pub(crate) fn read_list<T: DeserializeOwned>(kind: &str) -> Option<Vec<T>> {
     let output = Command::new("pactl")
         .args(["--format=json", "list", kind])
         .stdin(Stdio::null())
@@ -79,11 +86,7 @@ fn combine(inputs: Vec<SinkInput>, clients: &[Client]) -> Vec<Stream> {
             };
             let client = number(&input.client)?;
             let client = clients.iter().find(|other| other.index == client)?;
-            let percent = input
-                .volume
-                .values()
-                .filter_map(|channel| channel.value_percent.trim_end_matches('%').parse().ok())
-                .max()?;
+            let percent = input.volume.values().filter_map(Channel::percent).max()?;
             Some(Stream {
                 index: input.index,
                 process: number(client.properties.get("application.process.id")?)?,
