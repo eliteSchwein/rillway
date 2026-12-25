@@ -52,7 +52,7 @@ Click a notification to run its default action, which usually opens the applicat
 
 ## Media
 
-While a media player with MPRIS support is running, such as a browser or Spotify, the right group starts with the current title and buttons for the previous title, play or pause, and the next title. Players that are playing come first, unless another one was chosen in the radio. While something is playing, `cava` drives a small visualizer in front of the title; without it, a note is shown instead.
+While a media player with MPRIS support is running, such as a browser or Spotify, the right group starts with the current title and buttons for the previous title, play or pause, and the next title. Players that are playing come first, unless another one was chosen in the radio. While it is playing, `cava` drives a small visualizer in front of the title, which only reacts to the sound of this player. This needs PipeWire with `pw-dump` and `pw-link`; without `cava`, a note is shown instead.
 
 Click the visualizer or the title to open the radio, where every player is a station with its own frequency:
 

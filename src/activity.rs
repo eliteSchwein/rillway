@@ -4,13 +4,11 @@ use std::{
     collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     thread,
     time::Duration,
 };
 
-use serde::Deserialize;
-use serde_json::Value;
+use crate::pipewire::{self, Info, Object, of_type};
 
 const INTERVAL: Duration = Duration::from_secs(2);
 const CAMERAS: &str = "/sys/class/video4linux";
@@ -35,38 +33,6 @@ pub(crate) struct Usage {
     pub(crate) device: String,
 }
 
-#[derive(Deserialize)]
-struct Object {
-    id: u32,
-    #[serde(rename = "type")]
-    interface: String,
-    #[serde(default)]
-    info: Option<Info>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "kebab-case")]
-struct Info {
-    state: Option<String>,
-    props: Option<HashMap<String, Value>>,
-    output_node_id: Option<u32>,
-    input_node_id: Option<u32>,
-}
-
-impl Info {
-    fn text(&self, name: &str) -> Option<&str> {
-        self.props.as_ref()?.get(name)?.as_str()
-    }
-
-    fn number(&self, name: &str) -> Option<u32> {
-        // Some clients send numbers as text.
-        match self.props.as_ref()?.get(name)? {
-            Value::String(text) => text.parse().ok(),
-            value => value.as_u64()?.try_into().ok(),
-        }
-    }
-}
-
 /// Publishes the usages whenever they change.
 pub(crate) fn start(publish: impl Fn(Vec<Usage>) -> bool + Send + 'static) -> io::Result<()> {
     thread::Builder::new()
@@ -75,13 +41,15 @@ pub(crate) fn start(publish: impl Fn(Vec<Usage>) -> bool + Send + 'static) -> io
             let mut shown = Vec::new();
             let mut has_failed = false;
             loop {
-                let mut usages = read_streams().unwrap_or_else(|error| {
-                    if !has_failed {
-                        eprintln!("rillway: could not ask PipeWire who is recording: {error}");
-                    }
-                    has_failed = true;
-                    Vec::new()
-                });
+                let mut usages = pipewire::read()
+                    .map(|objects| find_streams(&objects))
+                    .unwrap_or_else(|error| {
+                        if !has_failed {
+                            eprintln!("rillway: could not ask PipeWire who is recording: {error}");
+                        }
+                        has_failed = true;
+                        Vec::new()
+                    });
                 usages.extend(read_cameras(Path::new(CAMERAS), Path::new("/proc")));
                 let usages = combine(usages);
                 if usages != shown {
@@ -104,30 +72,11 @@ fn combine(mut usages: Vec<Usage>) -> Vec<Usage> {
     usages
 }
 
-fn read_streams() -> io::Result<Vec<Usage>> {
-    let output = Command::new("pw-dump")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!("pw-dump: {}", output.status)));
-    }
-    Ok(find_streams(&serde_json::from_slice::<Vec<Object>>(
-        &output.stdout,
-    )?))
-}
-
 /// Follows the connections from sources to the applications that receive them.
 fn find_streams(objects: &[Object]) -> Vec<Usage> {
-    let of_type = |name: &'static str| {
-        objects
-            .iter()
-            .filter(move |object| object.interface.ends_with(name))
-            .filter_map(|object| Some((object.id, object.info.as_ref()?)))
-    };
-    let nodes: HashMap<u32, &Info> = of_type(":Node").collect();
-    let clients: HashMap<u32, &Info> = of_type(":Client").collect();
-    of_type(":Link")
+    let nodes: HashMap<u32, &Info> = of_type(objects, "Node").collect();
+    let clients: HashMap<u32, &Info> = of_type(objects, "Client").collect();
+    of_type(objects, "Link")
         .filter_map(|(_, link)| {
             let source = nodes.get(&link.output_node_id?)?;
             let receiver = nodes.get(&link.input_node_id?)?;
@@ -233,6 +182,8 @@ fn entries(directory: &Path) -> impl Iterator<Item = PathBuf> + use<> {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::{env, os::unix::fs::symlink};
+
+    use serde_json::Value;
 
     use super::*;
 

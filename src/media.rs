@@ -21,6 +21,7 @@ use zbus::{
 use crate::{
     TopBar,
     streams::{self, Volume},
+    visualizer::Source,
 };
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
@@ -62,6 +63,8 @@ pub(crate) struct Media {
     /// `None` if the player does not support it, as for the next one.
     pub(crate) shuffle: Option<bool>,
     pub(crate) repeat: Option<Repeat>,
+    /// The process that provides the player.
+    process: Option<u32>,
     /// `None` while the player has no sound, or nobody watches.
     pub(crate) volume: Option<Volume>,
 }
@@ -104,6 +107,15 @@ impl Players {
     /// Returns `None` only if there are no players.
     pub(crate) fn current(&self) -> Option<&Media> {
         self.list.get(self.selected)
+    }
+
+    /// Returns whose sound to visualize, or `None` while the current player is silent.
+    pub(crate) fn audible(&self) -> Option<Source> {
+        let current = self.current().filter(|media| media.playing)?;
+        Some(Source {
+            player: current.process?,
+            players: self.list.iter().filter_map(|media| media.process).collect(),
+        })
     }
 }
 
@@ -358,15 +370,17 @@ impl Reader {
                 // A player can quit between being listed and being read.
                 let properties = self.properties(&player, PLAYER)?;
                 let application = self.application(&bus, &player);
-                parse(player, application.name, properties)
+                let mut media = parse(player, application.name, properties)?;
+                media.process = application.process;
+                Some(media)
             })
             .collect();
         if with_volume && !list.is_empty() {
             let streams = streams::list();
-            let process = |media: &Media| self.applications.get(&media.player)?.process;
-            let processes: Vec<u32> = list.iter().filter_map(process).collect();
+            let processes: Vec<u32> = list.iter().filter_map(|media| media.process).collect();
             for media in &mut list {
-                media.volume = process(media)
+                media.volume = media
+                    .process
                     .and_then(|process| streams::volume_of(process, &processes, &streams));
             }
         }
@@ -473,6 +487,7 @@ fn parse(
         position,
         shuffle,
         repeat,
+        process: None,
         volume: None,
         artist: artists
             .into_iter()
@@ -641,6 +656,7 @@ pub(crate) mod tests {
             can_seek: true,
             shuffle: None,
             repeat: Some(Repeat::Off),
+            process: None,
             volume: Some(streams::tests::volume(40)),
         }
     }
@@ -750,5 +766,31 @@ pub(crate) mod tests {
         assert_eq!(decode_percent("/%zz"), None);
         assert!(load_artwork("http://example.invalid/a.png").is_none());
         assert!(load_artwork("file:///does/not/exist.png").is_none());
+    }
+
+    #[test]
+    fn only_the_selected_player_is_visualized() {
+        let with_process = |name, playing, process| Media {
+            process,
+            ..player(name, playing)
+        };
+        let mut players = Players {
+            list: vec![
+                with_process("a", true, Some(1)),
+                with_process("b", true, Some(2)),
+                with_process("c", false, Some(3)),
+                with_process("d", true, None),
+            ],
+            selected: 1,
+        };
+        let source = Source {
+            player: 2,
+            players: vec![1, 2, 3],
+        };
+        assert_eq!(players.audible(), Some(source));
+        for selected in [2, 3, 4] {
+            players.selected = selected;
+            assert_eq!(players.audible(), None);
+        }
     }
 }

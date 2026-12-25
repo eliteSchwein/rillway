@@ -1095,8 +1095,8 @@ struct Panel {
     /// The picture of the current title.
     artwork: Option<Artwork>,
     media_requests: Sender<media::Request>,
-    /// Starts and stops the visualizer.
-    visualizer: Sender<bool>,
+    /// Receives whose sound to visualize, or `None` to stop.
+    visualizer: Sender<Option<visualizer::Source>>,
     /// The heights of its bars, which all outputs share.
     levels: Rc<VecModel<i32>>,
     menu: Option<MenuView>,
@@ -1746,10 +1746,9 @@ impl Panel {
     }
 
     fn show_players(&mut self, players: Players) {
-        let is_playing = players.current().is_some_and(|media| media.playing);
         self.players = players;
         // Fails if cava is missing, which was already reported.
-        let _ = self.visualizer.send(is_playing);
+        let _ = self.visualizer.send(self.players.audible());
         for bar in &self.bars {
             media::show(&bar.ui, self.players.current());
             bar.update_input_region(&self.compositor);

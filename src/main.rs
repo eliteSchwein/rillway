@@ -18,6 +18,7 @@ mod models;
 mod network;
 mod notifications;
 mod panel;
+mod pipewire;
 mod preview;
 mod radio;
 mod status;

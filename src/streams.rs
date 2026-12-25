@@ -112,18 +112,24 @@ fn find_volume(
 ) -> Option<Volume> {
     let own: Vec<&Stream> = streams
         .iter()
-        .filter(|stream| {
-            std::iter::successors(Some(stream.process), |process| parent(*process))
-                .take(MAX_ANCESTORS)
-                .find(|process| players.contains(process))
-                == Some(player)
-        })
+        .filter(|stream| find_player(stream.process, players, &parent) == Some(player))
         .collect();
     Some(Volume {
         streams: own.iter().map(|stream| stream.index).collect(),
         percent: own.iter().map(|stream| stream.percent).max()?,
         muted: own.iter().all(|stream| stream.muted),
     })
+}
+
+/// Returns which of `players` a process belongs to.
+pub(crate) fn player_of(process: u32, players: &[u32]) -> Option<u32> {
+    find_player(process, players, parent)
+}
+
+fn find_player(process: u32, players: &[u32], parent: impl Fn(u32) -> Option<u32>) -> Option<u32> {
+    std::iter::successors(Some(process), |process| parent(*process))
+        .take(MAX_ANCESTORS)
+        .find(|process| players.contains(process))
 }
 
 fn parent(process: u32) -> Option<u32> {
