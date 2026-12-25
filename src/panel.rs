@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     error::Error,
+    num::NonZeroU32,
     path::{Path, PathBuf},
     rc::Rc,
     sync::mpsc::{self, Receiver, Sender},
@@ -25,7 +26,7 @@ use slint::{
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, Region},
     delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
-    delegate_registry, delegate_seat, delegate_shm,
+    delegate_registry, delegate_seat, delegate_shm, delegate_xdg_shell, delegate_xdg_window,
     output::{OutputHandler, OutputState},
     reexports::protocols::wp::{
         cursor_shape::v1::client::wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
@@ -46,6 +47,10 @@ use smithay_client_toolkit::{
         wlr_layer::{
             Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
             LayerSurfaceConfigure,
+        },
+        xdg::{
+            XdgShell,
+            window::{Window as XdgWindow, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
     shm::{
@@ -159,6 +164,8 @@ enum UiEvent {
     Calendar(CalendarEvent),
     Picker(PickerEvent),
     Settings(SettingsEvent),
+    MoveSettings,
+    CloseSettings,
     /// Replaces the open window.
     SwitchTo(&'static str),
     ClosePopup,
@@ -597,6 +604,14 @@ impl Ui {
         settings.on_edit_folder(move || edit(()));
         let reset = on(events, |()| SettingsEvent::Reset);
         settings.on_reset(move || reset(()));
+        settings.on_drag({
+            let events = events.clone();
+            move || emit(&events, UiEvent::MoveSettings)
+        });
+        settings.on_closed({
+            let events = events.clone();
+            move || emit(&events, UiEvent::CloseSettings)
+        });
     }
 
     fn connect_center(&self, events: &Sender<UiEvent>) {
@@ -791,6 +806,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         shm,
         compositor,
         layer_shell,
+        xdg_shell: XdgShell::bind(&globals, &qh)?,
         qh: qh.clone(),
         // These protocols are optional; the panel works without the features they enable.
         viewporter: globals.bind(&qh, 1..=1, ()).ok(),
@@ -820,6 +836,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         picker: Picker::default(),
         thumbnail_requests,
         settings: SettingsView::default(),
+        settings_surface: None,
+        is_settings_focused: false,
+        last_press: None,
         preview_requests,
         shown_previews: None,
         // Filled as soon as the event loop reports the outputs.
@@ -1078,9 +1097,16 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// A layer surface showing the contents of one Slint window.
-struct SlintSurface {
-    layer: LayerSurface,
+/// The window with the settings.
+struct SettingsSurface {
+    surface: SlintSurface<XdgWindow>,
+    /// Whether it still pretends that its size cannot change.
+    is_fixed: bool,
+}
+
+/// A surface showing the contents of one Slint window.
+struct SlintSurface<S = LayerSurface> {
+    layer: S,
     ui: UiWindow,
     buffer: Option<Buffer>,
     pixels: Vec<PremultipliedRgbaColor>,
@@ -1090,8 +1116,8 @@ struct SlintSurface {
     frame_pending: bool,
 }
 
-impl SlintSurface {
-    fn new(layer: LayerSurface, ui: UiWindow) -> Self {
+impl<S: WaylandSurface> SlintSurface<S> {
+    fn new(layer: S, ui: UiWindow) -> Self {
         Self {
             layer,
             ui,
@@ -1365,6 +1391,8 @@ struct Panel {
     pool: SlotPool,
     compositor: CompositorState,
     layer_shell: LayerShell,
+    /// Creates normal windows.
+    xdg_shell: XdgShell,
     qh: QueueHandle<Self>,
     viewporter: Option<WpViewporter>,
     window_capture: Option<HyprlandToplevelExportManagerV1>,
@@ -1400,6 +1428,10 @@ struct Panel {
     picker: Picker,
     thumbnail_requests: Sender<PathBuf>,
     settings: SettingsView,
+    settings_surface: Option<SettingsSurface>,
+    is_settings_focused: bool,
+    /// The last time a button was pressed, which allows to move a window.
+    last_press: Option<(wl_seat::WlSeat, u32)>,
     preview_requests: Sender<ThemeRequest>,
     shown_previews: Option<ThemeRequest>,
     bars: Vec<Bar>,
@@ -1560,6 +1592,9 @@ impl Panel {
         {
             surface.draw(&mut self.pool, &self.qh)?;
         }
+        if let Some(settings) = &mut self.settings_surface {
+            settings.surface.draw(&mut self.pool, &self.qh)?;
+        }
         Ok(())
     }
 
@@ -1568,9 +1603,16 @@ impl Panel {
         let popup = self.popup.iter().chain(&self.closing);
         let is_waiting =
             |surface: &SlintSurface| surface.logical_size.is_some() && !surface.frame_pending;
-        popup
-            .clone()
-            .any(|popup| is_waiting(popup) && self.reveal.is_moving())
+        let are_settings_moving = self.settings_surface.as_ref().is_some_and(|settings| {
+            let surface = &settings.surface;
+            surface.logical_size.is_some()
+                && !surface.frame_pending
+                && surface.ui.window.has_active_animations()
+        });
+        are_settings_moving
+            || popup
+                .clone()
+                .any(|popup| is_waiting(popup) && self.reveal.is_moving())
             || self
                 .preview
                 .as_ref()
@@ -1729,7 +1771,6 @@ impl Panel {
         self.ui.activity.set_reveal(visible);
         self.ui.system.set_reveal(visible);
         self.ui.picker.set_reveal(visible);
-        self.ui.settings.set_reveal(visible);
     }
 
     fn handle_ui_events(&mut self) {
@@ -1816,8 +1857,12 @@ impl Panel {
                 UiEvent::Calendar(event) => self.change_calendar(event),
                 UiEvent::Picker(event) => self.handle_picker(event),
                 UiEvent::Settings(event) => self.handle_settings(event),
+                UiEvent::MoveSettings => self.move_settings(),
+                UiEvent::CloseSettings => self.close_settings(),
                 UiEvent::SwitchTo(window) => {
-                    if let Some(bar) = self.popup_bar {
+                    // The settings can open another window, too.
+                    let bar = self.popup_bar.or(self.focused_bar().map(|bar| bar.id));
+                    if let Some(bar) = bar {
                         self.close_popup();
                         self.open_window(bar, window);
                     }
@@ -1857,7 +1902,7 @@ impl Panel {
             SYSTEM => self.open_system(bar),
             CALENDAR => self.open_calendar(bar),
             WALLPAPERS => self.open_picker(bar),
-            SETTINGS => self.open_settings(bar),
+            SETTINGS => self.open_settings(),
             _ => {}
         }
     }
@@ -1865,6 +1910,19 @@ impl Panel {
     /// Carries out a command from the command line and returns what to print.
     fn perform(&mut self, command: PanelCommand) -> Result<String, String> {
         match command {
+            PanelCommand::Window(ipc::Window::Settings, change) => {
+                // Independent of the others, because it is a normal window.
+                let is_open = self.settings_surface.is_some();
+                if change.apply(is_open) == is_open {
+                    return Ok(String::new());
+                }
+                if is_open {
+                    self.close_settings();
+                } else {
+                    self.close_popup();
+                    self.open_settings();
+                }
+            }
             PanelCommand::Window(window, change) => {
                 let title = match window {
                     ipc::Window::Launcher => APPS,
@@ -2058,7 +2116,9 @@ impl Panel {
     }
 
     fn press_key(&mut self, event: &KeyEvent) {
-        if let Some(reply) = &mut self.reply {
+        if self.is_settings_focused {
+            self.press_settings_key(event);
+        } else if let Some(reply) = &mut self.reply {
             if event.keysym == Keysym::Escape {
                 self.end_reply();
             } else if let Some(key) =
@@ -2081,16 +2141,6 @@ impl Panel {
                 self.request_center(request);
             }
             self.show_center();
-        } else if self.overlay == Some(SETTINGS) && self.settings.is_editing() {
-            if event.keysym == Keysym::Escape {
-                self.settings.close();
-                self.show_settings();
-            } else if let Some(key) =
-                LauncherKey::read(event.keysym, event.utf8.as_deref(), self.is_ctrl_pressed)
-            {
-                let changes = self.settings.press(&key);
-                self.save_settings(&changes);
-            }
         } else if event.keysym == Keysym::Escape {
             self.close_popup();
         } else if self.overlay == Some(CALENDAR) {
@@ -2257,21 +2307,79 @@ impl Panel {
         self.apply_settings();
     }
 
-    fn open_settings(&mut self, id: BarId) {
-        let Some(bar) = self.bar(id) else {
+    /// Opens the window on the current workspace, even if it is already open elsewhere.
+    fn open_settings(&mut self) {
+        self.close_settings();
+        let surface = self.compositor.create_surface(&self.qh);
+        let window =
+            self.xdg_shell
+                .create_window(surface, WindowDecorations::RequestClient, &self.qh);
+        window.set_title("Rillway settings");
+        window.set_app_id("rillway-settings");
+        // Tiling compositors let windows float whose size cannot change.
+        window.set_min_size(Some(settings_ui::SIZE));
+        window.set_max_size(Some(settings_ui::SIZE));
+        window.commit();
+        let mut surface = SlintSurface::new(window, self.ui.settings_window.clone());
+        surface.scale = self.focused_bar().map_or(1, |bar| bar.surface.scale);
+        self.settings_surface = Some(SettingsSurface {
+            surface,
+            is_fixed: true,
+        });
+        self.ui.settings.set_reset_armed(false);
+        self.show_settings();
+    }
+
+    fn close_settings(&mut self) {
+        self.settings.close();
+        self.is_settings_focused = false;
+        if let Some(settings) = self.settings_surface.take() {
+            settings
+                .surface
+                .ui
+                .window
+                .dispatch_event(WindowEvent::PointerExited);
+        }
+    }
+
+    fn move_settings(&self) {
+        let (Some(settings), Some((seat, serial))) = (&self.settings_surface, &self.last_press)
+        else {
             return;
         };
-        let (width, height) = settings_ui::SIZE;
-        let height = self.limit_height(bar, height);
-        self.overlay = Some(SETTINGS);
-        self.show_settings();
-        self.open_popup(
-            id,
-            self.ui.settings_window.clone(),
-            (width, height),
-            Placement::Right(0),
-            "rillway-settings",
-        );
+        settings.surface.layer.move_(seat, *serial);
+        // The compositor keeps the release of the button for itself.
+        let window = &settings.surface.ui.window;
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: LogicalPosition::new(0.0, 0.0),
+            button: PointerEventButton::Left,
+        });
+        window.dispatch_event(WindowEvent::PointerExited);
+    }
+
+    fn press_settings_key(&mut self, event: &KeyEvent) {
+        if !self.settings.is_editing() {
+            if event.keysym == Keysym::Escape {
+                self.close_settings();
+            }
+        } else if event.keysym == Keysym::Escape {
+            self.settings.close();
+            self.show_settings();
+        } else if let Some(key) =
+            LauncherKey::read(event.keysym, event.utf8.as_deref(), self.is_ctrl_pressed)
+        {
+            let changes = self.settings.press(&key);
+            self.save_settings(&changes);
+        }
+    }
+
+    fn settings_surface(
+        &mut self,
+        surface: &wl_surface::WlSurface,
+    ) -> Option<&mut SettingsSurface> {
+        self.settings_surface
+            .as_mut()
+            .filter(|settings| settings.surface.layer.wl_surface() == surface)
     }
 
     fn handle_settings(&mut self, event: SettingsEvent) {
@@ -2280,7 +2388,7 @@ impl Panel {
     }
 
     fn show_settings(&mut self) {
-        if self.overlay != Some(SETTINGS) {
+        if self.settings_surface.is_none() {
             return;
         }
         let settings = self.config.settings();
@@ -2903,7 +3011,6 @@ impl Panel {
         match self.overlay.take() {
             Some(RADIO) => self.request_media(media::Request::Watch(false)),
             Some(SYSTEM) => self.watch_system(false),
-            Some(SETTINGS) => self.settings.close(),
             Some(CONTROL_CENTER) => {
                 self.center.close();
                 self.request_center(Some(center::Request::Watch(false)));
@@ -3022,6 +3129,8 @@ impl CompositorHandler for Panel {
     ) {
         if let Some(surface) = self.slint_surface(surface) {
             surface.set_scale(factor.max(1) as u32);
+        } else if let Some(settings) = self.settings_surface(surface) {
+            settings.surface.set_scale(factor.max(1) as u32);
         }
         let bar = self
             .bars
@@ -3049,6 +3158,18 @@ impl CompositorHandler for Panel {
         surface: &wl_surface::WlSurface,
         _: u32,
     ) {
+        if let Some(settings) = self.settings_surface(surface) {
+            settings.surface.frame_pending = false;
+            if settings.is_fixed {
+                // It is on the screen and floats, so it can be resized from now on.
+                settings.is_fixed = false;
+                let window = &settings.surface.layer;
+                window.set_min_size(Some(settings_ui::MIN_SIZE));
+                window.set_max_size(None);
+                window.commit();
+            }
+            return;
+        }
         let surface = self
             .bars
             .iter_mut()
@@ -3152,6 +3273,36 @@ impl LayerShellHandler for Panel {
     }
 }
 
+impl WindowHandler for Panel {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &XdgWindow) {
+        self.close_settings();
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        window: &XdgWindow,
+        configure: WindowConfigure,
+        _: u32,
+    ) {
+        let Some(settings) = self.settings_surface(window.wl_surface()) else {
+            return;
+        };
+        let current = settings.surface.logical_size.unwrap_or(settings_ui::SIZE);
+        let size = if settings.is_fixed {
+            settings_ui::SIZE
+        } else {
+            let (width, height) = configure.new_size;
+            (
+                width.map_or(current.0, NonZeroU32::get),
+                height.map_or(current.1, NonZeroU32::get),
+            )
+        };
+        settings.surface.configure(size);
+    }
+}
+
 impl SeatHandler for Panel {
     fn seat_state(&mut self) -> &mut SeatState {
         &mut self.seats
@@ -3233,10 +3384,15 @@ impl PointerHandler for Panel {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_pointer::WlPointer,
+        pointer: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
         for event in events {
+            if let PointerEventKind::Press { serial, .. } = event.kind {
+                self.last_press = pointer
+                    .data::<PointerData>()
+                    .map(|data| (data.seat().clone(), serial));
+            }
             let is_enter = matches!(event.kind, PointerEventKind::Enter { .. });
             let is_leave = matches!(event.kind, PointerEventKind::Leave { .. });
             let is_toast = |toasts: &SlintSurface| toasts.layer.wl_surface() == &event.surface;
@@ -3250,6 +3406,8 @@ impl PointerHandler for Panel {
                 Shape::Default
             } else if let Some(surface) = self.slint_surface(&event.surface) {
                 surface.pointer_event(event)
+            } else if let Some(settings) = self.settings_surface(&event.surface) {
+                settings.surface.pointer_event(event)
             } else {
                 continue;
             };
@@ -3273,11 +3431,12 @@ impl KeyboardHandler for Panel {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         _: u32,
         _: &[u32],
         _: &[Keysym],
     ) {
+        self.is_settings_focused = self.settings_surface(surface).is_some();
     }
 
     fn leave(
@@ -3288,6 +3447,7 @@ impl KeyboardHandler for Panel {
         _: &wl_surface::WlSurface,
         _: u32,
     ) {
+        self.is_settings_focused = false;
     }
 
     fn press_key(
@@ -3403,6 +3563,8 @@ delegate_compositor!(Panel);
 delegate_output!(Panel);
 delegate_shm!(Panel);
 delegate_layer!(Panel);
+delegate_xdg_shell!(Panel);
+delegate_xdg_window!(Panel);
 delegate_seat!(Panel);
 delegate_pointer!(Panel);
 delegate_keyboard!(Panel);
@@ -3831,20 +3993,25 @@ mod tests {
             events.try_iter().collect::<Vec<_>>()
         };
         let event = |event| [UiEvent::Settings(event)];
-        assert_eq!(clicked(330.0, 78.0), event(SettingsEvent::Matugen(false)));
+        assert_eq!(clicked(320.0, 78.0), event(SettingsEvent::Matugen(false)));
         assert_eq!(clicked(410.0, 142.0), event(SettingsEvent::Light(true)));
         assert_eq!(clicked(80.0, 212.0), event(SettingsEvent::Scheme(0)));
         assert_eq!(clicked(400.0, 304.0), event(SettingsEvent::Scheme(8)));
+        assert_eq!(clicked(880.0, 185.0), [UiEvent::SwitchTo(WALLPAPERS)]);
+        assert_eq!(clicked(300.0, 15.0), [UiEvent::MoveSettings]);
+        assert_eq!(clicked(910.0, 15.0), [UiEvent::CloseSettings]);
         // Only the second click counts.
         let bottom = height as f32 - 23.0;
-        assert_eq!(clicked(430.0, bottom), []);
-        assert_eq!(clicked(430.0, bottom), event(SettingsEvent::Reset));
-        assert_eq!(clicked(380.0, 15.0), [UiEvent::SwitchTo(WALLPAPERS)]);
+        assert_eq!(clicked(890.0, bottom), []);
+        assert_eq!(clicked(890.0, bottom), event(SettingsEvent::Reset));
         // Everything fits without scrolling.
-        assert_eq!(
-            clicked(410.0, height as f32 - 58.0),
-            event(SettingsEvent::DoNotDisturb(true))
-        );
+        let content = ui.settings.get_content_height();
+        assert!(content <= height as f32 - 82.0, "{content}");
+        // The columns are below each other in a narrow window.
+        let (width, height) = settings_ui::MIN_SIZE;
+        render(window, width, height);
+        assert!(ui.settings.get_content_height() > content);
+        assert_eq!(clicked(320.0, 78.0), event(SettingsEvent::Matugen(false)));
         Ok(())
     }
 

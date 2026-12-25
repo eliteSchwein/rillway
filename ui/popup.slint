@@ -47,6 +47,8 @@ export component PopupFrame inherits Rectangle {
     // Puts the cut corner on the right instead of the left.
     in property <bool> mirrored;
     in property <bool> title-clickable;
+    // For windows that the compositor puts a border around: leaves out the outline.
+    in property <bool> bordered;
     callback title-clicked;
 
     private property <float> w: root.width / 1px;
@@ -62,8 +64,8 @@ export component PopupFrame inherits Rectangle {
         commands: root.mirrored
             ? "M 0 0 L " + root.w + " 0 L " + root.w + " " + (root.h - root.c) + " L " + (root.w - root.c) + " " + root.h + " L 0 " + root.h + " Z"
             : "M 0 0 L " + root.w + " 0 L " + root.w + " " + root.h + " L " + root.c + " " + root.h + " L 0 " + (root.h - root.c) + " Z";
-        fill: Theme.surface.with-alpha(94%);
-        stroke: Theme.red-muted;
+        fill: root.bordered ? Theme.surface : Theme.surface.with-alpha(94%);
+        stroke: root.bordered ? transparent : Theme.red-muted;
         stroke-width: 1px;
     }
 
@@ -76,7 +78,7 @@ export component PopupFrame inherits Rectangle {
         background: Theme.red.with-alpha(5%);
     }
 
-    Rectangle {
+    if !root.bordered: Rectangle {
         y: 0px;
         height: 2px;
         background: Theme.red;
@@ -127,7 +129,8 @@ export component PopupFrame inherits Rectangle {
 
     // Data ticks as on the game's panels.
     for tick in [0, 3, 8, 10, 15, 18, 20, 26, 29, 33]: Rectangle {
-        x: root.width - 48px + tick * 1px;
+        // Leaves room for the button that closes a window.
+        x: root.width - (root.bordered ? 98px : 48px) + tick * 1px;
         y: 12px;
         width: mod(tick, 2) == 0 ? 2px : 1px;
         height: 9px;
@@ -137,7 +140,7 @@ export component PopupFrame inherits Rectangle {
     @children
 
     // The heavy edge along the cut corner, on top of everything that reaches into it.
-    Path {
+    if !root.bordered: Path {
         x: root.mirrored ? root.width - self.width : 0px;
         y: root.height - self.height;
         width: root.cut + 8px;

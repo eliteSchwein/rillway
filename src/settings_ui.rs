@@ -1,6 +1,6 @@
 //! Shows the settings and turns clicks into changes of them.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, path::Path};
 
 use slint::{Color, ModelRc};
 use toml_edit::{Array, Item, value};
@@ -14,8 +14,10 @@ use crate::{
     theme::{self, Preview, TEMPLATES},
 };
 
-/// The frame is lower on small monitors, where the contents scroll.
-pub(crate) const SIZE: (u32, u32) = (480, 668);
+/// The size at first. Everything fits without scrolling.
+pub(crate) const SIZE: (u32, u32) = (940, 408);
+/// Below it, the settings would no longer fit next to their names.
+pub(crate) const MIN_SIZE: (u32, u32) = (480, 300);
 /// The shortest transition and the range above it, in milliseconds.
 const DURATIONS: (f32, f32) = (200.0, 2800.0);
 
@@ -210,6 +212,8 @@ impl SettingsView {
             ((wallpaper.duration as f32 - DURATIONS.0) / DURATIONS.1).clamp(0.0, 1.0),
         );
         window.set_duration_text(format!("{:.1} s", wallpaper.duration as f32 / 1000.0).into());
+        let name = Path::new(&wallpaper.image).file_stem().unwrap_or_default();
+        window.set_image_name(name.to_string_lossy().as_ref().into());
         window.set_editing(self.is_editing());
         window.set_folder_wrong(self.is_draft_wrong);
         window.set_folder(self.draft.as_ref().unwrap_or(&wallpaper.folder).into());

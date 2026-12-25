@@ -1,6 +1,6 @@
 import { BarText, ClickArea, Theme } from "common.slint";
 import { Heading, SlantedButton, SlantedSlider, SlantedTabs, Sweep } from "controls.slint";
-import { PopupFrame, Unfold } from "popup.slint";
+import { PopupFrame } from "popup.slint";
 
 export struct SchemeTile {
     name: string,
@@ -193,7 +193,6 @@ component FolderField inherits Rectangle {
 }
 
 export component SettingsWindow inherits Window {
-    in property <float> reveal: 1;
     in property <bool> matugen;
     in property <bool> light;
     in property <bool> wallpaper-colors;
@@ -207,6 +206,8 @@ export component SettingsWindow inherits Window {
     in property <float> duration;
     in property <string> duration-text;
     in property <string> folder;
+    // The name of the current image.
+    in property <string> image-name;
     in property <bool> editing;
     in property <bool> folder-wrong;
     in property <bool> do-not-disturb;
@@ -222,214 +223,250 @@ export component SettingsWindow inherits Window {
     callback edit-folder;
     callback reset;
     callback wallpapers;
+    // Starts to move the window with the pointer.
+    callback drag;
+    callback closed;
 
     // Whether the button for it was clicked once.
-    private property <bool> reset-armed;
+    in-out property <bool> reset-armed;
+    out property <length> content-height: list.content-height;
+    private property <bool> two-columns: root.width >= 820px;
+    private property <length> column-width: root.two-columns ? (root.width - 60px) / 2 : root.width - 32px;
 
     title: "Rillway settings";
     background: transparent;
 
-    changed reveal => {
-        if root.reveal < 1 {
-            root.reset-armed = false;
-        }
-    }
-
-    Unfold {
+    PopupFrame {
         width: 100%;
         height: 100%;
-        reveal: root.reveal;
+        cut: 0px;
+        bordered: true;
+        popup-title: "SETTINGS";
 
-        PopupFrame {
-            width: 100%;
-            height: 100%;
-            cut: 16px;
-            popup-title: "SETTINGS";
+        TouchArea {
+            height: 30px;
+            y: 0px;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    root.drag();
+                }
+            }
+        }
 
-            SlantedButton {
-                x: root.width - self.width - 60px;
-                y: 4px;
-                text: "WALLPAPER";
-                clicked => { root.wallpapers(); }
+        SlantedButton {
+            x: root.width - self.width - 12px;
+            y: 4px;
+            text: "X";
+            clicked => { root.closed(); }
+        }
+
+        list := Flickable {
+            x: 16px;
+            y: 40px;
+            width: root.width - 32px;
+            height: root.height - 40px - 42px;
+            content-width: self.width;
+            content-height: root.two-columns
+                ? max(first.preferred-height, second.preferred-height)
+                : first.preferred-height + second.preferred-height;
+            // Dragging moves the sliders. The wheel still scrolls.
+            interactive: false;
+
+            first := VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: root.column-width;
+                height: self.preferred-height;
+                alignment: start;
+
+                Heading { text: "COLORS"; }
+
+                SettingRow {
+                    text: "Color apps like the wallpaper";
+
+                    SlantedTabs {
+                        width: 180px;
+                        tabs: ["OFF", "ON"];
+                        current: root.matugen ? 1 : 0;
+                        selected(i) => { root.set-matugen(i == 1); }
+                    }
+                }
+
+                SettingRow {
+                    text: "Bar colors";
+
+                    SlantedTabs {
+                        width: 234px;
+                        tabs: ["CYBERPUNK", "WALLPAPER"];
+                        current: root.wallpaper-colors ? 1 : 0;
+                        selected(i) => { root.set-wallpaper-colors(i == 1); }
+                    }
+                }
+
+                SettingRow {
+                    text: "Appearance of apps";
+
+                    SlantedTabs {
+                        width: 180px;
+                        tabs: ["DARK", "LIGHT"];
+                        current: root.light ? 1 : 0;
+                        selected(i) => { root.set-light(i == 1); }
+                    }
+                }
+
+                SliderRow {
+                    text: "Contrast";
+                    value: root.contrast;
+                    value-text: root.contrast-text;
+                    moved(value) => { root.set-contrast(value); }
+                }
+
+                Rectangle {
+                    height: 3 * 46px + 6px;
+
+                    for scheme[i] in root.schemes: Choice {
+                        x: mod(i, 3) * (self.width - 5px);
+                        y: 4px + floor(i / 3) * 46px;
+                        width: (parent.width + 10px) / 3;
+                        height: 40px;
+                        text: scheme.name;
+                        active: scheme.active;
+                        colors: scheme.colors;
+                        has-colors: true;
+                        clicked => { root.set-scheme(i); }
+                    }
+                }
+
+                if root.problem != "": BarText {
+                    height: 22px;
+                    text: root.problem;
+                    overflow: elide;
+                    color: Theme.yellow;
+                    font-size: 14px;
+                }
+
             }
 
-            list := Flickable {
-                x: 16px;
-                y: 40px;
-                width: root.width - 32px;
-                height: root.height - 40px - 42px;
-                content-width: self.width;
-                content-height: contents.preferred-height;
-                // Dragging moves the sliders. The wheel still scrolls.
-                interactive: false;
+            second := VerticalLayout {
+                x: root.two-columns ? root.column-width + 28px : 0px;
+                y: root.two-columns ? 0px : first.preferred-height;
+                width: root.column-width;
+                height: self.preferred-height;
+                alignment: start;
 
-                contents := VerticalLayout {
-                    width: list.width;
-                    alignment: start;
+                Heading { text: "COLORED APPS"; }
 
-                    Heading { text: "COLORS"; }
+                Rectangle {
+                    height: 3 * 29px + 8px;
+                    opacity: root.matugen ? 1 : 0.4;
 
-                    SettingRow {
-                        text: "Color apps like the wallpaper";
-
-                        SlantedTabs {
-                            width: 180px;
-                            tabs: ["OFF", "ON"];
-                            current: root.matugen ? 1 : 0;
-                            selected(i) => { root.set-matugen(i == 1); }
-                        }
+                    for template[i] in root.templates: Choice {
+                        x: mod(i, 3) * (self.width - 5px);
+                        y: 4px + floor(i / 3) * 29px;
+                        width: (parent.width + 10px) / 3;
+                        height: 24px;
+                        text: template.name;
+                        active: template.active && template.available;
+                        available: template.available;
+                        clicked => { root.toggle-template(i); }
                     }
+                }
 
-                    SettingRow {
-                        text: "Bar colors";
+                Heading { text: "WALLPAPER"; }
 
-                        SlantedTabs {
-                            width: 234px;
-                            tabs: ["CYBERPUNK", "WALLPAPER"];
-                            current: root.wallpaper-colors ? 1 : 0;
-                            selected(i) => { root.set-wallpaper-colors(i == 1); }
-                        }
-                    }
+                SettingRow {
+                    text: "Image";
 
-                    SettingRow {
-                        text: "Appearance of apps";
-
-                        SlantedTabs {
-                            width: 180px;
-                            tabs: ["DARK", "LIGHT"];
-                            current: root.light ? 1 : 0;
-                            selected(i) => { root.set-light(i == 1); }
-                        }
-                    }
-
-                    SliderRow {
-                        text: "Contrast";
-                        value: root.contrast;
-                        value-text: root.contrast-text;
-                        moved(value) => { root.set-contrast(value); }
-                    }
-
-                    Rectangle {
-                        height: 3 * 46px + 6px;
-
-                        for scheme[i] in root.schemes: Choice {
-                            x: mod(i, 3) * (self.width - 5px);
-                            y: 4px + floor(i / 3) * 46px;
-                            width: (parent.width + 10px) / 3;
-                            height: 40px;
-                            text: scheme.name;
-                            active: scheme.active;
-                            colors: scheme.colors;
-                            has-colors: true;
-                            clicked => { root.set-scheme(i); }
-                        }
-                    }
-
-                    if root.problem != "": BarText {
-                        height: 22px;
-                        text: root.problem;
+                    BarText {
+                        width: 210px;
+                        horizontal-alignment: right;
+                        text: root.image-name;
                         overflow: elide;
-                        color: Theme.yellow;
+                        color: Theme.text-muted;
                         font-size: 14px;
                     }
 
-                    Heading { text: "COLORED APPS"; }
-
-                    Rectangle {
-                        height: 3 * 29px + 8px;
-                        opacity: root.matugen ? 1 : 0.4;
-
-                        for template[i] in root.templates: Choice {
-                            x: mod(i, 3) * (self.width - 5px);
-                            y: 4px + floor(i / 3) * 29px;
-                            width: (parent.width + 10px) / 3;
-                            height: 24px;
-                            text: template.name;
-                            active: template.active && template.available;
-                            available: template.available;
-                            clicked => { root.toggle-template(i); }
-                        }
+                    SlantedButton {
+                        text: "CHOOSE";
+                        clicked => { root.wallpapers(); }
                     }
+                }
 
-                    Heading { text: "WALLPAPER"; }
+                SettingRow {
+                    text: "Animation";
 
-                    SettingRow {
-                        text: "Animation";
-
-                        SlantedTabs {
-                            width: 180px;
-                            tabs: ["NONE", "GLITCH"];
-                            current: root.glitch ? 1 : 0;
-                            selected(i) => { root.set-glitch(i == 1); }
-                        }
+                    SlantedTabs {
+                        width: 180px;
+                        tabs: ["NONE", "GLITCH"];
+                        current: root.glitch ? 1 : 0;
+                        selected(i) => { root.set-glitch(i == 1); }
                     }
+                }
 
-                    SliderRow {
-                        text: "Length";
-                        value: root.duration;
-                        value-text: root.duration-text;
-                        moved(value) => { root.set-duration(value); }
+                SliderRow {
+                    text: "Length";
+                    value: root.duration;
+                    value-text: root.duration-text;
+                    moved(value) => { root.set-duration(value); }
+                }
+
+                SettingRow {
+                    text: "Folder";
+
+                    FolderField {
+                        width: 300px;
+                        text: root.folder;
+                        editing: root.editing;
+                        wrong: root.folder-wrong;
+                        clicked => { root.edit-folder(); }
                     }
+                }
 
-                    SettingRow {
-                        text: "Folder";
+                Heading { text: "NOTIFICATIONS"; }
 
-                        FolderField {
-                            width: 300px;
-                            text: root.folder;
-                            editing: root.editing;
-                            wrong: root.folder-wrong;
-                            clicked => { root.edit-folder(); }
-                        }
-                    }
+                SettingRow {
+                    text: "Do not disturb";
 
-                    Heading { text: "NOTIFICATIONS"; }
-
-                    SettingRow {
-                        text: "Do not disturb";
-
-                        SlantedTabs {
-                            width: 180px;
-                            tabs: ["OFF", "ON"];
-                            current: root.do-not-disturb ? 1 : 0;
-                            selected(i) => { root.set-do-not-disturb(i == 1); }
-                        }
+                    SlantedTabs {
+                        width: 180px;
+                        tabs: ["OFF", "ON"];
+                        current: root.do-not-disturb ? 1 : 0;
+                        selected(i) => { root.set-do-not-disturb(i == 1); }
                     }
                 }
             }
+        }
 
-            // Shows the position while there is more than fits.
-            if list.content-height > list.height: Rectangle {
-                x: root.width - 9px;
-                y: list.y - list.content-y * list.height / list.content-height;
-                width: 3px;
-                height: list.height * list.height / list.content-height;
-                background: Theme.red;
-            }
+        // Shows the position while there is more than fits.
+        if list.content-height > list.height: Rectangle {
+            x: root.width - 9px;
+            y: list.y - list.content-y * list.height / list.content-height;
+            width: 3px;
+            height: list.height * list.height / list.content-height;
+            background: Theme.red;
+        }
 
-            BarText {
-                // Kept clear of the cut corner.
-                x: 24px;
-                y: root.height - 34px;
-                width: root.width - 200px;
-                height: 22px;
-                text: root.folder-wrong ? "THIS FOLDER DOES NOT EXIST"
-                    : root.editing ? "ENTER  SAVE     ESC  CANCEL" : "";
-                color: root.folder-wrong ? Theme.yellow : Theme.text-muted;
-                font-size: 13px;
-                letter-spacing: 1px;
-            }
+        BarText {
+            x: 16px;
+            y: root.height - 34px;
+            width: root.width - 200px;
+            height: 22px;
+            text: root.folder-wrong ? "THIS FOLDER DOES NOT EXIST"
+                : root.editing ? "ENTER  SAVE     ESC  CANCEL" : "";
+            color: root.folder-wrong ? Theme.yellow : Theme.text-muted;
+            font-size: 13px;
+            letter-spacing: 1px;
+        }
 
-            SlantedButton {
-                x: root.width - self.width - 16px;
-                y: root.height - 34px;
-                text: root.reset-armed ? "CLICK AGAIN TO RESET" : "RESET";
-                clicked => {
-                    if root.reset-armed {
-                        root.reset();
-                    }
-                    root.reset-armed = !root.reset-armed;
+        SlantedButton {
+            x: root.width - self.width - 16px;
+            y: root.height - 34px;
+            text: root.reset-armed ? "CLICK AGAIN TO RESET" : "RESET";
+            clicked => {
+                if root.reset-armed {
+                    root.reset();
                 }
+                root.reset-armed = !root.reset-armed;
             }
         }
     }

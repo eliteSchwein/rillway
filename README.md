@@ -101,7 +101,7 @@ The templates in `matugen/` come from DankMaterialShell and have their own licen
 
 ## Settings
 
-Click `SETTINGS` in the control center or run `rillway settings`. `RESET` returns everything in this window to `deploy.cfg`.
+Click `SETTINGS` in the control center or run `rillway settings`. It is a normal window with the app ID `rillway-settings` that floats, can be moved at its title and resized, and closes with Escape. `RESET` returns everything in this window to `deploy.cfg`.
 
 Rillway reads two files in `~/.config/rillway`:
 
