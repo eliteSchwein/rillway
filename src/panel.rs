@@ -783,7 +783,6 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         let now = Instant::now();
         if now >= next_update {
             panel.status.read();
-            panel.status.record_gpus(&panel.snapshot.gpus);
             for bar in &panel.bars {
                 panel.status.show(&bar.ui);
                 // The date does not always have the same width.
@@ -1673,12 +1672,7 @@ impl Panel {
     fn show_system(&self) {
         if self.overlay == Some(SYSTEM) {
             monitor_ui::show_status(&self.ui.system, &self.status);
-            monitor_ui::show(
-                &self.ui.system,
-                &self.report,
-                &self.snapshot.gpus,
-                &self.status,
-            );
+            monitor_ui::show(&self.ui.system, &self.report, &self.snapshot);
         }
     }
 
@@ -2747,6 +2741,7 @@ mod tests {
     fn system_window_fits_its_contents() -> Result<(), Box<dyn Error>> {
         use crate::{
             PowerProfile,
+            battery::{Battery, State, tests::battery},
             gpu::{self, Details, Usage},
             monitor::{Drive, Memory, Request},
             power::Power,
@@ -2758,19 +2753,30 @@ mod tests {
         let (width, height) = monitor_ui::SIZE;
         let window = &ui.system_window.window;
         // The height of everything that is visible.
-        let shown = |report: &Report| {
+        let shown_with = |report: &Report, batteries: &[Battery]| {
             let readings = [Usage::Percent(120), Usage::Asleep]
                 .map(|usage| gpu::Reading { usage, power: None });
-            monitor_ui::show(&ui.system, report, &readings, &Status::default());
+            let snapshot = Snapshot {
+                gpus: readings.into(),
+                batteries: batteries.to_vec(),
+                ..Snapshot::default()
+            };
+            monitor_ui::show(&ui.system, report, &snapshot);
             // The first drawing only finds out how high the contents are.
             render(window, width, height);
             let pixels = render(window, width, height);
             let rows = pixels.chunks(width as usize);
             rows.filter(|row| row[200].alpha > 0).count() as u32
         };
+        let shown = |report: &Report| shown_with(report, &[]);
         let mut report = Report::default();
         monitor_ui::show_status(&ui.system, &Status::default());
         let empty = shown(&report);
+        let one = battery("BAT0", State::Idle, 20, 24, 0);
+        let two = battery("BAT1", State::Discharging, 10, 48, 12);
+        let with_one = shown_with(&report, std::slice::from_ref(&one));
+        assert!(with_one > empty);
+        assert_eq!(shown_with(&report, &[one, two]) - with_one, 24);
         assert!(empty > 100 && empty < height / 2, "{empty}");
         report.gpus = vec![
             Details {
@@ -3808,6 +3814,43 @@ mod tests {
         }
         render(&ui.overlay_window.window, OVERLAY_SIZE.0, OVERLAY_SIZE.1);
         assert!(!over_clickable(&ui.overlay_window, 50.0, 10.0));
+        Ok(())
+    }
+
+    #[test]
+    fn battery_stays_visible_in_narrow_bars() -> Result<(), Box<dyn Error>> {
+        use crate::battery::{State, tests::battery};
+
+        let ui = Ui::new()?;
+        let bar = ui.new_bar()?;
+        let left_edge = |batteries, width| {
+            let snapshot = Snapshot {
+                batteries,
+                ..Snapshot::default()
+            };
+            controls::show(&bar.bar, &snapshot);
+            render(&bar.window.window, width, BAR_HEIGHT);
+            bar.bar.get_interactive_x()
+        };
+        let two = || {
+            vec![
+                battery("BAT0", State::Idle, 24, 24, 0),
+                battery("BAT1", State::Discharging, 0, 96, 12),
+            ]
+        };
+        let none = left_edge(Vec::new(), 3840);
+        // Both share a meter.
+        assert_eq!(none - left_edge(two(), 3840), 88.0);
+        assert_eq!(bar.bar.get_battery_reading(), "20%");
+        assert!(bar.bar.get_battery_low());
+        // The others make room for it.
+        for (width, slot) in [(3840, 2), (1366, 2), (1050, 1)] {
+            left_edge(two(), width);
+            let shown = bar.bar.get_battery_slot();
+            assert!((0..=slot).contains(&shown), "{width}: {shown}");
+        }
+        left_edge(Vec::new(), 3840);
+        assert_eq!(bar.bar.get_battery_slot(), -1);
         Ok(())
     }
 

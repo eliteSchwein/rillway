@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 /// How many seconds the graphs cover.
 pub(crate) const SECONDS: usize = 61;
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct History(VecDeque<u64>);
 
 impl History {

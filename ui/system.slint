@@ -8,15 +8,21 @@ export enum PowerProfile {
     performance,
 }
 
+export struct SystemBattery {
+    name: string,
+    percent: int,
+    detail: string,
+    low: bool,
+}
+
 export struct SystemGpu {
     name: string,
     reading: string,
     percent: int,
     detail: string,
-    history: [int],
     has-power: bool,
+    power-percent: int,
     power: string,
-    power-history: [int],
     has-memory: bool,
     memory-percent: int,
     memory: string,
@@ -106,6 +112,9 @@ component Usage inherits HorizontalLayout {
     in property <string> name;
     in property <int> percent;
     in property <string> detail;
+    in property <bool> warns: root.percent >= 85;
+
+    private property <color> tint: root.warns ? Theme.yellow : Theme.cyan;
 
     height: 24px;
     spacing: 10px;
@@ -124,7 +133,7 @@ component Usage inherits HorizontalLayout {
 
         SlantedBar {
             value: root.percent / 100;
-            tint: Levels.tint(root.percent);
+            tint: root.tint;
         }
     }
 
@@ -132,7 +141,7 @@ component Usage inherits HorizontalLayout {
         width: 36px;
         horizontal-alignment: right;
         text: root.percent + "%";
-        color: Levels.tint(root.percent);
+        color: root.tint;
         font-size: 15px;
     }
 
@@ -178,7 +187,6 @@ export component SystemWindow inherits Window {
     in property <string> cpu-detail;
     // The histories contain a value for each of the last seconds, the latest at the end.
     in property <[int]> history;
-    in property <[int]> memory-history;
     in property <[int]> down-history;
     in property <[int]> up-history;
     in property <string> traffic-peak;
@@ -187,7 +195,9 @@ export component SystemWindow inherits Window {
     in property <PowerProfile> profile;
     // Why the computer does not reach its full speed.
     in property <string> slowed-down;
-    in property <[int]> cores;
+    in property <[SystemBattery]> batteries;
+    // How long they last, or why they do not discharge.
+    in property <string> battery-note;
     in property <int> memory-percent;
     in property <string> memory-detail;
     in property <bool> has-swap;
@@ -260,6 +270,20 @@ export component SystemWindow inherits Window {
                         }
                     }
 
+                    if root.batteries.length > 0: VerticalLayout {
+                        Heading {
+                            text: "BATTERY";
+                            note: root.battery-note;
+                        }
+
+                        for battery in root.batteries: Usage {
+                            name: battery.name;
+                            percent: battery.percent;
+                            detail: battery.detail;
+                            warns: battery.low;
+                        }
+                    }
+
                     VerticalLayout {
                         Heading {
                             text: "PROCESSOR";
@@ -291,27 +315,6 @@ export component SystemWindow inherits Window {
                             values: root.history;
                             warns: true;
                         }
-
-                        // One for each core.
-                        Rectangle {
-                            private property <length> pitch: self.width / max(1, root.cores.length);
-
-                            height: 30px;
-
-                            for percent[core] in root.cores: Rectangle {
-                                x: round(core * parent.pitch / 1px) * 1px;
-                                y: 8px;
-                                width: max(1px, floor(parent.pitch / 1px) * 1px - 3px);
-                                height: 18px;
-                                background: Theme.red-faint;
-
-                                Rectangle {
-                                    y: parent.height - self.height;
-                                    height: percent / 100 * parent.height;
-                                    background: percent >= 85 ? Theme.yellow : Theme.red;
-                                }
-                            }
-                        }
                     }
 
                     VerticalLayout {
@@ -321,12 +324,6 @@ export component SystemWindow inherits Window {
                             name: "RAM";
                             percent: root.memory-percent;
                             detail: root.memory-detail;
-                        }
-
-                        Graph {
-                            height: 28px;
-                            values: root.memory-history;
-                            warns: true;
                         }
 
                         if root.has-swap: Usage {
@@ -368,36 +365,19 @@ export component SystemWindow inherits Window {
                                 }
                             }
 
-                            Graph {
-                                height: 28px;
-                                values: gpu.history;
-                                warns: true;
+                            VerticalLayout {
+                                padding-bottom: 4px;
+
+                                SlantedBar {
+                                    value: gpu.percent / 100;
+                                    tint: Levels.tint(gpu.percent);
+                                }
                             }
 
-                            if gpu.has-power: VerticalLayout {
-                                HorizontalLayout {
-                                    height: 24px;
-
-                                    BarText {
-                                        text: "Power";
-                                        color: Theme.text;
-                                        font-size: 15px;
-                                    }
-
-                                    Rectangle { }
-
-                                    BarText {
-                                        text: gpu.power;
-                                        color: Theme.text-muted;
-                                        font-size: 13px;
-                                    }
-                                }
-
-                                Graph {
-                                    height: 20px;
-                                    values: gpu.power-history;
-                                    tint: Theme.red;
-                                }
+                            if gpu.has-power: Usage {
+                                name: "Power";
+                                percent: gpu.power-percent;
+                                detail: gpu.power;
                             }
 
                             if gpu.has-memory: Usage {

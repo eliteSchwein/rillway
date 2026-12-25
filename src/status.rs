@@ -3,12 +3,7 @@ use std::fs;
 use chrono::{DateTime, Local};
 use slint::{ModelRc, SharedString};
 
-use crate::{
-    TopBar,
-    gpu::{self, Usage},
-    history::History,
-    traffic::Traffic,
-};
+use crate::{TopBar, history::History, traffic::Traffic};
 
 /// The latest readings, which every bar shows.
 #[derive(Default)]
@@ -18,20 +13,10 @@ pub(crate) struct Status {
     memory: Option<i32>,
     previous_cpu: Option<CpuTimes>,
     pub(crate) cpu_history: History,
-    pub(crate) memory_history: History,
-    /// In the same order as the graphics cards themselves.
-    pub(crate) gpu_histories: Vec<GpuHistory>,
     pub(crate) traffic: Traffic,
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct GpuHistory {
-    pub(crate) usage: History,
-    /// In watts.
-    pub(crate) power: History,
-}
-
-/// The counters of one processor, or of all together.
+/// The counters of all processors together.
 #[derive(Clone, Copy)]
 pub(crate) struct CpuTimes {
     pub(crate) total: u64,
@@ -39,7 +24,7 @@ pub(crate) struct CpuTimes {
 }
 
 impl CpuTimes {
-    /// Reads a line of `/proc/stat`.
+    /// Reads the first line of `/proc/stat`.
     pub(crate) fn parse(line: &str) -> Option<Self> {
         // The guest counters, after steal time, are already included in user and nice time.
         let mut counters = [0; 8];
@@ -65,22 +50,9 @@ impl Status {
         self.time = Local::now();
         self.cpu = self.cpu_usage();
         self.memory = memory_usage();
-        self.cpu_history.push(as_value(self.cpu));
-        self.memory_history.push(as_value(self.memory));
+        let usage = self.cpu.unwrap_or_default();
+        self.cpu_history.push(usage.unsigned_abs().into());
         self.traffic.read();
-    }
-
-    /// Must be called once per second, like `read`.
-    pub(crate) fn record_gpus(&mut self, gpus: &[gpu::Reading]) {
-        self.gpu_histories
-            .resize_with(gpus.len(), GpuHistory::default);
-        for (history, gpu) in self.gpu_histories.iter_mut().zip(gpus) {
-            history.usage.push(match gpu.usage {
-                Usage::Percent(percent) => as_value(Some(percent)),
-                Usage::Asleep | Usage::Unknown => 0,
-            });
-            history.power.push(gpu.power.map_or(0, |power| power.watts));
-        }
     }
 
     pub(crate) fn show(&self, bar: &TopBar) {
@@ -131,10 +103,6 @@ pub(crate) fn memory_value(meminfo: &str, key: &str) -> Option<u64> {
         .ok()
 }
 
-fn as_value(percent: Option<i32>) -> u64 {
-    percent.map_or(0, |percent| percent.unsigned_abs().into())
-}
-
 fn percentage(used: u64, total: u64) -> Option<i32> {
     (total > 0).then(|| (100.0 * used as f64 / total as f64).round() as i32)
 }
@@ -150,33 +118,11 @@ mod tests {
     #[test]
     fn usage_is_the_time_that_was_not_idle() {
         let read = |line| CpuTimes::parse(line).unwrap();
-        let before = read("cpu0 10 0 10 70 10 0 0 0 5 5");
-        let after = read("cpu0 30 0 20 130 20 0 0 0 9 9");
+        let before = read("cpu 10 0 10 70 10 0 0 0 5 5");
+        let after = read("cpu 30 0 20 130 20 0 0 0 9 9");
         assert_eq!(after.usage_since(before), Some(30));
         assert_eq!(after.usage_since(after), None);
         assert_eq!(before.usage_since(after), None);
         assert!(CpuTimes::parse("cpu x").is_none());
-    }
-
-    #[test]
-    fn graphics_cards_can_come_and_go() {
-        let reading = |percent, watts| gpu::Reading {
-            usage: Usage::Percent(percent),
-            power: Some(gpu::Power { watts, limit: 480 }),
-        };
-        let asleep = gpu::Reading {
-            usage: Usage::Asleep,
-            power: None,
-        };
-        let mut status = Status::default();
-        status.record_gpus(&[reading(20, 100), asleep]);
-        status.record_gpus(&[reading(10, 90), asleep]);
-        let maximums = |status: &Status| -> Vec<_> {
-            let histories = status.gpu_histories.iter();
-            histories.map(|h| (h.usage.max(), h.power.max())).collect()
-        };
-        assert_eq!(maximums(&status), [(20, 100), (0, 0)]);
-        status.record_gpus(&[reading(5, 50)]);
-        assert_eq!(maximums(&status), [(20, 100)]);
     }
 }

@@ -26,7 +26,9 @@ component Meter inherits Rectangle {
     in property <string> label;
     in property <string> reading;
     in property <int> percent;
-    private property <color> accent: root.percent >= 85 ? Theme.yellow : Theme.cyan;
+    in property <bool> warns: root.percent >= 85;
+    in property <bool> charging;
+    private property <color> accent: root.warns ? Theme.yellow : Theme.cyan;
 
     width: 70px;
     height: 34px;
@@ -48,6 +50,15 @@ component Meter inherits Rectangle {
         horizontal-alignment: right;
         color: root.accent;
         font-size: 15px;
+    }
+
+    if root.charging: Icon {
+        x: 25px;
+        y: 8px;
+        width: 10px;
+        commands: "M 9 0 L 2 8 L 6.5 8 L 5 14 L 12 6 L 7.5 6 Z";
+        fill: Theme.cyan;
+        stroke-width: 0px;
     }
 
     // Five slanted parts, each worth a fifth.
@@ -263,6 +274,12 @@ export component TopBar inherits Window {
     in property <int> cpu-percent;
     in property <[GpuReading]> gpus;
     in property <int> memory-percent;
+    in property <bool> has-battery;
+    // Of all batteries together.
+    in property <int> battery-percent;
+    in property <string> battery-reading;
+    in property <bool> battery-charging;
+    in property <bool> battery-low;
     in property <bool> wired;
     in property <string> wifi-reading: "—";
     in property <bool> wifi-active;
@@ -405,7 +422,10 @@ export component TopBar inherits Window {
     private property <length> usage-right: root.status-right - 237px;
     private property <length> usage-room: root.usage-right - root.clock-right - 28px - (root.tray.length > 0 ? 116px : 0px);
     private property <int> meter-capacity: root.wide ? max(0, floor((root.usage-room + 18px) / 88px)) : 0;
-    private property <int> meters: min(2 + root.gpus.length, root.meter-capacity);
+    private property <int> meters: min(root.first-gpu + root.gpus.length, root.meter-capacity);
+    private property <int> first-gpu: root.has-battery ? 3 : 2;
+    // The battery takes the place of another meter if there is no room for all, or -1.
+    out property <int> battery-slot: root.has-battery ? min(2, root.meters - 1) : -1;
     private property <length> usage-x: root.usage-right - (root.meters * 88px - 18px);
     private property <length> tray-right: root.meters > 0 ? root.usage-x - 38px : root.usage-right;
     private property <length> tray-room: root.tray-right - root.clock-right - 28px;
@@ -864,7 +884,7 @@ export component TopBar inherits Window {
         font-size: 15px;
     }
 
-    if root.meters > 0: Meter {
+    if root.meters > 0 && root.battery-slot != 0: Meter {
         x: root.usage-x;
         y: 0px;
         label: "CPU";
@@ -872,7 +892,7 @@ export component TopBar inherits Window {
         percent: root.cpu-percent;
     }
 
-    if root.meters > 1: Meter {
+    if root.meters > 1 && root.battery-slot != 1: Meter {
         x: root.usage-x + 88px;
         y: 0px;
         label: "RAM";
@@ -880,10 +900,20 @@ export component TopBar inherits Window {
         percent: root.memory-percent;
     }
 
-    for gpu[i] in root.gpus: Meter {
-        x: root.usage-x + (i + 2) * 88px;
+    if root.battery-slot >= 0: Meter {
+        x: root.usage-x + root.battery-slot * 88px;
         y: 0px;
-        visible: i + 2 < root.meters;
+        label: "BAT";
+        reading: root.battery-reading;
+        percent: root.battery-percent;
+        warns: root.battery-low;
+        charging: root.battery-charging;
+    }
+
+    for gpu[i] in root.gpus: Meter {
+        x: root.usage-x + (i + root.first-gpu) * 88px;
+        y: 0px;
+        visible: i + root.first-gpu < root.meters;
         label: gpu.label;
         reading: gpu.reading;
         percent: gpu.percent;

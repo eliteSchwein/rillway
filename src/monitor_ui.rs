@@ -2,14 +2,16 @@
 
 use std::{sync::mpsc::Sender, time::Duration};
 
-use slint::{Model, SharedString};
+use slint::SharedString;
 
 use crate::{
-    SystemConnection, SystemDrive, SystemGpu, SystemProgram, SystemWindow,
-    gpu::{self, Usage},
+    SystemBattery, SystemConnection, SystemDrive, SystemGpu, SystemProgram, SystemWindow,
+    battery::{self, Battery, State, Summary},
+    gpu::Usage,
     models,
     monitor::{Memory, Report, Request},
     status::Status,
+    system::Snapshot,
 };
 
 /// Has room for several graphics cards and drives. The frame is only as high as needed.
@@ -35,11 +37,6 @@ pub(crate) fn show_status(window: &SystemWindow, status: &Status) {
         window.get_history(),
         status.cpu_history.percent_of(100),
     ));
-    window.set_memory_history(models::update(
-        window.get_memory_history(),
-        status.memory_history.percent_of(100),
-    ));
-
     let traffic = &status.traffic;
     let (down, up) = (traffic.down.max(), traffic.up.max());
     window.set_traffic_peak(format!("PEAK {}/S DOWN, {}/S UP", decimal(down), decimal(up)).into());
@@ -63,13 +60,7 @@ pub(crate) fn show_status(window: &SystemWindow, status: &Status) {
     window.set_connections(models::update(window.get_connections(), connections));
 }
 
-/// `readings` are those of the graphics cards in the bar.
-pub(crate) fn show(
-    window: &SystemWindow,
-    report: &Report,
-    readings: &[gpu::Reading],
-    status: &Status,
-) {
+pub(crate) fn show(window: &SystemWindow, report: &Report, snapshot: &Snapshot) {
     if let Some(power) = &report.power {
         window.set_profile(power.active);
         let reason = power.degraded.as_deref().map(describe_degraded);
@@ -81,6 +72,25 @@ pub(crate) fn show(
         profiles.unwrap_or_default(),
     ));
 
+    let summary = battery::summarize(&snapshot.batteries);
+    window.set_battery_note(
+        summary
+            .map(|summary| describe(&summary))
+            .unwrap_or_default()
+            .into(),
+    );
+    let batteries = snapshot
+        .batteries
+        .iter()
+        .map(|battery| SystemBattery {
+            name: battery.name.as_str().into(),
+            percent: battery.percent,
+            detail: battery_detail(battery).into(),
+            low: battery.is_low(),
+        })
+        .collect();
+    window.set_batteries(models::update(window.get_batteries(), batteries));
+
     window.set_processor(report.processor.to_uppercase().into());
     let mut details = Vec::new();
     details.extend(report.temperature.map(|degrees| format!("{degrees} °C")));
@@ -90,7 +100,6 @@ pub(crate) fn show(
             .map(|kilohertz| format!("{:.1} GHZ", kilohertz as f64 / 1e6)),
     );
     window.set_cpu_detail(details.join("   ").into());
-    window.set_cores(models::update(window.get_cores(), report.cores.clone()));
 
     window.set_memory_percent(percent(report.memory));
     window.set_memory_detail(of_total(report.memory));
@@ -103,12 +112,9 @@ pub(crate) fn show(
         .iter()
         .enumerate()
         .map(|(index, details)| {
-            let reading = readings.get(index);
+            let reading = snapshot.gpus.get(index);
             let usage = reading.map_or(Usage::Unknown, |reading| reading.usage);
             let power = reading.and_then(|reading| reading.power);
-            let history = status.gpu_histories.get(index).cloned().unwrap_or_default();
-            // Reuses the graphs of the card, as `models::update` does with lists.
-            let old = window.get_gpus().row_data(index).unwrap_or_default();
             SystemGpu {
                 name: details.name.to_uppercase().into(),
                 reading: match usage {
@@ -125,18 +131,14 @@ pub(crate) fn show(
                     .map(|degrees| format!("{degrees} °C"))
                     .unwrap_or_default()
                     .into(),
-                history: models::update(old.history, history.usage.percent_of(100)),
                 has_power: power.is_some(),
                 power: power
                     .map(|power| format!("{} / {} W", power.watts, power.limit))
                     .unwrap_or_default()
                     .into(),
-                power_history: models::update(
-                    old.power_history,
-                    history
-                        .power
-                        .percent_of(power.map_or(0, |power| power.limit)),
-                ),
+                power_percent: power
+                    .map(|power| share(power.watts, power.limit))
+                    .unwrap_or_default(),
                 has_memory: details.memory.is_some(),
                 memory_percent: details.memory.map(percent).unwrap_or_default(),
                 memory: details.memory.map(of_total).unwrap_or_default(),
@@ -169,7 +171,30 @@ pub(crate) fn show(
         })
         .collect();
     window.set_programs(models::update(window.get_programs(), programs));
-    window.set_uptime(format_uptime(report.uptime).into());
+    window.set_uptime(format_duration(report.uptime).into());
+}
+
+fn describe(batteries: &Summary) -> String {
+    let time = batteries.remaining.map(format_duration);
+    match (batteries.state, time) {
+        (State::Discharging, Some(time)) => format!("{time} LEFT"),
+        (State::Discharging, None) => "ON BATTERY".into(),
+        (State::Charging, Some(time)) => format!("FULL IN {time}"),
+        (State::Charging, None) => "CHARGING".into(),
+        (State::Full, _) => "FULL".into(),
+        (State::Idle, _) => "PLUGGED IN".into(),
+    }
+}
+
+fn battery_detail(battery: &Battery) -> String {
+    let watts = |power: u64| format!("{:.1} W", power as f64 / 1e6);
+    let power = battery.power.map(watts).unwrap_or_default();
+    match battery.state {
+        State::Charging => format!("+ {power}"),
+        State::Discharging => power,
+        State::Full => "FULL".into(),
+        State::Idle => "NOT IN USE".into(),
+    }
 }
 
 /// The reasons that power-profiles-daemon knows are written like `lap-detected`.
@@ -178,7 +203,12 @@ fn describe_degraded(reason: &str) -> String {
 }
 
 fn percent(memory: Memory) -> i32 {
-    (100.0 * memory.used as f64 / memory.total.max(1) as f64).round() as i32
+    share(memory.used, memory.total)
+}
+
+/// In percent.
+fn share(part: u64, total: u64) -> i32 {
+    (100.0 * part as f64 / total.max(1) as f64).round() as i32
 }
 
 fn of_total(memory: Memory) -> SharedString {
@@ -208,7 +238,7 @@ fn scaled(bytes: u64, step: f64, units: [&str; 5]) -> String {
     format!("{value:.digits$} {}", units[unit])
 }
 
-fn format_uptime(time: Duration) -> String {
+fn format_duration(time: Duration) -> String {
     let minutes = time.as_secs() / 60;
     let (days, hours, minutes) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
     if days > 0 {
@@ -239,14 +269,30 @@ mod tests {
     }
 
     #[test]
-    fn uptime_drops_minutes_after_a_day() {
-        assert_eq!(format_uptime(Duration::from_secs(8_580)), "2 H 23 MIN");
-        assert_eq!(format_uptime(Duration::from_secs(180_000)), "2 D 2 H");
+    fn durations_drop_minutes_after_a_day() {
+        assert_eq!(format_duration(Duration::from_secs(8_580)), "2 H 23 MIN");
+        assert_eq!(format_duration(Duration::from_secs(180_000)), "2 D 2 H");
     }
 
     #[test]
     fn missing_memory_is_not_full() {
         assert_eq!(percent(Memory::default()), 0);
         assert_eq!(percent(Memory { used: 1, total: 3 }), 33);
+    }
+
+    #[test]
+    fn batteries_are_described() {
+        let describe = |state, remaining| {
+            describe(&Summary {
+                percent: 50,
+                state,
+                remaining,
+            })
+        };
+        let time = Some(Duration::from_secs(4500));
+        assert_eq!(describe(State::Discharging, time), "1 H 15 MIN LEFT");
+        assert_eq!(describe(State::Charging, time), "FULL IN 1 H 15 MIN");
+        assert_eq!(describe(State::Discharging, None), "ON BATTERY");
+        assert_eq!(describe(State::Idle, None), "PLUGGED IN");
     }
 }

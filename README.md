@@ -10,6 +10,8 @@ Each part of a usage line is a fifth. Lines turn yellow at 85%. Every graphics c
 
 A sleeping card shows `OFF` and is not woken up. Lines that do not fit next to the tray and the clock are left out.
 
+Laptops also get a line for the battery, with a bolt while it charges. It turns yellow at 20% and has priority over the other lines. Several batteries, as in some ThinkPads, are added up by their size.
+
 On outputs at least 700 pixels wide, the status section on the right shows:
 
 - Ethernet: the icon is lit when a wired connection is up
@@ -83,9 +85,10 @@ Networks need NetworkManager and Bluetooth needs BlueZ. Locking sends the lock s
 Click the usage lines or run `rillway system` to see how busy the computer is:
 
 - Power profile: shows and switches the profile of `power-profiles-daemon`, and tells if the computer slows itself down. Hidden without that service
-- Processor: the usage in each of the last 61 seconds and of every core, the temperature and the clock of the fastest core
-- Memory: RAM with its history, and swap
-- Graphics: the usage of each card with its history, and its temperature, power with its history and memory as far as the driver reports them
+- Battery: the charge and the power of each battery, and how long all together last or need to be full. Hidden without batteries
+- Processor: the usage in each of the last 61 seconds, the temperature and the clock of the fastest core
+- Memory: RAM and swap
+- Graphics: the usage of each card, and its temperature, power and memory as far as the driver reports them
 - Drives: how full each one is, without the boot partition
 - Network: the current speed of each physical connection, and the history of all together
 - The five programs that use the processor the most. All processes of a program count together, and 100% are all cores

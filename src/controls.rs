@@ -4,6 +4,7 @@ use slint::{Model, ModelRc, SharedString};
 
 use crate::{
     DesktopCell, GpuReading, TopBar,
+    battery::{self, State as BatteryState},
     gpu::Usage,
     hyprland::State,
     system::{Action, Audio, Bluetooth, Snapshot, Wifi},
@@ -71,6 +72,15 @@ pub(crate) fn show(bar: &TopBar, snapshot: &Snapshot) {
         })
         .collect();
     bar.set_gpus(ModelRc::from(gpus.as_slice()));
+
+    let battery = battery::summarize(&snapshot.batteries);
+    bar.set_has_battery(battery.is_some());
+    if let Some(battery) = battery {
+        bar.set_battery_percent(battery.percent);
+        bar.set_battery_reading(percent(battery.percent));
+        bar.set_battery_charging(battery.state == BatteryState::Charging);
+        bar.set_battery_low(battery.is_low());
+    }
 }
 
 /// Returns whether the cells were replaced, which ends hovering without an event.

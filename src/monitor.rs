@@ -64,8 +64,6 @@ pub(crate) struct Report {
     pub(crate) temperature: Option<i32>,
     /// Of the fastest core, in kilohertz.
     pub(crate) frequency: Option<u64>,
-    /// The usage of each core in percent.
-    pub(crate) cores: Vec<i32>,
     pub(crate) memory: Memory,
     pub(crate) swap: Memory,
     /// In the same order as their usage in the bar.
@@ -135,7 +133,6 @@ struct Process {
 struct Sampler {
     processor: Option<String>,
     cpu: Option<CpuTimes>,
-    cores: Vec<CpuTimes>,
     processes: HashMap<u32, Process>,
     drives: Option<Instant>,
     /// Whether the drives were read, and what was found.
@@ -170,7 +167,6 @@ impl Sampler {
             processor: self.processor.get_or_insert_with(processor_name).clone(),
             temperature: cpu_temperature(Path::new("/sys/class/hwmon")),
             frequency: frequency(),
-            cores: self.read_cores(&stat),
             memory: memory("MemTotal:", "MemAvailable:"),
             swap: memory("SwapTotal:", "SwapFree:"),
             gpus: gpu::details(&mut self.gpu_names),
@@ -197,25 +193,6 @@ impl Sampler {
         self.cpu
             .replace(times)
             .map_or(0, |previous| times.total.saturating_sub(previous.total))
-    }
-
-    fn read_cores(&mut self, stat: &str) -> Vec<i32> {
-        let cores: Vec<CpuTimes> = stat
-            .lines()
-            .skip(1)
-            .take_while(|line| line.starts_with("cpu"))
-            .filter_map(CpuTimes::parse)
-            .collect();
-        let previous = std::mem::replace(&mut self.cores, cores);
-        // Cores can be turned off and on.
-        if previous.len() != self.cores.len() {
-            return Vec::new();
-        }
-        self.cores
-            .iter()
-            .zip(previous)
-            .map(|(now, before)| now.usage_since(before).unwrap_or_default())
-            .collect()
     }
 
     fn bus(&mut self) -> Option<&Connection> {
@@ -508,8 +485,6 @@ mod tests {
         sampler.sample();
         thread::sleep(Duration::from_millis(50));
         let report = sampler.sample();
-        assert!(!report.cores.is_empty());
-        assert!(report.cores.iter().all(|core| (0..=100).contains(core)));
         assert!(report.memory.used > 0 && report.memory.used < report.memory.total);
         assert_eq!(report.programs.len(), MAX_PROGRAMS);
         assert!(report.uptime > Duration::ZERO);

@@ -1,6 +1,7 @@
 mod activity;
 mod activity_ui;
 mod apps;
+mod battery;
 mod bluetooth;
 mod bus;
 mod capture;
