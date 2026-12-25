@@ -32,7 +32,7 @@ export component ToastWindow inherits Window {
 
             card := NotificationCard {
                 // Comes from the edge of the screen.
-                x: (1 - parent.reveal) * root.width;
+                x: (parent.reveal - 1) * root.width;
                 y: 0px;
                 width: root.width;
                 height: self.preferred-height;

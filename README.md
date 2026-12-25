@@ -48,7 +48,7 @@ The bell between the menu icon and the desktops shows the number of notification
 
 The `DND` switch turns on "do not disturb". Rillway keeps collecting notifications, and the bell is red and crossed out. It is off again after a restart.
 
-New notifications appear at the top right of the focused monitor, up to four at a time, and stay for six seconds or as long as the application asks. The line at the bottom shows the remaining time. It stops while the pointer is on one of them. Critical ones stay until they are closed. While `DND` is on, only critical ones appear.
+New notifications appear at the top left of the focused monitor, below the bell, up to four at a time, and stay for six seconds or as long as the application asks. The line at the bottom shows the remaining time. It stops while the pointer is on one of them. Critical ones stay until they are closed. While `DND` is on, only critical ones appear.
 
 Click a notification to run its default action, which usually opens the application, or use the buttons for its other actions. If the application accepts answers, its button opens a text field: Enter sends the text, and Escape or a click elsewhere cancels. All of this also works later in the notification center. The cross dismisses a notification.
 

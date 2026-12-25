@@ -682,7 +682,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         toasts_hovered: false,
         reply: None,
         reply_on_toast: false,
-        occupied_right: 0,
+        occupied_left: 0,
         players: Players::default(),
         artwork: None,
         media_requests,
@@ -1205,8 +1205,8 @@ struct Panel {
     reply: Option<Reply>,
     /// Whether that happens on the screen instead of in the notification center.
     reply_on_toast: bool,
-    /// How much of the right edge is covered by the open popup.
-    occupied_right: i32,
+    /// How much of the left edge is covered by the open popup.
+    occupied_left: i32,
     players: Players,
     /// The picture of the current title.
     artwork: Option<Artwork>,
@@ -2135,7 +2135,8 @@ impl Panel {
             Some("rillway-toasts"),
             Some(&output),
         );
-        layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
+        // On the side of the bell.
+        layer.set_anchor(Anchor::TOP | Anchor::LEFT);
         layer.set_size(width, height);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         let mut surface = SlintSurface::new(layer, self.ui.toasts_window.clone());
@@ -2158,14 +2159,14 @@ impl Panel {
         self.toasts_hovered = false;
     }
 
-    /// Keeps the notifications next to a popup at the right edge.
+    /// Keeps the notifications next to a popup at the left edge.
     fn place_toasts(&self) {
         if let Some(surface) = &self.toast_surface {
             let is_beside = self.toast_bar == self.popup_bar;
-            let occupied = if is_beside { self.occupied_right } else { 0 };
+            let occupied = if is_beside { self.occupied_left } else { 0 };
             surface
                 .layer
-                .set_margin(POPUP_GAP, occupied + TOAST_MARGIN, 0, 0);
+                .set_margin(POPUP_GAP, 0, 0, occupied + TOAST_MARGIN);
             surface.layer.commit();
         }
     }
@@ -2350,9 +2351,9 @@ impl Panel {
         popup.scale = scale;
         self.popup = Some(popup);
         self.popup_bar = Some(id);
-        self.occupied_right = match placement {
-            Placement::Right(margin) => margin + size.0 as i32,
-            Placement::Left | Placement::Center => 0,
+        self.occupied_left = match placement {
+            Placement::Left => size.0 as i32,
+            Placement::Center | Placement::Right(_) => 0,
         };
         self.place_toasts();
     }
@@ -2384,7 +2385,7 @@ impl Panel {
         // Clicks outside of it also end an answer on the screen.
         self.end_reply();
         self.click_catchers.clear();
-        self.occupied_right = 0;
+        self.occupied_left = 0;
         self.menu = None;
         match self.overlay.take() {
             Some(RADIO) => self.request_media(media::Request::Watch(false)),
