@@ -18,7 +18,10 @@ use zbus::{
     zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Value},
 };
 
-use crate::TopBar;
+use crate::{
+    TopBar,
+    streams::{self, Volume},
+};
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 /// Repeats what other players report.
@@ -31,8 +34,6 @@ const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const REFRESH_DELAY: Duration = Duration::from_millis(50);
 /// Players do not announce that the position moves on.
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
-/// How long a chosen player may take to start before another one that plays is shown again.
-const SELECTION_TIME: Duration = Duration::from_secs(2);
 const CALL_TIMEOUT: Duration = Duration::from_secs(2);
 /// Browsers report an absurd length for live streams.
 const MAX_LENGTH: Duration = Duration::from_secs(24 * 60 * 60);
@@ -61,6 +62,8 @@ pub(crate) struct Media {
     /// `None` if the player does not support it, as for the next one.
     pub(crate) shuffle: Option<bool>,
     pub(crate) repeat: Option<Repeat>,
+    /// `None` while the player has no sound, or nobody watches.
+    pub(crate) volume: Option<Volume>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -121,6 +124,9 @@ pub(crate) enum Request {
     Seek(f32),
     ToggleShuffle,
     CycleRepeat,
+    /// Contains the new volume of the player in percent.
+    SetVolume(i32),
+    ToggleMute,
     /// Switches to the player with this bus name.
     Select(String),
     /// Whether the position and the artwork are visible.
@@ -162,7 +168,7 @@ fn run(
     };
     let mut players = Players::default();
     let mut artwork = String::new();
-    let mut wanted: Option<(String, Instant)> = None;
+    let mut chosen: Option<String> = None;
     let mut is_watched = false;
     let mut refresh_at = Some(Instant::now());
     loop {
@@ -170,11 +176,10 @@ fn run(
             Some(at) => match requests.recv_timeout(at.saturating_duration_since(Instant::now())) {
                 Err(RecvTimeoutError::Timeout) => {
                     refresh_at = is_watched.then(|| Instant::now() + WATCH_INTERVAL);
-                    wanted.take_if(|(_, until)| *until < Instant::now());
-                    let list = reader.read()?;
+                    let list = reader.read(is_watched)?;
+                    chosen.take_if(|player| is_choice_over(player, &players.list, &list));
                     let current = players.current().map(|media| media.player.as_str());
-                    let wanted = wanted.as_ref().map(|(player, _)| player.as_str());
-                    let selected = choose(&list, current, wanted);
+                    let selected = choose(&list, current, chosen.as_deref());
                     let new = Players { list, selected };
                     if new != players {
                         players = new;
@@ -203,7 +208,7 @@ fn run(
         if let Request::Watch(is_visible) = request {
             is_watched = is_visible;
         } else if let Request::Select(player) = &request {
-            wanted = Some((player.clone(), Instant::now() + SELECTION_TIME));
+            chosen = Some(player.clone());
         }
         if request != Request::Refresh
             && let Err(error) = perform(&connection, &players, &request)
@@ -250,22 +255,15 @@ fn perform(connection: &Connection, players: &Players, request: &Request) -> zbu
         Request::CycleRepeat => media.repeat.map_or(Ok(()), |repeat| {
             set(connection, media, "LoopStatus", repeat.next().into())
         }),
-        Request::Select(player) => {
-            let Some(chosen) = players.list.iter().find(|media| media.player == *player) else {
-                return Ok(());
-            };
-            // Like a radio, only one station is heard at a time.
-            if chosen.player != media.player && media.playing {
-                if media.can_toggle {
-                    call(media, "Pause")?;
-                }
-                if !chosen.playing && chosen.can_toggle {
-                    call(chosen, "Play")?;
-                }
-            }
-            Ok(())
-        }
-        Request::Watch(_) | Request::Refresh => Ok(()),
+        Request::SetVolume(percent) => media
+            .volume
+            .as_ref()
+            .map_or(Ok(()), |volume| Ok(volume.set(*percent)?)),
+        Request::ToggleMute => media
+            .volume
+            .as_ref()
+            .map_or(Ok(()), |volume| Ok(volume.toggle_mute()?)),
+        Request::Select(_) | Request::Watch(_) | Request::Refresh => Ok(()),
     }
 }
 
@@ -331,13 +329,21 @@ fn listen(connection: &Connection, events: Sender<Request>) -> zbus::Result<()> 
 
 struct Reader {
     connection: Connection,
-    /// The names of the applications by bus name, which never change.
-    applications: HashMap<String, String>,
+    /// By bus name. They never change.
+    applications: HashMap<String, Application>,
+}
+
+#[derive(Clone)]
+struct Application {
+    name: String,
+    process: Option<u32>,
 }
 
 impl Reader {
-    fn read(&mut self) -> zbus::Result<Vec<Media>> {
-        let mut players: Vec<String> = DBusProxy::new(&self.connection)?
+    /// Reading the volume takes additional programs, so it is optional.
+    fn read(&mut self, with_volume: bool) -> zbus::Result<Vec<Media>> {
+        let bus = DBusProxy::new(&self.connection)?;
+        let mut players: Vec<String> = bus
             .list_names()?
             .into_iter()
             .map(|name| name.to_string())
@@ -346,22 +352,32 @@ impl Reader {
         players.sort();
         self.applications
             .retain(|player, _| players.contains(player));
-        Ok(players
+        let mut list: Vec<Media> = players
             .into_iter()
             .filter_map(|player| {
                 // A player can quit between being listed and being read.
                 let properties = self.properties(&player, PLAYER)?;
-                let application = self.application(&player);
-                parse(player, application, properties)
+                let application = self.application(&bus, &player);
+                parse(player, application.name, properties)
             })
-            .collect())
+            .collect();
+        if with_volume && !list.is_empty() {
+            let streams = streams::list();
+            let process = |media: &Media| self.applications.get(&media.player)?.process;
+            let processes: Vec<u32> = list.iter().filter_map(process).collect();
+            for media in &mut list {
+                media.volume = process(media)
+                    .and_then(|process| streams::volume_of(process, &processes, &streams));
+            }
+        }
+        Ok(list)
     }
 
-    fn application(&mut self, player: &str) -> String {
+    fn application(&mut self, bus: &DBusProxy<'_>, player: &str) -> Application {
         if let Some(application) = self.applications.get(player) {
             return application.clone();
         }
-        let application = self
+        let name = self
             .properties(player, APPLICATION)
             .and_then(|mut properties| String::try_from(properties.remove("Identity")?).ok())
             .filter(|identity| !identity.trim().is_empty())
@@ -370,6 +386,11 @@ impl Reader {
                 let name = player.trim_start_matches(PREFIX);
                 name.split('.').next().unwrap_or(name).to_owned()
             });
+        let process = player
+            .try_into()
+            .ok()
+            .and_then(|player| bus.get_connection_unix_process_id(player).ok());
+        let application = Application { name, process };
         self.applications
             .insert(player.to_owned(), application.clone());
         application
@@ -452,6 +473,7 @@ fn parse(
         position,
         shuffle,
         repeat,
+        volume: None,
         artist: artists
             .into_iter()
             .filter(|artist| !artist.is_empty())
@@ -474,15 +496,31 @@ fn duration(value: &OwnedValue) -> Option<Duration> {
         .map(Duration::from_micros)
 }
 
-/// Returns the position of the player to show. One that was just chosen comes first, then
-/// those that are playing, and among them the one that was shown before.
-fn choose(players: &[Media], previous: Option<&str>, wanted: Option<&str>) -> usize {
+/// A choice lasts until the player quits, or until another one starts while it is paused.
+fn is_choice_over(chosen: &str, before: &[Media], now: &[Media]) -> bool {
+    let Some(chosen) = now.iter().find(|media| media.player == chosen) else {
+        return true;
+    };
+    let was_playing = |player: &str| {
+        before
+            .iter()
+            .any(|media| media.player == player && media.playing)
+    };
+    !chosen.playing
+        && now
+            .iter()
+            .any(|media| media.playing && !was_playing(&media.player))
+}
+
+/// Returns the position of the player to show. The chosen one comes first, then those that are
+/// playing, and among them the one that was shown before.
+fn choose(players: &[Media], previous: Option<&str>, chosen: Option<&str>) -> usize {
     let is = |media: &Media, player| Some(media.player.as_str()) == player;
     players
         .iter()
         .enumerate()
         .rev()
-        .max_by_key(|(_, media)| (is(media, wanted), media.playing, is(media, previous)))
+        .max_by_key(|(_, media)| (is(media, chosen), media.playing, is(media, previous)))
         .map_or(0, |(index, _)| index)
 }
 
@@ -603,6 +641,7 @@ pub(crate) mod tests {
             can_seek: true,
             shuffle: None,
             repeat: Some(Repeat::Off),
+            volume: Some(streams::tests::volume(40)),
         }
     }
 
@@ -689,6 +728,19 @@ pub(crate) mod tests {
         // It has quit in the meantime.
         assert_eq!(chosen([true, false], None, Some("c")), 0);
         assert_eq!(choose(&[], Some("b"), None), 0);
+    }
+
+    #[test]
+    fn choices_last_until_another_player_starts() {
+        let players = |a, b| [player("a", a), player("b", b)];
+        let is_over = |before: &[Media], now: &[Media]| is_choice_over("b", before, now);
+        // Another one that keeps playing does not matter, whatever the chosen one does.
+        assert!(!is_over(&players(true, true), &players(true, false)));
+        assert!(!is_over(&players(true, false), &players(true, false)));
+        assert!(is_over(&players(false, false), &players(true, false)));
+        // Both can play at the same time.
+        assert!(!is_over(&players(false, true), &players(true, true)));
+        assert!(is_over(&players(true, true), &[player("a", true)]));
     }
 
     #[test]

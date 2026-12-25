@@ -343,7 +343,9 @@ export component RadioWindow inherits Window {
     callback toggle-shuffle;
     callback cycle-repeat;
     callback seek(float);
+    // The volume of the station, not of the audio output.
     callback set-volume(float);
+    callback toggle-mute;
     // Receives the media player.
     callback tune(string);
 
@@ -604,7 +606,19 @@ export component RadioWindow inherits Window {
                 x: 16px;
                 y: 407px;
                 commands: root.muted ? Icons.speaker-muted : Icons.speaker;
-                stroke: root.muted ? Theme.red : Theme.text;
+                stroke: !root.has-volume ? Theme.text-muted.with-alpha(45%)
+                    : root.muted || mute-touch.has-hover ? Theme.red
+                    : Theme.text;
+            }
+
+            mute-touch := ClickArea {
+                x: 10px;
+                y: 400px;
+                width: 26px;
+                height: 28px;
+                enabled: root.has-volume;
+                accessible-label: "Mute";
+                clicked => { root.toggle-mute(); }
             }
 
             SlantedSlider {
@@ -613,7 +627,7 @@ export component RadioWindow inherits Window {
                 width: root.width - 40px - 66px;
                 label: "Volume";
                 live: true;
-                value: min(1, root.volume / 100);
+                value: root.has-volume ? min(1, root.volume / 100) : 0;
                 enabled: root.has-volume;
                 tint: root.muted ? Theme.red-muted : Theme.red;
                 moved(share) => { root.set-volume(share); }

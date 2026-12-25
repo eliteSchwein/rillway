@@ -7,7 +7,6 @@ use slint::ModelRc;
 use crate::{
     RadioWindow, Station, icons,
     media::{Artwork, Media, Players, Repeat, Request},
-    system::{Action, Audio, Snapshot},
     tray::Icon,
 };
 
@@ -33,7 +32,7 @@ pub(crate) fn height(players: &Players) -> u32 {
     HEIGHT_WITHOUT_STATIONS + stations * STATION_HEIGHT
 }
 
-pub(crate) fn connect(radio: &RadioWindow, requests: &Sender<Request>, actions: &Sender<Action>) {
+pub(crate) fn connect(radio: &RadioWindow, requests: &Sender<Request>) {
     let send = {
         let requests = requests.clone();
         move |request| {
@@ -55,14 +54,12 @@ pub(crate) fn connect(radio: &RadioWindow, requests: &Sender<Request>, actions: 
         let send = send.clone();
         move |share| send(Request::Seek(share))
     });
-    radio.on_tune(move |player| send(Request::Select(player.into())));
-    let actions = actions.clone();
-    radio.on_set_volume(move |share| {
-        let action = Action::SetVolume((share * 100.0).round() as i32);
-        if actions.send(action).is_err() {
-            eprintln!("rillway: the volume control has stopped");
-        }
+    radio.on_toggle_mute(on_click(Request::ToggleMute));
+    radio.on_set_volume({
+        let send = send.clone();
+        move |share| send(Request::SetVolume((share * 100.0).round() as i32))
     });
+    radio.on_tune(move |player| send(Request::Select(player.into())));
 }
 
 pub(crate) fn show(radio: &RadioWindow, players: &Players) {
@@ -94,6 +91,11 @@ pub(crate) fn show(radio: &RadioWindow, players: &Players) {
         ("", album) => album.into(),
         (artist, album) => format!("{artist}  /  {album}").into(),
     });
+    radio.set_has_volume(media.volume.is_some());
+    if let Some(volume) = &media.volume {
+        radio.set_volume(volume.percent);
+        radio.set_muted(volume.muted);
+    }
     radio.set_can_toggle(media.can_toggle);
     radio.set_can_go_back(media.can_go_back);
     radio.set_can_skip(media.can_skip);
@@ -122,14 +124,6 @@ pub(crate) fn show_artwork(radio: &RadioWindow, artwork: Option<&Artwork>, scale
     });
     radio.set_has_cover(image.is_some());
     radio.set_cover(image.unwrap_or_default());
-}
-
-pub(crate) fn show_volume(radio: &RadioWindow, snapshot: &Snapshot) {
-    radio.set_has_volume(snapshot.output.is_some());
-    if let Some(Audio { percent, muted }) = snapshot.output {
-        radio.set_volume(percent);
-        radio.set_muted(muted);
-    }
 }
 
 /// Every application keeps its frequency, unless another one already uses it.

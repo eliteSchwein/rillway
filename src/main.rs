@@ -11,6 +11,7 @@ mod panel;
 mod preview;
 mod radio;
 mod status;
+mod streams;
 mod system;
 mod tray;
 mod tray_ui;

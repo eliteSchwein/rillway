@@ -409,7 +409,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
 
     let (media_updates, media_source) = channel::channel();
     let media_requests = media::start(move |update| media_updates.send(update).is_ok())?;
-    radio::connect(&ui.radio, &media_requests, &actions);
+    radio::connect(&ui.radio, &media_requests);
 
     let (level_updates, level_source) = channel::channel();
     let visualizer = visualizer::start(move |update| level_updates.send(update).is_ok())?;
@@ -479,7 +479,6 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
                     // The number of graphics cards can change the layout.
                     bar.update_input_region(&panel.compositor);
                 }
-                radio::show_volume(&panel.ui.radio, &snapshot);
                 panel.snapshot = snapshot;
             }
         })
@@ -2145,23 +2144,12 @@ mod tests {
 
         let ui = Ui::new()?;
         let (requests, received) = mpsc::channel();
-        let (actions, performed) = mpsc::channel();
-        radio::connect(&ui.radio, &requests, &actions);
+        radio::connect(&ui.radio, &requests);
         let mut players = Players {
             list: vec![player("a", true), player("b", false)],
             selected: 0,
         };
         radio::show(&ui.radio, &players);
-        radio::show_volume(
-            &ui.radio,
-            &Snapshot {
-                output: Some(system::Audio {
-                    percent: 40,
-                    muted: false,
-                }),
-                ..Snapshot::default()
-            },
-        );
         let window = &ui.radio_window.window;
         let height = radio::height(&players);
         let clicked = |x, y| {
@@ -2179,8 +2167,13 @@ mod tests {
         // The second station.
         assert_eq!(clicked(230.0, 519.0), [Request::Select("b".into())]);
 
+        assert_eq!(clicked(217.0, 414.0).last(), Some(&Request::SetVolume(50)));
+        assert_eq!(clicked(23.0, 414.0), [Request::ToggleMute]);
+        // Players without sound have no volume.
+        players.list[0].volume = None;
+        radio::show(&ui.radio, &players);
         assert_eq!(clicked(217.0, 414.0), []);
-        assert_eq!(performed.try_iter().last(), Some(Action::SetVolume(50)));
+        assert_eq!(clicked(23.0, 414.0), []);
 
         // Live streams cannot be searched.
         players.list[0].length = None;
