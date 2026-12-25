@@ -2160,6 +2160,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "khronos-egl"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6aae1df220ece3c0ada96b8153459b67eebe9ae9212258bb0134ae60416fdf76"
+dependencies = [
+ "libc",
+ "libloading",
+]
+
+[[package]]
 name = "khronos_api"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3421,13 +3431,18 @@ dependencies = [
  "calloop 0.14.5",
  "calloop-wayland-source 0.4.2",
  "chrono",
+ "glow",
  "image",
+ "khronos-egl",
  "serde",
  "serde_json",
  "slint",
  "slint-build",
  "smithay-client-toolkit 0.20.0",
+ "toml",
+ "toml_edit",
  "wayland-client",
+ "wayland-egl",
  "wayland-scanner",
  "zbus",
 ]
@@ -4583,6 +4598,16 @@ dependencies = [
  "rustix 1.1.6",
  "wayland-client",
  "xcursor",
+]
+
+[[package]]
+name = "wayland-egl"
+version = "0.32.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b97bdb7c49e5bd9b7562f38ff84f0dad47079fdc9e926f691a787f6dbc05451"
+dependencies = [
+ "wayland-backend",
+ "wayland-sys",
 ]
 
 [[package]]

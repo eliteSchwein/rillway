@@ -4,7 +4,7 @@ use std::{
     env, fs, io,
     io::{BufRead, BufReader, Read, Write},
     os::unix::net::{UnixListener, UnixStream},
-    path::{Path, PathBuf},
+    path::{self, Path, PathBuf},
     sync::mpsc::{self, Sender},
     thread,
     time::Duration,
@@ -20,13 +20,15 @@ Usage: rillway [command]
 Without a command, Rillway starts the bar. The commands control the running one:
 
   launcher | notifications | radio | calendar | system | control-center | desktops
-  | activity          [toggle | open | close]   a window on the focused monitor
+  | activity | wallpapers
+                      [toggle | open | close]   a window on the focused monitor
   close               close whichever window is open
   dnd                 [toggle | on | off | status]
   volume              up [percent] | down [percent] | mute
   mic                 mute
   brightness          up [percent] | down [percent]
   media               toggle | next | previous
+  wallpaper           <image> | random
 
 Other options:
 
@@ -49,6 +51,7 @@ pub(crate) enum Window {
     ControlCenter,
     Desktops,
     Activity,
+    Wallpapers,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -76,16 +79,18 @@ pub(crate) enum MediaKey {
 }
 
 /// What the panel has to do.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) enum PanelCommand {
     Window(Window, Change),
     CloseWindow,
     /// Only answers with the state for `None`.
     DoNotDisturb(Option<Change>),
     Media(MediaKey),
+    /// Picks any other image for `None`.
+    Wallpaper(Option<PathBuf>),
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) enum Command {
     Panel(PanelCommand),
     System(Action),
@@ -134,6 +139,16 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Command, String> {
         ["control-center", change @ ..] => window(Window::ControlCenter, change)?,
         ["desktops", change @ ..] => window(Window::Desktops, change)?,
         ["activity", change @ ..] => window(Window::Activity, change)?,
+        ["wallpapers", change @ ..] => window(Window::Wallpapers, change)?,
+        ["wallpaper", "random"] => Command::Panel(PanelCommand::Wallpaper(None)),
+        ["wallpaper", image] => {
+            // The bar may run in another directory. Links stay, so that the picker, which lists
+            // them, recognizes the image.
+            let image = path::absolute(image)
+                .and_then(|path| fs::metadata(&path).map(|_| path))
+                .map_err(|error| format!("{image:?}: {error}"))?;
+            Command::Panel(PanelCommand::Wallpaper(Some(image)))
+        }
         ["close"] => Command::Panel(PanelCommand::CloseWindow),
         ["dnd"] | ["dnd", "toggle"] => {
             Command::Panel(PanelCommand::DoNotDisturb(Some(Change::Toggle)))
@@ -273,6 +288,16 @@ mod tests {
             read("desktops close"),
             window(Window::Desktops, Change::Off)
         );
+        assert_eq!(
+            read("wallpaper random"),
+            Ok(Command::Panel(PanelCommand::Wallpaper(None)))
+        );
+        assert_eq!(
+            read("wallpaper /dev/./null"),
+            Ok(Command::Panel(PanelCommand::Wallpaper(Some(
+                "/dev/null".into()
+            ))))
+        );
         let volume = |change| Ok(Command::System(Action::NudgeVolume(change)));
         assert_eq!(read("volume up"), volume(5));
         assert_eq!(read("volume down 3"), volume(-3));
@@ -287,6 +312,8 @@ mod tests {
             "volume up -5",
             "volume up 1 2",
             "dnd maybe",
+            "wallpaper",
+            "wallpaper /does/not/exist.png",
         ] {
             assert!(read(wrong).is_err(), "{wrong}");
         }

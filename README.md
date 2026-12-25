@@ -82,6 +82,32 @@ Click the status section or run `rillway control-center`:
 
 Networks need NetworkManager and Bluetooth needs BlueZ. Locking sends the lock signal of `loginctl`, so a lock screen has to be running that reacts to it, such as through `hypridle`.
 
+## Wallpapers
+
+Run `rillway wallpapers` or click `WALLPAPER` in the control center, then pick an image with a click, or with the arrow keys and Enter. It applies to all monitors or only to the one with the window. `rillway wallpaper <image>` and `rillway wallpaper random` work without the window.
+
+The images come from the folder in the settings (JPEG, PNG and WebP). Small versions of them are kept in `~/.cache/rillway/thumbnails`. The graphics card draws the wallpaper with OpenGL ES 3: monitors that show the same image share one texture, nothing of it stays in the main memory, and nothing is drawn after the transition. Rillway only covers the background once an image is set. Other programs that draw a wallpaper should not run at the same time.
+
+## Colors
+
+With [matugen](https://github.com/InioX/matugen) 4, other applications get colors that fit to the wallpaper:
+
+- GTK, Qt (`qt5ct` and `qt6ct`), KDE color schemes, Hyprland, kitty, Vencord and dgop. The files are the same ones that DankMaterialShell writes, so applications that were set up for it need no changes. Hyprland's are only written if `~/.config/hypr/dms` exists
+- Your own templates in `~/.config/matugen/config.toml`, including their hooks
+
+Rillway writes them when the wallpaper or a setting changes, not at every start. It keeps its own colors unless `BAR COLORS` in the wallpaper window, or `colors` in the settings, is set to those of the wallpaper.
+
+The templates in `matugen/` come from DankMaterialShell and have their own license, see `matugen/LICENSE`.
+
+## Settings
+
+Rillway reads two files in `~/.config/rillway`:
+
+- `deploy.cfg` is yours, for example from your dotfiles. Rillway never writes to it. [deploy.example.cfg](deploy.example.cfg) explains all settings and contains the defaults
+- `user.cfg` contains what you changed with Rillway, such as the wallpaper or "do not disturb", and takes precedence. Remove a line to return to `deploy.cfg`
+
+Both use the TOML format, can be links, and are applied as soon as they change. If one contains a mistake, Rillway prints it and uses the other one.
+
 ## Calendar
 
 Click the clock or run `rillway calendar`. The window shows the selected day with its week number, and a month whose weeks start on Monday. Turn the pages with the buttons, the mouse wheel, or Page Up and Page Down. Select a day with a click or the arrow keys; `TODAY` or Home returns to the current one.
@@ -126,12 +152,13 @@ Applications come from the desktop entries, including newly installed ones. With
 
 | Command | Effect |
 |---|---|
-| `launcher`, `notifications`, `radio`, `calendar`, `system`, `control-center`, `desktops`, `activity` | toggle the window on the focused monitor; `open` or `close` can follow |
+| `launcher`, `notifications`, `radio`, `calendar`, `system`, `control-center`, `desktops`, `activity`, `wallpapers` | toggle the window on the focused monitor; `open` or `close` can follow |
 | `close` | close whichever window is open |
 | `dnd [toggle\|on\|off\|status]` | "do not disturb"; prints the new state |
 | `volume up\|down [percent]`, `volume mute` | default audio output, 5% without a number |
 | `mic mute` | default microphone |
 | `brightness up\|down [percent]` | built-in screens, needs `brightnessctl` |
+| `wallpaper <image>`, `wallpaper random` | change the wallpaper of all monitors |
 | `media toggle\|next\|previous` | the player that is shown in the bar |
 
 With Hyprland's Lua configuration:

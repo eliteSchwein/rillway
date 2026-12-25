@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     error::Error,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant},
@@ -60,8 +61,8 @@ use wayland_client::{
 
 use crate::{
     ActivityWindow, AppLauncher, CalendarWindow, ControlCenter, Cursor, DesktopOverview,
-    DesktopPreview, NotificationCenter, RadioWindow, SystemWindow, ToastWindow, TopBar, TrayMenu,
-    activity,
+    DesktopPreview, NotificationCenter, RadioWindow, SystemWindow, Theme, ToastWindow, TopBar,
+    TrayMenu, WallpaperPicker, activity,
     activity_ui::{self, ActivityView},
     agenda::{self, Request as AgendaRequest},
     calendar_ui::{self, CalendarEvent, CalendarView},
@@ -74,11 +75,13 @@ use crate::{
     },
     center::{self, Direction, PowerAction},
     center_ui::{self, CenterView, Event as CenterEvent},
+    config::{self, Colors, Config, Settings},
     controls,
     focus::FocusView,
     hyprland::{self, State},
     ipc::{self, Call, MediaKey, PanelCommand},
     launcher::{self, Key as LauncherKey, Launcher},
+    look::Look,
     media::{self, Artwork, Players},
     monitor::{self, Report},
     monitor_ui,
@@ -87,10 +90,14 @@ use crate::{
     radio,
     status::Status,
     system::{self, Action, Snapshot},
+    theme::{self, Request as ThemeRequest, Scheme},
+    thumbnails,
     toasts::{self, Toasts},
     tray::{self, Request, Update},
     tray_ui::{self, MENU_WIDTH, MenuView},
     updates, visualizer,
+    wallpaper::{self, Wallpapers},
+    wallpaper_ui::{self, Picker, PickerEvent, PickerKey},
 };
 
 const BAR_HEIGHT: u32 = 34;
@@ -102,6 +109,7 @@ const ACTIVITY: &str = "ACTIVITY";
 const DESKTOPS: &str = "DESKTOPS";
 const NOTIFICATIONS: &str = "NOTIFICATIONS";
 const RADIO: &str = "RADIO";
+const WALLPAPERS: &str = "WALLPAPERS";
 const NOTIFICATIONS_SIZE: (u32, u32) = (460, 600);
 /// The part of an output that popups leave free, for bars and the gap below them.
 const RESERVED_HEIGHT: u32 = 100;
@@ -147,6 +155,8 @@ enum UiEvent {
     ScrollLauncher(i32),
     Center(CenterEvent),
     Calendar(CalendarEvent),
+    Picker(PickerEvent),
+    OpenWallpapers,
     ClosePopup,
 }
 
@@ -322,6 +332,8 @@ struct Ui {
     system_window: UiWindow,
     toasts: ToastWindow,
     toasts_window: UiWindow,
+    picker: WallpaperPicker,
+    picker_window: UiWindow,
 }
 
 impl Ui {
@@ -351,6 +363,8 @@ impl Ui {
         let system_window = UiWindow::new(&system, &windows)?;
         let toasts = ToastWindow::new()?;
         let toasts_window = UiWindow::new(&toasts, &windows)?;
+        let picker = WallpaperPicker::new()?;
+        let picker_window = UiWindow::new(&picker, &windows)?;
         Ok(Self {
             windows,
             calendar,
@@ -375,7 +389,25 @@ impl Ui {
             system_window,
             toasts,
             toasts_window,
+            picker,
+            picker_window,
         })
+    }
+
+    /// Changes the colors of all popups. Every window has its own copy of them.
+    fn apply_look(&self, look: &Look) {
+        look.apply(&self.calendar.global::<Theme>());
+        look.apply(&self.menu.global::<Theme>());
+        look.apply(&self.preview.global::<Theme>());
+        look.apply(&self.overview.global::<Theme>());
+        look.apply(&self.notifications.global::<Theme>());
+        look.apply(&self.radio.global::<Theme>());
+        look.apply(&self.launcher.global::<Theme>());
+        look.apply(&self.center.global::<Theme>());
+        look.apply(&self.activity.global::<Theme>());
+        look.apply(&self.system.global::<Theme>());
+        look.apply(&self.toasts.global::<Theme>());
+        look.apply(&self.picker.global::<Theme>());
     }
 
     fn new_bar(&self) -> Result<BarUi, Box<dyn Error>> {
@@ -454,6 +486,7 @@ impl Ui {
             move || emit(&events, UiEvent::ToggleDoNotDisturb)
         });
         self.connect_center(events);
+        self.connect_picker(events);
         let on_row = |event: fn(usize) -> UiEvent| {
             let events = events.clone();
             move |row| {
@@ -479,6 +512,46 @@ impl Ui {
                     emit(&events, UiEvent::SelectMenuRow(row));
                 }
             }
+        });
+    }
+
+    fn connect_picker(&self, events: &Sender<UiEvent>) {
+        let on_tile = |event: fn(usize) -> PickerEvent| {
+            let events = events.clone();
+            move |tile| {
+                if let Ok(tile) = usize::try_from(tile) {
+                    emit(&events, UiEvent::Picker(event(tile)));
+                }
+            }
+        };
+        self.picker.on_picked(on_tile(PickerEvent::Pick));
+        self.picker.on_pointed(on_tile(PickerEvent::Point));
+        self.picker.on_scrolled({
+            let events = events.clone();
+            move |rows| emit(&events, UiEvent::Picker(PickerEvent::Scroll(rows)))
+        });
+        self.picker.on_random({
+            let events = events.clone();
+            move || emit(&events, UiEvent::Picker(PickerEvent::Random))
+        });
+        self.picker.on_restrict({
+            let events = events.clone();
+            move |restricted| emit(&events, UiEvent::Picker(PickerEvent::Restrict(restricted)))
+        });
+        self.picker.on_use_wallpaper_colors({
+            let events = events.clone();
+            move |is_used| {
+                let colors = if is_used {
+                    Colors::Wallpaper
+                } else {
+                    Colors::Cyberpunk
+                };
+                emit(&events, UiEvent::Picker(PickerEvent::UseColors(colors)));
+            }
+        });
+        self.center.on_wallpapers({
+            let events = events.clone();
+            move || emit(&events, UiEvent::OpenWallpapers)
         });
     }
 
@@ -640,6 +713,15 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let (agendas, agenda_source) = channel::channel();
     let agenda_requests = agenda::start(move |events| agendas.send(events).is_ok())?;
 
+    let directory = config::config_home().ok_or("there is no home directory")?;
+    let config = Config::load(directory.join("rillway"));
+    let wallpapers = wallpaper::start()?;
+    let (schemes, scheme_source) = channel::channel();
+    let theme_requests = theme::start(move |scheme| schemes.send(scheme).is_ok())?;
+    let (thumbnails, thumbnail_source) = channel::channel();
+    let thumbnail_requests = thumbnails::start(move |update| thumbnails.send(update).is_ok())?;
+    let default_look = Look::read(&ui.calendar.global::<Theme>());
+
     let (reports, report_source) = channel::channel();
     let monitor = monitor::start(move |report| reports.send(report).is_ok())?;
     monitor_ui::connect(&ui.system, &monitor);
@@ -680,6 +762,16 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         report: Report::default(),
         calendar: CalendarView::default(),
         agenda_requests,
+        config,
+        wallpapers,
+        shown_wallpapers: Wallpapers::default(),
+        theme_requests,
+        shown_theme: None,
+        scheme: None,
+        look: default_look.clone(),
+        default_look,
+        picker: Picker::default(),
+        thumbnail_requests,
         // Filled as soon as the event loop reports the outputs.
         bars: Vec::new(),
         next_bar_id: 0,
@@ -782,6 +874,24 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         .map_err(|error| error.error)?;
     event_loop
         .handle()
+        .insert_source(scheme_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg(scheme) = event {
+                panel.scheme = Some(scheme);
+                panel.apply_look();
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
+        .insert_source(thumbnail_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg(update) = event {
+                panel.picker.update(update);
+                panel.show_picker();
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
         .insert_source(agenda_source, |event, _, panel: &mut Panel| {
             if let ChannelEvent::Msg(events) = event {
                 panel.calendar.update_events(events);
@@ -858,6 +968,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         .insert(event_loop.handle())
         .map_err(|error| error.error)?;
 
+    panel.apply_settings();
+
     let mut next_update = Instant::now() + Duration::from_secs(1);
     loop {
         let mut timeout = next_update.saturating_duration_since(Instant::now());
@@ -886,6 +998,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             }
             if panel.overlay == Some(SYSTEM) {
                 panel.show_system();
+            }
+            if panel.config.reload() {
+                panel.apply_settings();
             }
             panel.calendar.update_today(Local::now().date_naive());
             panel.show_calendar();
@@ -1207,6 +1322,18 @@ struct Panel {
     calendar: CalendarView,
     /// Reads the events for the calendar.
     agenda_requests: Sender<AgendaRequest>,
+    config: Config,
+    wallpapers: channel::Sender<Wallpapers>,
+    /// What was sent last.
+    shown_wallpapers: Wallpapers,
+    theme_requests: Sender<ThemeRequest>,
+    shown_theme: Option<ThemeRequest>,
+    /// The colors of the wallpaper.
+    scheme: Option<Scheme>,
+    look: Look,
+    default_look: Look,
+    picker: Picker,
+    thumbnail_requests: Sender<PathBuf>,
     bars: Vec<Bar>,
     next_bar_id: u32,
     /// The control center or a tray menu; only one is open at a time.
@@ -1284,6 +1411,7 @@ impl Panel {
                 }
             });
         }
+        self.look.apply(&contents.bar.global::<Theme>());
         self.status.show(&contents.bar);
         media::connect(&contents.bar, &self.media_requests);
         media::show(&contents.bar, self.players.current());
@@ -1532,6 +1660,7 @@ impl Panel {
         self.ui.center.set_reveal(visible);
         self.ui.activity.set_reveal(visible);
         self.ui.system.set_reveal(visible);
+        self.ui.picker.set_reveal(visible);
     }
 
     fn handle_ui_events(&mut self) {
@@ -1616,6 +1745,13 @@ impl Panel {
                 }
                 UiEvent::ClosePopup => self.close_popup(),
                 UiEvent::Calendar(event) => self.change_calendar(event),
+                UiEvent::Picker(event) => self.handle_picker(event),
+                UiEvent::OpenWallpapers => {
+                    if let Some(bar) = self.popup_bar {
+                        self.close_popup();
+                        self.open_window(bar, WALLPAPERS);
+                    }
+                }
                 UiEvent::Center(event) => {
                     let request = self.center.handle(event);
                     if let CenterEvent::Power(_) = event {
@@ -1650,6 +1786,7 @@ impl Panel {
             ACTIVITY => self.open_activity(bar),
             SYSTEM => self.open_system(bar),
             CALENDAR => self.open_calendar(bar),
+            WALLPAPERS => self.open_picker(bar),
             _ => {}
         }
     }
@@ -1667,6 +1804,7 @@ impl Panel {
                     ipc::Window::ControlCenter => CONTROL_CENTER,
                     ipc::Window::Desktops => DESKTOPS,
                     ipc::Window::Activity => ACTIVITY,
+                    ipc::Window::Wallpapers => WALLPAPERS,
                 };
                 let is_open = self.overlay == Some(title);
                 if change.apply(is_open) == is_open {
@@ -1691,6 +1829,14 @@ impl Panel {
                     self.set_do_not_disturb(change.apply(self.do_not_disturb));
                 }
                 return Ok(if self.do_not_disturb { "on" } else { "off" }.into());
+            }
+            PanelCommand::Wallpaper(image) => {
+                let image = match image {
+                    Some(image) if thumbnails::is_image(&image) => image,
+                    Some(_) => return Err("only JPEG, PNG and WebP images are supported".into()),
+                    None => self.random_wallpaper()?,
+                };
+                self.set_wallpaper(&image, None)?;
             }
             PanelCommand::Media(key) => {
                 if self.players.current().is_none() {
@@ -1869,6 +2015,10 @@ impl Panel {
             if let Some(event) = CalendarEvent::read(event.keysym) {
                 self.change_calendar(event);
             }
+        } else if self.overlay == Some(WALLPAPERS) {
+            if let Some(key) = PickerKey::read(event.keysym) {
+                self.handle_picker(PickerEvent::Key(key));
+            }
         } else if self.overlay == Some(APPS)
             && let Some(key) =
                 LauncherKey::read(event.keysym, event.utf8.as_deref(), self.is_ctrl_pressed)
@@ -1878,6 +2028,157 @@ impl Panel {
             } else {
                 self.show_launcher();
             }
+        }
+    }
+
+    fn open_picker(&mut self, id: BarId) {
+        let Some(bar) = self.bar(id) else {
+            return;
+        };
+        let settings = &self.config.settings().wallpaper;
+        let is_special = settings
+            .monitors
+            .get(&bar.output_name)
+            .is_some_and(|image| !image.is_empty());
+        let current = Wallpapers::new(settings);
+        let folder = config::expand(&settings.folder);
+        let (monitor, height) = (bar.output_name.clone(), self.limit_height(bar, u32::MAX));
+        let size = self.picker.open(&monitor, is_special, height);
+        self.picker.select_image(current.image_for(&monitor));
+        if self.thumbnail_requests.send(folder).is_err() {
+            eprintln!("rillway: the search for wallpapers has stopped");
+        }
+        self.overlay = Some(WALLPAPERS);
+        self.show_picker();
+        self.open_popup(
+            id,
+            self.ui.picker_window.clone(),
+            size,
+            Placement::Center,
+            "rillway-wallpapers",
+        );
+    }
+
+    fn show_picker(&self) {
+        if self.overlay != Some(WALLPAPERS) {
+            return;
+        }
+        let settings = self.config.settings();
+        let wallpapers = Wallpapers::new(&settings.wallpaper);
+        let monitor = self
+            .popup_bar
+            .and_then(|id| self.bar(id))
+            .map_or("", |bar| bar.output_name.as_str());
+        let current = wallpapers.image_for(monitor);
+        self.picker
+            .show(&self.ui.picker, current, settings.theme.colors);
+    }
+
+    fn handle_picker(&mut self, event: PickerEvent) {
+        let picked = match event {
+            PickerEvent::Pick(tile) => {
+                self.picker.point_at(tile);
+                self.picker.press(PickerKey::Pick).map(Ok)
+            }
+            PickerEvent::Key(key) => self.picker.press(key).map(Ok),
+            PickerEvent::Random => Some(self.random_wallpaper()),
+            PickerEvent::Point(tile) => {
+                self.picker.point_at(tile);
+                None
+            }
+            PickerEvent::Scroll(rows) => {
+                self.picker.scroll(rows);
+                None
+            }
+            PickerEvent::Restrict(is_restricted) => {
+                self.picker.restrict(is_restricted);
+                None
+            }
+            PickerEvent::UseColors(colors) => {
+                let value = Some(toml_edit::value(colors.name()));
+                if let Err(error) = self.config.change(&[(&["theme", "colors"], value)]) {
+                    eprintln!("rillway: could not save the settings: {error}");
+                }
+                self.apply_settings();
+                None
+            }
+        };
+        let monitor = self.picker.monitor().map(str::to_owned);
+        if let Some(picked) = picked
+            && let Err(error) =
+                picked.and_then(|image| self.set_wallpaper(&image, monitor.as_deref()))
+        {
+            eprintln!("rillway: could not change the wallpaper: {error}");
+        }
+        self.show_picker();
+    }
+
+    fn random_wallpaper(&self) -> Result<PathBuf, String> {
+        let settings = &self.config.settings().wallpaper;
+        let images = thumbnails::list(&config::expand(&settings.folder))
+            .map_err(|error| format!("{}: {error}", settings.folder))?;
+        let monitor = self
+            .focused_bar()
+            .map_or("", |bar| bar.output_name.as_str());
+        wallpaper_ui::random(&images, Wallpapers::new(settings).image_for(monitor))
+            .ok_or_else(|| format!("there is no other image in {}", settings.folder))
+    }
+
+    fn set_wallpaper(&mut self, image: &Path, monitor: Option<&str>) -> Result<(), String> {
+        self.config
+            .set_wallpaper(image, monitor)
+            .map_err(|error| format!("could not save it: {error}"))?;
+        self.apply_settings();
+        Ok(())
+    }
+
+    /// Makes everything match the settings after they were changed or read again.
+    fn apply_settings(&mut self) {
+        let Settings {
+            wallpaper,
+            theme,
+            notifications,
+        } = self.config.settings().clone();
+        let wallpapers = Wallpapers::new(&wallpaper);
+        if wallpapers != self.shown_wallpapers {
+            if self.wallpapers.send(wallpapers.clone()).is_err() {
+                eprintln!("rillway: wallpapers are unavailable");
+            }
+            self.shown_wallpapers = wallpapers;
+        }
+        if (theme.matugen || theme.colors == Colors::Wallpaper)
+            && let Some(image) = self.shown_wallpapers.main_image()
+        {
+            let request = ThemeRequest {
+                image: image.into(),
+                settings: theme.clone(),
+            };
+            if self.shown_theme.as_ref() != Some(&request) {
+                if self.theme_requests.send(request.clone()).is_err() {
+                    eprintln!("rillway: the colors are no longer updated");
+                }
+                self.shown_theme = Some(request);
+            }
+        }
+        self.apply_look();
+        if notifications.do_not_disturb != self.do_not_disturb {
+            self.show_do_not_disturb(notifications.do_not_disturb);
+        }
+        self.show_picker();
+    }
+
+    fn apply_look(&mut self) {
+        let look = match (self.config.settings().theme.colors, &self.scheme) {
+            (Colors::Wallpaper, Some(scheme)) => Look::from_scheme(scheme),
+            _ => None,
+        }
+        .unwrap_or_else(|| self.default_look.clone());
+        if look != self.look {
+            self.ui.apply_look(&look);
+            for bar in &self.bars {
+                look.apply(&bar.ui.global::<Theme>());
+            }
+            self.look = look;
         }
     }
 
@@ -2084,6 +2385,15 @@ impl Panel {
     }
 
     fn set_do_not_disturb(&mut self, is_on: bool) {
+        let value = Some(toml_edit::value(is_on));
+        let keys: &[&str] = &["notifications", "do-not-disturb"];
+        if let Err(error) = self.config.change(&[(keys, value)]) {
+            eprintln!("rillway: could not save the settings: {error}");
+        }
+        self.show_do_not_disturb(is_on);
+    }
+
+    fn show_do_not_disturb(&mut self, is_on: bool) {
         self.do_not_disturb = is_on;
         if is_on {
             self.toasts.hide(false);
@@ -3336,6 +3646,58 @@ mod tests {
         assert_eq!(frame_height(&view), empty + 24);
         view.update_events(None);
         assert!(frame_height(&view) < empty);
+        Ok(())
+    }
+
+    #[test]
+    fn wallpapers_can_be_picked() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
+        let window = &ui.picker_window.window;
+        let mut picker = wallpaper_ui::tests::picker(19);
+        let (width, height) = picker.open("DP-1", false, 600);
+        picker.show(&ui.picker, None, Colors::Cyberpunk);
+        render(window, width, height);
+        let clicked = |x, y| {
+            click(window, x, y);
+            let events = events.try_iter().filter_map(|event| match event {
+                UiEvent::Picker(PickerEvent::Point(_)) => None,
+                UiEvent::Picker(event) => Some(event),
+                _ => None,
+            });
+            events.collect::<Vec<_>>()
+        };
+        assert_eq!(clicked(60.0, 120.0), [PickerEvent::Pick(0)]);
+        assert_eq!(clicked(800.0, 400.0), [PickerEvent::Pick(11)]);
+        assert_eq!(clicked(240.0, 54.0), [PickerEvent::Restrict(true)]);
+        assert_eq!(clicked(360.0, 54.0), [PickerEvent::Random]);
+        assert_eq!(
+            clicked(820.0, 54.0),
+            [PickerEvent::UseColors(Colors::Wallpaper)]
+        );
+        assert_eq!(clicked(500.0, height as f32 - 10.0), []);
+        Ok(())
+    }
+
+    #[test]
+    fn colors_can_be_replaced() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let theme = ui.system.global::<Theme>();
+        let default = Look::read(&theme);
+        let scheme = Scheme {
+            primary: "#00ff00".into(),
+            tertiary: "#0000ff".into(),
+            surface: "#101010".into(),
+            text: "#ffffff".into(),
+            muted_text: "#cccccc".into(),
+        };
+        let look = Look::from_scheme(&scheme).ok_or("the colors are valid")?;
+        ui.apply_look(&look);
+        assert_eq!(Look::read(&theme), look);
+        assert_ne!(look, default);
+        ui.apply_look(&default);
+        assert_eq!(Look::read(&theme), default);
         Ok(())
     }
 

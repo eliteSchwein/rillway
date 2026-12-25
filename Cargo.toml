@@ -22,9 +22,14 @@ slint = { version = "1.19.1", default-features = false, features = [
     "software-renderer-path",
     "software-renderer-systemfonts",
 ] }
-wayland-client = "0.31"
+wayland-client = { version = "0.31", features = ["system"] }
 wayland-scanner = "0.31"
 zbus = "5.19"
+toml = "1.2"
+toml_edit = "0.25"
+glow = "0.18"
+wayland-egl = "0.32"
+khronos-egl = { version = "6", default-features = false, features = ["1_5", "dynamic"] }
 
 [build-dependencies]
 slint-build = "1.19.1"

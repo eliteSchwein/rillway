@@ -1,0 +1,241 @@
+import { BarText, ClickArea, Theme } from "common.slint";
+import { SlantedButton, SlantedTabs } from "controls.slint";
+import { PopupFrame, Unfold } from "popup.slint";
+
+export struct WallpaperTile {
+    name: string,
+    has-picture: bool,
+    picture: image,
+    selected: bool,
+    // Whether it is the current wallpaper.
+    active: bool,
+}
+
+component Tile inherits Rectangle {
+    in property <WallpaperTile> tile;
+    callback clicked;
+    callback pointed;
+
+    private property <string> outline: "M 0 0 L 207 0 L 207 102 L 193 116 L 0 116 Z";
+
+    width: 208px;
+    height: 117px;
+
+    if root.tile.has-picture: Image {
+        width: 100%;
+        height: 100%;
+        source: root.tile.picture;
+        opacity: root.tile.selected || root.tile.active ? 1 : 0.72;
+        animate opacity { duration: Theme.hover-time; }
+    }
+
+    if !root.tile.has-picture: Rectangle {
+        background: Theme.ink;
+
+        BarText {
+            horizontal-alignment: center;
+            text: "LOADING";
+            color: Theme.outline;
+            font-size: 14px;
+            letter-spacing: 3px;
+        }
+    }
+
+    // Cuts the corner off.
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 207;
+        viewbox-height: 116;
+        commands: "M 208 101 L 208 117 L 192 117 Z";
+        fill: Theme.surface;
+        stroke: Theme.surface;
+        stroke-width: 1px;
+    }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 207;
+        viewbox-height: 116;
+        commands: root.outline;
+        stroke: root.tile.active ? Theme.cyan : root.tile.selected ? Theme.red : Theme.outline;
+        stroke-width: root.tile.selected || root.tile.active ? 2px : 1px;
+        animate stroke { duration: Theme.hover-time; }
+    }
+
+    // The heavy edge along the cut corner, as on the windows.
+    if root.tile.selected: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 207;
+        viewbox-height: 116;
+        commands: "M 207 92 L 207 102 L 193 116 L 183 116 Z";
+        fill: root.tile.active ? Theme.cyan : Theme.red;
+    }
+
+    if root.tile.active: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 62px;
+        height: 18px;
+
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 62;
+            viewbox-height: 18;
+            commands: "M 0 0 L 62 0 L 54 18 L 0 18 Z";
+            fill: Theme.cyan;
+        }
+
+        BarText {
+            x: 8px;
+            text: "ACTIVE";
+            color: Theme.ink;
+            font-size: 12px;
+            letter-spacing: 1px;
+        }
+    }
+
+    ClickArea {
+        accessible-label: root.tile.name;
+        clicked => { root.clicked(); }
+        moved-over => {
+            if !root.tile.selected {
+                root.pointed();
+            }
+        }
+    }
+}
+
+// Shows the images of a folder. The panel handles the keyboard.
+export component WallpaperPicker inherits Window {
+    // Only the visible ones, four in a row.
+    in property <[WallpaperTile]> tiles;
+    in property <string> selected-name;
+    in property <string> position;
+    // The monitor with this window, and whether only its wallpaper is changed.
+    in property <string> monitor;
+    in property <bool> restricted;
+    // Whether Rillway itself uses the colors of the wallpaper.
+    in property <bool> wallpaper-colors;
+    in property <int> first-row;
+    in property <int> visible-rows;
+    in property <int> all-rows;
+    in property <float> reveal: 1;
+    // Receive the position among the visible ones.
+    callback picked(int);
+    callback pointed(int);
+    callback scrolled(int);
+    callback random;
+    callback restrict(bool);
+    callback use-wallpaper-colors(bool);
+
+    title: "Rillway wallpapers";
+    background: transparent;
+
+    Unfold {
+        width: 100%;
+        height: 100%;
+        reveal: root.reveal;
+
+        PopupFrame {
+            width: 100%;
+            height: 100%;
+            cut: 16px;
+            popup-title: "WALLPAPERS";
+
+            SlantedTabs {
+                x: 16px;
+                y: 42px;
+                width: 290px;
+                tabs: ["ALL SCREENS", "ONLY " + root.monitor];
+                current: root.restricted ? 1 : 0;
+                selected(i) => { root.restrict(i == 1); }
+            }
+
+            SlantedButton {
+                x: 318px;
+                y: 43px;
+                text: "RANDOM";
+                clicked => { root.random(); }
+            }
+
+            BarText {
+                x: colors.x - self.width - 10px;
+                y: 42px;
+                height: 24px;
+                text: "BAR COLORS";
+                color: Theme.text-muted;
+                font-size: 13px;
+                letter-spacing: 1px;
+            }
+
+            colors := SlantedTabs {
+                x: root.width - self.width - 16px;
+                y: 42px;
+                width: 240px;
+                tabs: ["CYBERPUNK", "WALLPAPER"];
+                current: root.wallpaper-colors ? 1 : 0;
+                selected(i) => { root.use-wallpaper-colors(i == 1); }
+            }
+
+            grid := TouchArea {
+                // Touchpads send many small steps.
+                private property <length> scrolled;
+
+                x: 16px;
+                y: 78px;
+                width: root.width - 32px;
+                height: root.visible-rows * 127px;
+                scroll-event(event) => {
+                    self.scrolled += event.delta-y;
+                    if abs(self.scrolled / 1px) >= 15 {
+                        root.scrolled(self.scrolled > 0px ? -1 : 1);
+                        self.scrolled = 0px;
+                    }
+                    return EventResult.accept;
+                }
+
+                for tile[i] in root.tiles: Tile {
+                    x: mod(i, 4) * 218px;
+                    y: floor(i / 4) * 127px;
+                    tile: tile;
+                    clicked => { root.picked(i); }
+                    pointed => { root.pointed(i); }
+                }
+            }
+
+            // Shows the position while there is more than fits.
+            if root.all-rows > root.visible-rows: Rectangle {
+                x: root.width - 9px;
+                y: grid.y + (grid.height - 10px) * root.first-row / root.all-rows;
+                width: 3px;
+                height: (grid.height - 10px) * root.visible-rows / root.all-rows;
+                background: Theme.red;
+            }
+
+            BarText {
+                // Kept clear of the cut corner.
+                x: 24px;
+                y: root.height - 33px;
+                width: root.width - 160px;
+                height: 22px;
+                text: root.selected-name;
+                overflow: elide;
+                color: Theme.text;
+                font-size: 15px;
+            }
+
+            BarText {
+                x: root.width - self.width - 16px;
+                y: root.height - 33px;
+                height: 22px;
+                text: root.position;
+                color: Theme.cyan;
+                font-size: 15px;
+            }
+        }
+    }
+}

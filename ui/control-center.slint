@@ -503,6 +503,8 @@ export component ControlCenter inherits Window {
     callback join;
     callback cancel-password;
     callback lock;
+    // Opens the wallpaper picker.
+    callback wallpapers;
     callback log-out;
     callback suspend;
     callback restart;
@@ -564,6 +566,13 @@ export component ControlCenter inherits Window {
 
             // Keeps clicks between the buttons from closing the window.
             TouchArea { }
+
+            SlantedButton {
+                x: root.width - self.width - 60px;
+                y: 4px;
+                text: "WALLPAPER";
+                clicked => { root.wallpapers(); }
+            }
 
             SplitButton {
                 x: 16px;
