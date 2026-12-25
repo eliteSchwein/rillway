@@ -3,20 +3,22 @@
 use slint::ModelRc;
 
 use crate::{
-    CenterRow, CenterTab, ControlCenter, RowKind,
+    CenterMenu, CenterRow, ControlCenter, RowKind,
     bluetooth::{self, Bluetooth},
     center::{AudioDevice, Direction, PowerAction, Request, State},
     launcher::Key,
     network::{Link, Network, Secret, Security, Wireless},
 };
 
-pub(crate) const SIZE: (u32, u32) = (460, 584);
+/// Has room for a long menu. The frame is only as high as needed.
+pub(crate) const SIZE: (u32, u32) = (460, 674);
 /// The range that WPA allows.
 const PASSWORD_LENGTH: std::ops::RangeInclusive<usize> = 8..=63;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Event {
-    ShowTab(CenterTab),
+    /// Opens it, or closes it if it is already open.
+    ToggleMenu(CenterMenu),
     /// Contains the position in the list.
     ClickRow(usize),
     ToggleWifi,
@@ -42,7 +44,8 @@ pub(crate) struct CenterView {
     state: State,
     /// `None` until the first state arrived.
     is_ready: bool,
-    tab: CenterTab,
+    menu: CenterMenu,
+    is_menu_open: bool,
     /// One for each row.
     targets: Vec<Target>,
     /// The network to join and what was typed so far.
@@ -55,16 +58,18 @@ impl CenterView {
         self.is_ready = true;
     }
 
-    /// Forgets a password that was not used.
+    /// Closes the menu and forgets a password that was not used.
     pub(crate) fn close(&mut self) {
+        self.is_menu_open = false;
         self.password = None;
         self.state.problem = None;
     }
 
     pub(crate) fn handle(&mut self, event: Event) -> Option<Request> {
         match event {
-            Event::ShowTab(tab) => {
-                self.tab = tab;
+            Event::ToggleMenu(menu) => {
+                self.is_menu_open = !(self.is_menu_open && self.menu == menu);
+                self.menu = menu;
                 self.password = None;
                 None
             }
@@ -124,25 +129,22 @@ impl CenterView {
     }
 
     pub(crate) fn show(&mut self, center: &ControlCenter) {
-        let (rows, targets) = match self.tab {
-            CenterTab::Sound => sound_rows(&self.state),
-            CenterTab::Network => network_rows(self.state.network.as_ref()),
-            CenterTab::Bluetooth => bluetooth_rows(&self.state),
-        }
-        .into_iter()
-        .unzip::<CenterRow, Target, Vec<_>, Vec<_>>();
+        let (rows, targets) = rows(&self.state, self.menu)
+            .into_iter()
+            .unzip::<CenterRow, Target, Vec<_>, Vec<_>>();
         self.targets = targets;
         center.set_rows(ModelRc::from(rows.as_slice()));
-        center.set_tab(self.tab);
+        center.set_menu(self.menu);
+        center.set_menu_open(self.is_menu_open);
         center.set_empty_text(
-            match self.tab {
+            match self.menu {
                 _ if !self.is_ready => "LOADING",
-                CenterTab::Bluetooth
+                CenterMenu::Bluetooth
                     if self.state.bluetooth.as_ref().is_some_and(|all| !all.is_on) =>
                 {
                     "TURNED OFF"
                 }
-                CenterTab::Bluetooth if self.state.bluetooth.is_some() => "NO PAIRED DEVICES",
+                CenterMenu::Bluetooth if self.state.bluetooth.is_some() => "NO PAIRED DEVICES",
                 _ => "UNAVAILABLE",
             }
             .into(),
@@ -161,7 +163,7 @@ impl CenterView {
         let wifi = network.and_then(|network| network.wifi);
         center.set_has_wifi(wifi.is_some());
         center.set_wifi(wifi == Some(true));
-        center.set_wifi_status(wifi_status(network).into());
+        center.set_network_status(network_status(network).into());
         let bluetooth = self.state.bluetooth.as_ref();
         center.set_has_bluetooth(bluetooth.is_some());
         center.set_bluetooth(bluetooth.is_some_and(|bluetooth| bluetooth.is_on));
@@ -175,29 +177,34 @@ impl CenterView {
         );
         center.set_has_output(output.is_some());
         if let Some(output) = output {
+            center.set_output_name(split_description(&output.description).0.into());
             center.set_output_volume(output.percent);
             center.set_output_muted(output.is_muted);
         }
         center.set_has_input(input.is_some());
         if let Some(input) = input {
+            center.set_input_name(split_description(&input.description).0.into());
             center.set_input_volume(input.percent);
             center.set_input_muted(input.is_muted);
         }
     }
 }
 
-fn wifi_status(network: Option<&Network>) -> String {
-    let Some((network, is_on)) = network.and_then(|network| Some((network, network.wifi?))) else {
+fn network_status(network: Option<&Network>) -> String {
+    let Some(network) = network else {
         return "NOT AVAILABLE".into();
     };
-    let current = network
+    let is_wired = network.wired.iter().any(|wired| wired.link == Link::On);
+    let wireless = network
         .wireless
         .iter()
-        .find(|network| network.link != Link::Off);
-    match current {
-        _ if !is_on => "OFF".into(),
-        Some(current) => current.name.clone(),
-        None => "NOT CONNECTED".into(),
+        .find(|wireless| wireless.link != Link::Off);
+    match (is_wired, wireless) {
+        (true, Some(wireless)) => format!("Ethernet, {}", wireless.name),
+        (true, None) => "Ethernet".into(),
+        (false, Some(wireless)) => wireless.name.clone(),
+        (false, None) if network.wifi == Some(false) => "WI-FI OFF".into(),
+        (false, None) => "NOT CONNECTED".into(),
     }
 }
 
@@ -226,46 +233,40 @@ fn heading(name: &str) -> (CenterRow, Target) {
     (row, Target::Nothing)
 }
 
-fn sound_rows(state: &State) -> Vec<(CenterRow, Target)> {
-    let rows = |direction, kind, devices: &[AudioDevice]| {
-        devices
-            .iter()
-            .map(|device| {
-                let (name, detail) = split_description(&device.description);
-                let row = CenterRow {
-                    kind,
-                    name: name.into(),
-                    detail: detail.into(),
-                    active: device.is_default,
-                    clickable: !device.is_default,
-                    ..CenterRow::default()
-                };
-                let target = if device.is_default {
-                    Target::Nothing
-                } else {
-                    Target::Request(Request::UseDevice(direction, device.id.clone()))
-                };
-                (row, target)
-            })
-            .collect::<Vec<_>>()
-    };
-    let mut all = Vec::new();
-    for (title, devices) in [
-        (
-            "OUTPUT",
-            rows(Direction::Output, RowKind::Output, &state.outputs),
-        ),
-        (
-            "MICROPHONE",
-            rows(Direction::Input, RowKind::Microphone, &state.inputs),
-        ),
-    ] {
-        if !devices.is_empty() {
-            all.push(heading(title));
-            all.extend(devices);
-        }
+fn rows(state: &State, menu: CenterMenu) -> Vec<(CenterRow, Target)> {
+    match menu {
+        CenterMenu::Network => network_rows(state.network.as_ref()),
+        CenterMenu::Bluetooth => bluetooth_rows(state),
+        CenterMenu::Output => audio_rows(Direction::Output, RowKind::Output, &state.outputs),
+        CenterMenu::Microphone => audio_rows(Direction::Input, RowKind::Microphone, &state.inputs),
     }
-    all
+}
+
+fn audio_rows(
+    direction: Direction,
+    kind: RowKind,
+    devices: &[AudioDevice],
+) -> Vec<(CenterRow, Target)> {
+    devices
+        .iter()
+        .map(|device| {
+            let (name, detail) = split_description(&device.description);
+            let row = CenterRow {
+                kind,
+                name: name.into(),
+                detail: detail.into(),
+                active: device.is_default,
+                clickable: !device.is_default,
+                ..CenterRow::default()
+            };
+            let target = if device.is_default {
+                Target::Nothing
+            } else {
+                Target::Request(Request::UseDevice(direction, device.id.clone()))
+            };
+            (row, target)
+        })
+        .collect()
 }
 
 /// Screens have their own name at the end, after a long one of the graphics card.
@@ -372,9 +373,6 @@ fn bluetooth_rows(state: &State) -> Vec<(CenterRow, Target)> {
         return Vec::new();
     };
     let mut rows = Vec::new();
-    if !bluetooth.devices.is_empty() {
-        rows.push(heading("PAIRED DEVICES"));
-    }
     for device in &bluetooth.devices {
         let is_busy = state.busy.contains(&device.path);
         let command = if device.is_connected {
@@ -459,29 +457,37 @@ pub(crate) mod tests {
         }
     }
 
-    fn view(tab: CenterTab) -> CenterView {
+    fn view(menu: CenterMenu) -> CenterView {
         let mut view = CenterView::default();
         view.update(state());
-        view.tab = tab;
-        view.targets = match tab {
-            CenterTab::Sound => sound_rows(&view.state),
-            CenterTab::Network => network_rows(view.state.network.as_ref()),
-            CenterTab::Bluetooth => bluetooth_rows(&view.state),
-        }
-        .into_iter()
-        .map(|(_, target)| target)
-        .collect();
+        view.handle(Event::ToggleMenu(menu));
+        view.targets = rows(&view.state, menu)
+            .into_iter()
+            .map(|(_, target)| target)
+            .collect();
         view
     }
 
     #[test]
+    fn only_one_menu_is_open() {
+        let mut view = view(CenterMenu::Output);
+        assert!(view.is_menu_open);
+        view.handle(Event::ToggleMenu(CenterMenu::Network));
+        assert!(view.is_menu_open);
+        view.handle(Event::ToggleMenu(CenterMenu::Network));
+        assert!(!view.is_menu_open);
+        view.handle(Event::ToggleMenu(CenterMenu::Network));
+        view.close();
+        assert!(!view.is_menu_open);
+    }
+
+    #[test]
     fn rows_choose_devices() {
-        let mut sound = view(CenterTab::Sound);
-        // The heading and the device that is already in use.
+        let mut sound = view(CenterMenu::Output);
+        // Already in use.
         assert_eq!(sound.handle(Event::ClickRow(0)), None);
-        assert_eq!(sound.handle(Event::ClickRow(1)), None);
         assert_eq!(
-            sound.handle(Event::ClickRow(2)),
+            sound.handle(Event::ClickRow(1)),
             Some(Request::UseDevice(Direction::Output, "b".into()))
         );
         assert_eq!(sound.handle(Event::ClickRow(99)), None);
@@ -490,20 +496,20 @@ pub(crate) mod tests {
             ("U27G3X", "HD Audio Stereo (HDMI)")
         );
 
-        let mut bluetooth = view(CenterTab::Bluetooth);
+        let mut bluetooth = view(CenterMenu::Bluetooth);
         assert!(matches!(
-            bluetooth.handle(Event::ClickRow(1)),
+            bluetooth.handle(Event::ClickRow(0)),
             Some(Request::Bluetooth(bluetooth::Command::Disconnect(_)))
         ));
         assert!(matches!(
-            bluetooth.handle(Event::ClickRow(2)),
+            bluetooth.handle(Event::ClickRow(1)),
             Some(Request::Bluetooth(bluetooth::Command::Connect(_)))
         ));
     }
 
     #[test]
     fn passwords_are_asked_for_and_forgotten() {
-        let mut view = view(CenterTab::Network);
+        let mut view = view(CenterMenu::Network);
         assert!(matches!(
             view.handle(Event::ClickRow(1)),
             Some(Request::Network(network::Command::Disconnect(_)))
@@ -536,7 +542,7 @@ pub(crate) mod tests {
 
     #[test]
     fn switches_change_the_current_state() {
-        let mut view = view(CenterTab::Sound);
+        let mut view = view(CenterMenu::Output);
         assert_eq!(
             view.handle(Event::ToggleWifi),
             Some(Request::Network(network::Command::SetWifi(false)))
@@ -545,7 +551,7 @@ pub(crate) mod tests {
             view.handle(Event::ToggleNight),
             Some(Request::SetNight(true))
         );
-        assert_eq!(wifi_status(view.state.network.as_ref()), "Home");
+        assert_eq!(network_status(view.state.network.as_ref()), "Home");
         assert_eq!(bluetooth_status(view.state.bluetooth.as_ref()), "Pad");
         view.update(State::default());
         for event in [

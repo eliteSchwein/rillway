@@ -132,6 +132,7 @@ enum UiEvent {
     PointAtRow(usize),
     ScrollLauncher(i32),
     Center(CenterEvent),
+    ClosePopup,
 }
 
 #[derive(Clone, Copy)]
@@ -428,9 +429,13 @@ impl Ui {
             }
         };
         let center = &self.center;
-        center.on_show_tab({
+        center.on_toggle_menu({
             let events = events.clone();
-            move |tab| emit(&events, UiEvent::Center(CenterEvent::ShowTab(tab)))
+            move |menu| emit(&events, UiEvent::Center(CenterEvent::ToggleMenu(menu)))
+        });
+        center.on_dismissed({
+            let events = events.clone();
+            move || emit(&events, UiEvent::ClosePopup)
         });
         center.on_row_clicked({
             let events = events.clone();
@@ -1383,6 +1388,7 @@ impl Panel {
                     self.launcher.select_row(row);
                     self.show_launcher();
                 }
+                UiEvent::ClosePopup => self.close_popup(),
                 UiEvent::Center(event) => {
                     let request = self.center.handle(event);
                     if let CenterEvent::Power(_) = event {
@@ -2398,7 +2404,7 @@ delegate_noop!(Panel: HyprlandToplevelExportManagerV1);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::CenterTab;
+    use crate::CenterMenu;
 
     const BAR: BarId = BarId(7);
     use crate::{DesktopCell, hyprland::WindowInfo, system::Wifi};
@@ -2535,30 +2541,55 @@ mod tests {
         };
         let center = |event| Some(UiEvent::Center(event));
 
-        assert_eq!(clicked(100.0, 66.0), center(CenterEvent::ToggleWifi));
-        assert_eq!(clicked(340.0, 66.0), center(CenterEvent::ToggleBluetooth));
-        assert_eq!(clicked(100.0, 120.0), center(CenterEvent::ToggleNight));
-        assert_eq!(clicked(340.0, 120.0), Some(UiEvent::ToggleDoNotDisturb));
+        // The symbol switches, the rest opens the menu.
+        assert_eq!(clicked(35.0, 66.0), center(CenterEvent::ToggleWifi));
+        assert_eq!(
+            clicked(150.0, 66.0),
+            center(CenterEvent::ToggleMenu(CenterMenu::Network))
+        );
+        assert_eq!(clicked(253.0, 66.0), center(CenterEvent::ToggleBluetooth));
+        assert_eq!(
+            clicked(35.0, 120.0),
+            center(CenterEvent::ToggleMute(Direction::Output))
+        );
+        assert_eq!(
+            clicked(380.0, 120.0),
+            center(CenterEvent::ToggleMenu(CenterMenu::Microphone))
+        );
+        // These have no menu.
+        for x in [35.0, 150.0] {
+            assert_eq!(clicked(x, 174.0), center(CenterEvent::ToggleNight));
+        }
+        assert_eq!(clicked(380.0, 174.0), Some(UiEvent::ToggleDoNotDisturb));
         // The middle of the slider.
         let middle = 52.0 + (428.0 - 92.0) / 2.0;
         assert_eq!(
-            clicked(middle, 168.0),
+            clicked(middle, 220.0),
             center(CenterEvent::SetVolume(Direction::Output, 50))
         );
         assert_eq!(
-            clicked(28.0, 202.0),
+            clicked(28.0, 252.0),
             center(CenterEvent::ToggleMute(Direction::Input))
         );
-        assert_eq!(
-            clicked(230.0, 242.0),
-            center(CenterEvent::ShowTab(CenterTab::Network))
-        );
-        // The heading, the device in use, and another one.
-        assert_eq!(clicked(200.0, 275.0), None);
-        assert_eq!(clicked(200.0, 305.0), None);
-        assert_eq!(clicked(200.0, 347.0), center(CenterEvent::ClickRow(2)));
+        // Between two buttons and below the frame.
+        assert_eq!(clicked(230.0, 93.0), None);
+        assert_eq!(clicked(230.0, 500.0), Some(UiEvent::ClosePopup));
 
-        let y = 584.0 - 37.0;
+        // The menu moves everything below its button.
+        view.handle(CenterEvent::ToggleMenu(CenterMenu::Output));
+        view.show(&ui.center);
+        // The animation starts with the first frame.
+        render(window, width, height);
+        settle(window);
+        assert_eq!(clicked(200.0, 168.0), None, "already in use");
+        assert_eq!(clicked(200.0, 209.0), center(CenterEvent::ClickRow(1)));
+        assert_eq!(clicked(230.0, 500.0), Some(UiEvent::ClosePopup));
+        assert_eq!(
+            clicked(35.0, 174.0 + 88.0),
+            center(CenterEvent::ToggleNight)
+        );
+
+        let y = 354.0 + 88.0 - 36.0;
         assert_eq!(
             clicked(60.0, y),
             center(CenterEvent::Power(PowerAction::Lock))

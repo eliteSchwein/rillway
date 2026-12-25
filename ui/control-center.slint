@@ -2,7 +2,8 @@ import { BarText, ClickArea, Icon, Icons, Theme } from "common.slint";
 import { PopupFrame, Unfold } from "popup.slint";
 import { SlantedButton, SlantedSlider } from "controls.slint";
 
-export enum CenterTab { sound, network, bluetooth }
+// The buttons that have a menu.
+export enum CenterMenu { network, bluetooth, output, microphone }
 
 export enum RowKind { heading, output, microphone, ethernet, wifi, vpn, bluetooth }
 
@@ -17,78 +18,116 @@ export struct CenterRow {
     clickable: bool,
 }
 
-component SwitchTile inherits Rectangle {
+// The block with the symbol switches something, the rest opens its menu.
+component SplitButton inherits Rectangle {
     in property <string> commands;
     in property <string> text;
     in property <string> status;
+    // What the block switches.
+    in property <string> switch-label;
     in property <bool> checked;
     in property <bool> enabled: true;
+    // Without a menu, all of it switches.
+    in property <bool> has-menu: true;
+    in property <bool> menu-open;
     callback toggled;
+    callback menu-clicked;
 
-    private property <bool> hovered: touch.has-hover && root.enabled;
+    private property <length> block: 50px;
+    private property <bool> switch-hovered: (switch-touch.has-hover && switch-touch.enabled)
+        || (!root.has-menu && body-touch.has-hover && body-touch.enabled);
+    private property <bool> body-hovered: root.has-menu && body-touch.has-hover;
     private property <float> w: self.width / 1px - 1;
-    private property <string> outline: "M 10 0 L " + root.w + " 0 L " + root.w + " 35 L " + (root.w - 12) + " 47 L 0 47 L 0 10 Z";
 
     height: 48px;
-    opacity: root.enabled ? 1 : 0.4;
+    opacity: root.enabled || root.has-menu ? 1 : 0.4;
 
+    // The body, which reaches below the slanted edge of the block.
     Path {
         width: 100%;
         height: 100%;
         viewbox-width: root.w;
         viewbox-height: 47;
-        commands: root.outline;
-        fill: root.checked ? Theme.cyan.transparentize(0.82) : root.hovered ? Theme.red-faint : Theme.ink;
-        stroke: root.checked ? Theme.cyan : root.hovered ? Theme.red : Theme.outline;
+        commands: "M 0 0 L " + root.w + " 0 L " + root.w + " 35 L " + (root.w - 12) + " 47 L 0 47 Z";
+        fill: root.menu-open || root.body-hovered ? Theme.red-faint : Theme.ink;
+        stroke: root.menu-open || root.body-hovered ? Theme.red : Theme.outline;
         stroke-width: 1px;
         animate fill { duration: Theme.hover-time; }
     }
 
-    // Slides in while it is on.
-    Rectangle {
+    Path {
         x: 0px;
-        y: root.height - self.height;
-        width: root.checked ? root.width - 14px : 0px;
-        height: 3px;
-        background: Theme.cyan;
-        animate width { duration: Theme.hover-time * 1.4; easing: ease-out; }
+        width: root.block;
+        height: 100%;
+        viewbox-width: 50;
+        viewbox-height: 48;
+        commands: "M 0 0 L 50 0 L 40 48 L 0 48 Z";
+        fill: root.switch-hovered ? Theme.red
+            : root.checked && root.enabled ? Theme.cyan
+            : Theme.outline.with-alpha(70%);
+        animate fill { duration: Theme.hover-time; }
     }
 
     Icon {
-        x: 14px;
-        width: 22px;
+        x: 12px;
+        width: 21px;
         commands: root.commands;
-        stroke: root.checked ? Theme.cyan : root.hovered ? Theme.red : Theme.text-muted;
-        stroke-width: 1.8px;
+        stroke: root.switch-hovered || (root.checked && root.enabled) ? Theme.ink : Theme.text-muted;
+        stroke-width: 2px;
     }
 
     BarText {
-        x: 48px;
+        x: root.block + 6px;
         y: 5px;
-        width: root.width - self.x - 12px;
+        width: root.width - self.x - (root.has-menu ? 28px : 10px);
         height: 20px;
         text: root.text;
         overflow: elide;
         color: Theme.text;
         font-size: 16px;
-        letter-spacing: 1px;
     }
 
     BarText {
-        x: 48px;
+        x: root.block + 6px;
         y: 24px;
-        width: root.width - self.x - 16px;
+        width: root.width - self.x - (root.has-menu ? 28px : 10px);
         height: 16px;
         text: root.status;
         overflow: elide;
-        color: root.checked ? Theme.cyan : Theme.text-muted;
+        color: root.checked && root.enabled ? Theme.cyan : Theme.text-muted;
         font-size: 13px;
     }
 
-    touch := ClickArea {
+    if root.has-menu: Path {
+        x: root.width - 22px;
+        y: 17px;
+        width: 11px;
+        height: 7px;
+        viewbox-width: 11;
+        viewbox-height: 7;
+        commands: root.menu-open ? "M 1 6 L 5.5 1.5 L 10 6" : "M 1 1 L 5.5 5.5 L 10 1";
+        stroke: root.menu-open || root.body-hovered ? Theme.red : Theme.text-muted;
+        stroke-width: 2px;
+    }
+
+    body-touch := ClickArea {
+        enabled: root.has-menu || root.enabled;
+        accessible-label: root.text;
+        clicked => {
+            if root.has-menu {
+                root.menu-clicked();
+            } else {
+                root.toggled();
+            }
+        }
+    }
+
+    switch-touch := ClickArea {
+        x: 0px;
+        width: root.block - 4px;
         enabled: root.enabled;
         accessible-role: switch;
-        accessible-label: root.text;
+        accessible-label: root.switch-label;
         accessible-checked: root.checked;
         clicked => { root.toggled(); }
     }
@@ -142,40 +181,6 @@ component VolumeRow inherits Rectangle {
         text: !root.available ? "—" : root.muted ? "MUTE" : root.volume + "%";
         color: root.muted ? Theme.red : Theme.cyan;
         font-size: 16px;
-    }
-}
-
-component TabButton inherits Rectangle {
-    in property <string> text;
-    in property <bool> selected;
-    callback clicked;
-
-    height: 28px;
-
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: self.width / 1px - 1;
-        viewbox-height: 27;
-        commands: "M 12 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 13) + " 27 L 0 27 Z";
-        fill: root.selected ? Theme.red : touch.has-hover ? Theme.red-faint : Theme.ink;
-        stroke: root.selected || touch.has-hover ? Theme.red : Theme.outline;
-        stroke-width: 1px;
-        animate fill { duration: Theme.hover-time; }
-    }
-
-    BarText {
-        text: root.text;
-        color: root.selected ? Theme.ink : Theme.text;
-        font-size: 15px;
-        letter-spacing: 1px;
-    }
-
-    touch := ClickArea {
-        accessible-role: tab;
-        accessible-label: root.text;
-        accessible-item-selected: root.selected;
-        clicked => { root.clicked(); }
     }
 }
 
@@ -334,14 +339,16 @@ component PowerButton inherits Rectangle {
 
 export component ControlCenter inherits Window {
     in property <float> reveal: 1;
-    in property <CenterTab> tab;
+    // Which menu is shown, or was before it was closed.
+    in property <CenterMenu> menu;
+    in property <bool> menu-open;
     in property <[CenterRow]> rows;
     in property <string> empty-text;
     in property <string> problem;
 
     in property <bool> has-wifi;
     in property <bool> wifi;
-    in property <string> wifi-status;
+    in property <string> network-status;
     in property <bool> has-bluetooth;
     in property <bool> bluetooth;
     in property <string> bluetooth-status;
@@ -349,9 +356,11 @@ export component ControlCenter inherits Window {
     in property <bool> night;
     in property <bool> do-not-disturb;
 
+    in property <string> output-name;
     in property <bool> has-output;
     in property <int> output-volume;
     in property <bool> output-muted;
+    in property <string> input-name;
     in property <bool> has-input;
     in property <int> input-volume;
     in property <bool> input-muted;
@@ -362,7 +371,9 @@ export component ControlCenter inherits Window {
     in property <int> password-length;
     in property <bool> can-join;
 
-    callback show-tab(CenterTab);
+    callback toggle-menu(CenterMenu);
+    // A click below the frame.
+    callback dismissed;
     callback row-clicked(int);
     callback toggle-wifi;
     callback toggle-bluetooth;
@@ -384,6 +395,17 @@ export component ControlCenter inherits Window {
     private property <int> armed: -1;
     private property <length> tile-width: (root.width - 40px) / 2;
 
+    // Everything except for the menu, whose place depends on its button.
+    private property <length> frame-height: 354px;
+    private property <bool> is-lower: root.menu == CenterMenu.output || root.menu == CenterMenu.microphone;
+    private property <length> menu-height: min(
+        root.height - root.frame-height,
+        root.password-for != "" ? 158px : max(56px, entries.preferred-height + 4px));
+    private property <length> upper-gap: root.menu-open && !root.is-lower ? root.menu-height : 0px;
+    private property <length> lower-gap: root.menu-open && root.is-lower ? root.menu-height : 0px;
+
+    animate upper-gap, lower-gap { duration: Theme.hover-time * 1.2; easing: ease-out; }
+
     title: "Rillway control center";
     background: transparent;
 
@@ -393,6 +415,13 @@ export component ControlCenter inherits Window {
         }
     }
 
+    changed menu => { list.content-y = 0px; }
+
+    // The window has room for the largest menu, so the rest of it is empty.
+    TouchArea {
+        clicked => { root.dismissed(); }
+    }
+
     Timer {
         interval: 3s;
         running: root.armed >= 0;
@@ -400,8 +429,9 @@ export component ControlCenter inherits Window {
     }
 
     Unfold {
+        y: 0px;
         width: 100%;
-        height: 100%;
+        height: root.frame-height + root.upper-gap + root.lower-gap;
         reveal: root.reveal;
 
         PopupFrame {
@@ -410,56 +440,99 @@ export component ControlCenter inherits Window {
             cut: 16px;
             popup-title: "CONTROL CENTER";
 
-            SwitchTile {
+            // Keeps clicks between the buttons from closing the window.
+            TouchArea { }
+
+            SplitButton {
                 x: 16px;
                 y: 42px;
                 width: root.tile-width;
                 commands: Icons.wifi;
-                text: "WI-FI";
-                status: root.wifi-status;
+                text: "NETWORK";
+                status: root.network-status;
+                switch-label: "Wi-Fi";
                 checked: root.wifi;
                 enabled: root.has-wifi;
+                menu-open: root.menu-open && root.menu == CenterMenu.network;
                 toggled => { root.toggle-wifi(); }
+                menu-clicked => { root.toggle-menu(CenterMenu.network); }
             }
 
-            SwitchTile {
+            SplitButton {
                 x: 24px + root.tile-width;
                 y: 42px;
                 width: root.tile-width;
                 commands: Icons.bluetooth;
                 text: "BLUETOOTH";
                 status: root.bluetooth-status;
+                switch-label: "Bluetooth";
                 checked: root.bluetooth;
                 enabled: root.has-bluetooth;
+                menu-open: root.menu-open && root.menu == CenterMenu.bluetooth;
                 toggled => { root.toggle-bluetooth(); }
+                menu-clicked => { root.toggle-menu(CenterMenu.bluetooth); }
             }
 
-            SwitchTile {
+            SplitButton {
                 x: 16px;
-                y: 96px;
+                y: 96px + root.upper-gap;
                 width: root.tile-width;
+                commands: root.output-muted ? Icons.speaker-muted : Icons.speaker;
+                text: root.has-output ? root.output-name : "OUTPUT";
+                status: !root.has-output ? "NOT AVAILABLE" : root.output-muted ? "MUTED" : root.output-volume + "%";
+                switch-label: "Output";
+                checked: !root.output-muted;
+                enabled: root.has-output;
+                menu-open: root.menu-open && root.menu == CenterMenu.output;
+                toggled => { root.toggle-output(); }
+                menu-clicked => { root.toggle-menu(CenterMenu.output); }
+            }
+
+            SplitButton {
+                x: 24px + root.tile-width;
+                y: 96px + root.upper-gap;
+                width: root.tile-width;
+                commands: root.input-muted ? Icons.microphone-muted : Icons.microphone;
+                text: root.has-input ? root.input-name : "MICROPHONE";
+                status: !root.has-input ? "NOT AVAILABLE" : root.input-muted ? "MUTED" : root.input-volume + "%";
+                switch-label: "Microphone";
+                checked: !root.input-muted;
+                enabled: root.has-input;
+                menu-open: root.menu-open && root.menu == CenterMenu.microphone;
+                toggled => { root.toggle-input(); }
+                menu-clicked => { root.toggle-menu(CenterMenu.microphone); }
+            }
+
+            SplitButton {
+                x: 16px;
+                y: 150px + root.upper-gap + root.lower-gap;
+                width: root.tile-width;
+                has-menu: false;
                 commands: Icons.moon;
                 text: "NIGHT LIGHT";
                 status: !root.has-night ? "NOT AVAILABLE" : root.night ? "ON" : "OFF";
+                switch-label: self.text;
                 checked: root.night;
                 enabled: root.has-night;
                 toggled => { root.toggle-night(); }
             }
 
-            SwitchTile {
+            SplitButton {
                 x: 24px + root.tile-width;
-                y: 96px;
+                y: 150px + root.upper-gap + root.lower-gap;
                 width: root.tile-width;
+                has-menu: false;
                 commands: root.do-not-disturb ? Icons.bell-muted : Icons.bell;
                 text: "DO NOT DISTURB";
                 status: root.do-not-disturb ? "ON" : "OFF";
+                switch-label: self.text;
                 checked: root.do-not-disturb;
                 toggled => { root.toggle-do-not-disturb(); }
             }
 
             VolumeRow {
                 x: 16px;
-                y: 154px;
+                y: 206px + root.upper-gap + root.lower-gap;
                 width: root.width - 32px;
                 commands: Icons.speaker;
                 muted-commands: Icons.speaker-muted;
@@ -473,7 +546,7 @@ export component ControlCenter inherits Window {
 
             VolumeRow {
                 x: 16px;
-                y: 188px;
+                y: 238px + root.upper-gap + root.lower-gap;
                 width: root.width - 32px;
                 commands: Icons.microphone;
                 muted-commands: Icons.microphone-muted;
@@ -485,26 +558,14 @@ export component ControlCenter inherits Window {
                 toggle-mute => { root.toggle-input(); }
             }
 
-            for name[i] in ["SOUND", "NETWORK", "BLUETOOTH"]: TabButton {
-                private property <CenterTab> tab: i == 0 ? CenterTab.sound : i == 1 ? CenterTab.network : CenterTab.bluetooth;
-
-                // The slanted edges reach into each other.
-                x: 16px + i * (self.width - 7px);
-                y: 228px;
-                width: (root.width - 32px + 14px) / 3;
-                text: name;
-                selected: root.tab == self.tab;
-                clicked => { root.show-tab(self.tab); }
-            }
-
             list := Flickable {
                 x: 16px;
-                y: 266px;
+                y: (root.is-lower ? 148px : 94px);
                 width: root.width - 32px;
-                height: root.height - self.y - 84px;
+                height: max(0px, (root.is-lower ? root.lower-gap : root.upper-gap) - 4px);
                 content-width: self.width;
                 content-height: entries.preferred-height;
-                visible: root.password-for == "";
+                visible: root.password-for == "" && self.height > 0px;
 
                 entries := VerticalLayout {
                     width: list.width;
@@ -518,7 +579,7 @@ export component ControlCenter inherits Window {
             }
 
             // Shows the position while there is more than fits.
-            if list.visible && list.content-height > list.height: Rectangle {
+            if list.visible && root.menu-open && list.content-height > root.menu-height: Rectangle {
                 x: root.width - 9px;
                 y: list.y + (-list.content-y / list.content-height) * list.height;
                 width: 3px;
@@ -540,10 +601,11 @@ export component ControlCenter inherits Window {
                 y: list.y;
                 width: list.width;
                 height: list.height;
+                clip: true;
 
                 BarText {
                     x: 0px;
-                    y: 14px;
+                    y: 10px;
                     height: 18px;
                     text: "PASSWORD FOR";
                     color: Theme.red;
@@ -553,7 +615,7 @@ export component ControlCenter inherits Window {
 
                 BarText {
                     x: 0px;
-                    y: 32px;
+                    y: 28px;
                     width: 100%;
                     height: 26px;
                     text: root.password-for;
@@ -563,7 +625,7 @@ export component ControlCenter inherits Window {
                 }
 
                 Rectangle {
-                    y: 68px;
+                    y: 62px;
                     height: 40px;
                     clip: true;
                     background: Theme.ink;
@@ -589,7 +651,7 @@ export component ControlCenter inherits Window {
 
                 SlantedButton {
                     x: 0px;
-                    y: 122px;
+                    y: 114px;
                     width: 120px;
                     text: "CANCEL";
                     clicked => { root.cancel-password(); }
@@ -597,7 +659,7 @@ export component ControlCenter inherits Window {
 
                 SlantedButton {
                     x: parent.width - self.width;
-                    y: 122px;
+                    y: 114px;
                     width: 120px;
                     text: "CONNECT";
                     enabled: root.can-join;
@@ -607,7 +669,7 @@ export component ControlCenter inherits Window {
 
             BarText {
                 x: 16px;
-                y: root.height - 80px;
+                y: parent.height - 80px;
                 width: root.width - 32px;
                 height: 18px;
                 text: root.problem;
@@ -619,7 +681,7 @@ export component ControlCenter inherits Window {
             for text[i] in ["LOCK", "LOG OUT", "SUSPEND", "RESTART", "SHUT DOWN"]: PowerButton {
                 // Kept clear of the cut corner.
                 x: 20px + i * (self.width - 7px);
-                y: root.height - 58px;
+                y: parent.height - 56px;
                 width: (root.width - 36px + 28px) / 5;
                 text: text;
                 commands: i == 0 ? Icons.lock : i == 1 ? Icons.leave : i == 2 ? Icons.moon : i == 3 ? Icons.restart : Icons.power;
