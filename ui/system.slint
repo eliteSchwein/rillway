@@ -336,7 +336,16 @@ export component SystemWindow inherits Window {
                     if root.gpus.length > 0: VerticalLayout {
                         Heading { text: "GRAPHICS"; }
 
-                        for gpu in root.gpus: VerticalLayout {
+                        for gpu[i] in root.gpus: VerticalLayout {
+                            if i > 0: Rectangle {
+                                height: 13px;
+
+                                Rectangle {
+                                    height: 1px;
+                                    background: Theme.outline;
+                                }
+                            }
+
                             HorizontalLayout {
                                 height: 24px;
                                 spacing: 12px;
