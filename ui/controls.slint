@@ -89,6 +89,23 @@ export component SlantedSlider inherits Rectangle {
     // Stays where it was released until the new value arrives.
     private property <float> shown: root.value;
 
+    // Everything leans at the same angle, one pixel for every two. Positions are where a line
+    // crosses the middle.
+    private property <float> w: self.width / 1px;
+    // Half of the handle's width at its widest.
+    private property <float> reach: 5.5;
+    private property <float> split: root.enabled
+        ? root.reach + round((root.w - 2 * root.reach) * root.shown)
+        : 2 + (root.w - 4) * root.shown;
+    // From the middle of the handle to the bar, including a gap.
+    private property <float> gap: root.enabled ? 4 : 0;
+
+    pure function bar(start: float, end: float) -> string {
+        // Too short to be recognized.
+        return end - start < 1 ? ""
+            : "M " + (start + 2) + " 6 L " + (end + 2) + " 6 L " + (end - 2) + " 14 L " + (start - 2) + " 14 Z";
+    }
+
     height: 20px;
 
     changed value => {
@@ -98,48 +115,37 @@ export component SlantedSlider inherits Rectangle {
     }
 
     Path {
-        y: 6px;
         width: 100%;
-        height: 8px;
-        viewbox-width: self.width / 1px;
-        viewbox-height: 8;
-        commands: "M 4 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 4) + " 8 L 0 8 Z";
+        height: 100%;
+        viewbox-width: root.w;
+        viewbox-height: 20;
+        commands: root.bar(root.split + root.gap, root.w - 2);
         fill: Theme.red-faint;
     }
 
-    Rectangle {
-        x: 0px;
-        y: 6px;
-        width: root.width * root.shown;
-        height: 8px;
-        clip: true;
-
-        Path {
-            x: 0px;
-            width: root.width;
-            height: 8px;
-            viewbox-width: self.width / 1px;
-            viewbox-height: 8;
-            commands: "M 4 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 4) + " 8 L 0 8 Z";
-            fill: root.tint;
-        }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: root.w;
+        viewbox-height: 20;
+        commands: root.bar(2, root.split - root.gap);
+        fill: root.tint;
     }
 
     if root.enabled: Path {
-        x: (root.width - self.width) * root.shown;
-        y: 1px;
-        width: 13px;
-        height: 18px;
-        viewbox-width: 13;
-        viewbox-height: 18;
-        commands: "M 8 0 L 13 0 L 5 18 L 0 18 Z";
+        width: 100%;
+        height: 100%;
+        viewbox-width: root.w;
+        viewbox-height: 20;
+        commands: "M " + (root.split + 1.5) + " 3 L " + (root.split + 5.5) + " 3 L " + (root.split - 1.5) + " 17 L " + (root.split - 5.5) + " 17 Z";
         fill: touch.has-hover || touch.pressed ? Theme.red : Theme.text;
         animate fill { duration: Theme.hover-time; }
     }
 
     touch := ClickArea {
         function follow() {
-            root.shown = clamp(self.mouse-x / self.width, 0, 1);
+            // Keeps the middle of the handle under the pointer.
+            root.shown = clamp((self.mouse-x / 1px - root.reach) / (root.w - 2 * root.reach), 0, 1);
         }
 
         enabled: root.enabled;
