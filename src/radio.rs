@@ -2,11 +2,10 @@
 
 use std::{sync::mpsc::Sender, time::Duration};
 
-use slint::ModelRc;
-
 use crate::{
     RadioWindow, Station, icons,
     media::{Artwork, Media, Players, Repeat, Request},
+    models,
     tray::Icon,
 };
 
@@ -84,7 +83,7 @@ pub(crate) fn show(radio: &RadioWindow, players: &Players) {
     if let Some(station) = stations.get(players.selected) {
         radio.set_station(station.clone());
     }
-    radio.set_stations(ModelRc::from(stations.as_slice()));
+    radio.set_stations(models::update(radio.get_stations(), stations));
 
     radio.set_artist(match (media.artist.as_str(), media.album.as_str()) {
         (artist, "") => artist.into(),

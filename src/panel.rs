@@ -445,6 +445,24 @@ impl Ui {
                 }
             }
         });
+        center.on_set_row_volume({
+            let events = events.clone();
+            move |row, share| {
+                if let Ok(row) = usize::try_from(row) {
+                    let percent = (share * 100.0).round() as i32;
+                    let event = CenterEvent::SetRowVolume(row, percent);
+                    emit(&events, UiEvent::Center(event));
+                }
+            }
+        });
+        center.on_toggle_row_mute({
+            let events = events.clone();
+            move |row| {
+                if let Ok(row) = usize::try_from(row) {
+                    emit(&events, UiEvent::Center(CenterEvent::ToggleRowMute(row)));
+                }
+            }
+        });
         center.on_toggle_wifi(on_click(CenterEvent::ToggleWifi));
         center.on_toggle_bluetooth(on_click(CenterEvent::ToggleBluetooth));
         center.on_toggle_night(on_click(CenterEvent::ToggleNight));
@@ -2581,15 +2599,49 @@ mod tests {
         // The animation starts with the first frame.
         render(window, width, height);
         settle(window);
-        assert_eq!(clicked(200.0, 168.0), None, "already in use");
-        assert_eq!(clicked(200.0, 209.0), center(CenterEvent::ClickRow(1)));
+        assert_eq!(clicked(200.0, 160.0), None, "already in use");
+        assert_eq!(clicked(200.0, 220.0), center(CenterEvent::ClickRow(1)));
+        // The middle of the slider and the symbol of the second device.
+        let middle = 16.0 + 10.0 + 36.0 + (400.0 - 92.0) / 2.0;
+        assert_eq!(
+            clicked(middle, 248.0),
+            center(CenterEvent::SetRowVolume(1, 50))
+        );
+        assert_eq!(clicked(39.0, 248.0), center(CenterEvent::ToggleRowMute(1)));
+        // Updates in between do not end a drag, even if it leaves the slider.
+        let move_to = |x, y| {
+            window.dispatch_event(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(x, y),
+            });
+        };
+        let button = PointerEventButton::Left;
+        move_to(middle, 248.0);
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: LogicalPosition::new(middle, 248.0),
+            button,
+        });
+        let mut state = center_ui::tests::state();
+        state.outputs[1].percent = 77;
+        view.update(state);
+        view.show(&ui.center);
+        render(window, width, height);
+        move_to(middle + 30.8, 290.0);
+        assert_eq!(
+            events.try_iter().last(),
+            center(CenterEvent::SetRowVolume(1, 60))
+        );
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: LogicalPosition::new(middle + 30.8, 290.0),
+            button,
+        });
+        events.try_iter().for_each(drop);
         assert_eq!(clicked(230.0, 500.0), Some(UiEvent::ClosePopup));
         assert_eq!(
-            clicked(35.0, 174.0 + 88.0),
+            clicked(35.0, 174.0 + 124.0),
             center(CenterEvent::ToggleNight)
         );
 
-        let y = 354.0 + 88.0 - 36.0;
+        let y = 354.0 + 124.0 - 36.0;
         assert_eq!(
             clicked(60.0, y),
             center(CenterEvent::Power(PowerAction::Lock))

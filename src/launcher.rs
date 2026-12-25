@@ -10,13 +10,14 @@ use std::{
     thread,
 };
 
-use slint::{Image, ModelRc};
+use slint::Image;
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::{
     AppLauncher, LauncherRow,
     apps::desktop_entries,
     icons::{self, IconFinder, data_directories},
+    models,
     tray::Icon,
 };
 
@@ -536,7 +537,7 @@ impl Launcher {
                 }
             })
             .collect();
-        window.set_rows(ModelRc::from(rows.as_slice()));
+        window.set_rows(models::update(window.get_rows(), rows));
         window.set_query(self.query.as_str().into());
         window.set_found(i32::try_from(self.results.len()).unwrap_or(i32::MAX));
         window.set_first_visible(i32::try_from(self.first_visible).unwrap_or(i32::MAX));

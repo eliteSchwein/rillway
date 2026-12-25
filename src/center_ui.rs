@@ -1,12 +1,11 @@
 //! Shows the control center and translates clicks into requests.
 
-use slint::ModelRc;
-
 use crate::{
     CenterMenu, CenterRow, ControlCenter, RowKind,
     bluetooth::{self, Bluetooth},
     center::{AudioDevice, Direction, PowerAction, Request, State},
     launcher::Key,
+    models,
     network::{Link, Network, Secret, Security, Wireless},
 };
 
@@ -26,6 +25,9 @@ pub(crate) enum Event {
     ToggleNight,
     SetVolume(Direction, i32),
     ToggleMute(Direction),
+    /// Contain the position of a sound device in the list.
+    SetRowVolume(usize, i32),
+    ToggleRowMute(usize),
     Power(PowerAction),
     Join,
     CancelPassword,
@@ -91,8 +93,22 @@ impl CenterView {
                 Some(Request::Bluetooth(command))
             }
             Event::ToggleNight => Some(Request::SetNight(!self.state.night?)),
-            Event::SetVolume(direction, percent) => Some(Request::SetVolume(direction, percent)),
-            Event::ToggleMute(direction) => Some(Request::ToggleMute(direction)),
+            Event::SetVolume(direction, percent) => {
+                let id = self.state.device(direction)?.id.clone();
+                Some(Request::SetVolume(direction, id, percent))
+            }
+            Event::ToggleMute(direction) => {
+                let id = self.state.device(direction)?.id.clone();
+                Some(Request::ToggleMute(direction, id))
+            }
+            Event::SetRowVolume(row, percent) => {
+                let (direction, id) = self.audio_device(row)?;
+                Some(Request::SetVolume(direction, id, percent))
+            }
+            Event::ToggleRowMute(row) => {
+                let (direction, id) = self.audio_device(row)?;
+                Some(Request::ToggleMute(direction, id))
+            }
             Event::Power(action) => Some(Request::Power(action)),
             Event::Join => self.join(),
             Event::CancelPassword => {
@@ -100,6 +116,16 @@ impl CenterView {
                 None
             }
         }
+    }
+
+    fn audio_device(&self, row: usize) -> Option<(Direction, String)> {
+        let direction = match self.menu {
+            CenterMenu::Output => Direction::Output,
+            CenterMenu::Microphone => Direction::Input,
+            CenterMenu::Network | CenterMenu::Bluetooth => return None,
+        };
+        let device = self.state.devices(direction).get(row)?;
+        Some((direction, device.id.clone()))
     }
 
     fn join(&mut self) -> Option<Request> {
@@ -133,7 +159,7 @@ impl CenterView {
             .into_iter()
             .unzip::<CenterRow, Target, Vec<_>, Vec<_>>();
         self.targets = targets;
-        center.set_rows(ModelRc::from(rows.as_slice()));
+        center.set_rows(models::update(center.get_rows(), rows));
         center.set_menu(self.menu);
         center.set_menu_open(self.is_menu_open);
         center.set_empty_text(
@@ -257,6 +283,9 @@ fn audio_rows(
                 detail: detail.into(),
                 active: device.is_default,
                 clickable: !device.is_default,
+                has_volume: true,
+                volume: device.percent,
+                muted: device.is_muted,
                 ..CenterRow::default()
             };
             let target = if device.is_default {
@@ -344,6 +373,7 @@ fn network_rows(network: Option<&Network>) -> Vec<(CenterRow, Target)> {
             active: wireless.link == Link::On,
             busy: wireless.link == Link::Changing,
             clickable: target != Target::Nothing,
+            ..CenterRow::default()
         };
         rows.push((row, target));
     }
@@ -398,6 +428,7 @@ fn bluetooth_rows(state: &State) -> Vec<(CenterRow, Target)> {
             active: device.is_connected,
             busy: is_busy,
             clickable: !is_busy,
+            ..CenterRow::default()
         };
         let target = if is_busy {
             Target::Nothing
@@ -491,6 +522,20 @@ pub(crate) mod tests {
             Some(Request::UseDevice(Direction::Output, "b".into()))
         );
         assert_eq!(sound.handle(Event::ClickRow(99)), None);
+        // Also works for devices that are not in use.
+        assert_eq!(
+            sound.handle(Event::SetRowVolume(1, 30)),
+            Some(Request::SetVolume(Direction::Output, "b".into(), 30))
+        );
+        assert_eq!(
+            sound.handle(Event::ToggleRowMute(0)),
+            Some(Request::ToggleMute(Direction::Output, "a".into()))
+        );
+        assert_eq!(sound.handle(Event::SetRowVolume(2, 30)), None);
+        assert_eq!(
+            sound.handle(Event::SetVolume(Direction::Input, 20)),
+            Some(Request::SetVolume(Direction::Input, "c".into(), 20))
+        );
         assert_eq!(
             split_description("HD Audio Stereo (HDMI) [U27G3X]"),
             ("U27G3X", "HD Audio Stereo (HDMI)")

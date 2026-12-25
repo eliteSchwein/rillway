@@ -1,6 +1,6 @@
 import { BarText, ClickArea, Icon, Icons, Theme } from "common.slint";
 import { PopupFrame, Unfold } from "popup.slint";
-import { SlantedButton, SlantedSlider } from "controls.slint";
+import { Glow, SlantedButton, SlantedSlider } from "controls.slint";
 
 // The buttons that have a menu.
 export enum CenterMenu { network, bluetooth, output, microphone }
@@ -16,6 +16,10 @@ export struct CenterRow {
     active: bool,
     busy: bool,
     clickable: bool,
+    // Sound devices have their own slider.
+    has-volume: bool,
+    volume: int,
+    muted: bool,
 }
 
 // The block with the symbol switches something, the rest opens its menu.
@@ -33,53 +37,74 @@ component SplitButton inherits Rectangle {
     callback toggled;
     callback menu-clicked;
 
-    private property <length> block: 50px;
+    private property <bool> lit: root.checked && root.enabled;
+    // Without a menu, both parts react together.
     private property <bool> switch-hovered: (switch-touch.has-hover && switch-touch.enabled)
         || (!root.has-menu && body-touch.has-hover && body-touch.enabled);
-    private property <bool> body-hovered: root.has-menu && body-touch.has-hover;
-    private property <float> w: self.width / 1px - 1;
+    private property <bool> body-hovered: (body-touch.has-hover && body-touch.enabled)
+        || (!root.has-menu && switch-touch.has-hover && switch-touch.enabled);
+    private property <length> text-width: root.width - 58px - (root.has-menu ? 28px : 10px);
 
     height: 48px;
     opacity: root.enabled || root.has-menu ? 1 : 0.4;
 
-    // The body, which reaches below the slanted edge of the block.
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: root.w;
-        viewbox-height: 47;
-        commands: "M 0 0 L " + root.w + " 0 L " + root.w + " 35 L " + (root.w - 12) + " 47 L 0 47 Z";
-        fill: root.menu-open || root.body-hovered ? Theme.red-faint : Theme.ink;
-        stroke: root.menu-open || root.body-hovered ? Theme.red : Theme.outline;
-        stroke-width: 1px;
-        animate fill { duration: Theme.hover-time; }
-    }
-
+    // The block. It only gets brighter under the pointer, so that its color always tells
+    // whether it is on.
     Path {
         x: 0px;
-        width: root.block;
+        width: 48px;
         height: 100%;
-        viewbox-width: 50;
-        viewbox-height: 48;
-        commands: "M 0 0 L 50 0 L 40 48 L 0 48 Z";
-        fill: root.switch-hovered ? Theme.red
-            : root.checked && root.enabled ? Theme.cyan
-            : Theme.outline.with-alpha(70%);
-        animate fill { duration: Theme.hover-time; }
+        viewbox-width: 47;
+        viewbox-height: 47;
+        commands: "M 8 0 L 47 0 L 37 47 L 0 47 L 0 8 Z";
+        fill: root.lit ? (root.switch-hovered ? #b9fbff : Theme.cyan)
+            : root.switch-hovered ? Theme.red-faint
+            : Theme.ink;
+        stroke: root.lit ? Theme.cyan : root.switch-hovered ? Theme.red : Theme.red-muted;
+        stroke-width: 1px;
+        animate fill, stroke { duration: Theme.hover-time; }
     }
 
     Icon {
-        x: 12px;
+        x: 11px;
         width: 21px;
         commands: root.commands;
-        stroke: root.switch-hovered || (root.checked && root.enabled) ? Theme.ink : Theme.text-muted;
+        stroke: root.lit ? Theme.ink : root.switch-hovered ? Theme.text : Theme.text-muted;
         stroke-width: 2px;
     }
 
+    // The body, a separate piece with a slanted gap in between.
+    body := Rectangle {
+        private property <float> w: self.width / 1px - 1;
+        private property <string> outline: "M 10 0 L " + self.w + " 0 L " + self.w + " 35 L " + (self.w - 12) + " 47 L 0 47 Z";
+
+        x: 41px;
+        width: root.width - self.x;
+
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: body.w;
+            viewbox-height: 47;
+            commands: body.outline;
+            fill: root.menu-open ? Theme.red-faint : Theme.ink;
+            stroke: root.menu-open ? Theme.red : root.body-hovered ? Theme.red-muted : Theme.outline;
+            stroke-width: 1px;
+            animate fill, stroke { duration: Theme.hover-time; }
+        }
+
+        Glow {
+            hovered: root.body-hovered;
+            pointer: body-touch.mouse-x - body.x;
+            outline: body.outline;
+            line-end: self.width - 12px;
+        }
+    }
+
     BarText {
-        x: root.block + 6px;
+        x: 58px;
         y: 5px;
-        width: root.width - self.x - (root.has-menu ? 28px : 10px);
+        width: root.text-width;
         height: 20px;
         text: root.text;
         overflow: elide;
@@ -88,13 +113,13 @@ component SplitButton inherits Rectangle {
     }
 
     BarText {
-        x: root.block + 6px;
+        x: 58px;
         y: 24px;
-        width: root.width - self.x - (root.has-menu ? 28px : 10px);
+        width: root.text-width;
         height: 16px;
         text: root.status;
         overflow: elide;
-        color: root.checked && root.enabled ? Theme.cyan : Theme.text-muted;
+        color: root.lit ? Theme.cyan : Theme.text-muted;
         font-size: 13px;
     }
 
@@ -106,7 +131,7 @@ component SplitButton inherits Rectangle {
         viewbox-width: 11;
         viewbox-height: 7;
         commands: root.menu-open ? "M 1 6 L 5.5 1.5 L 10 6" : "M 1 1 L 5.5 5.5 L 10 1";
-        stroke: root.menu-open || root.body-hovered ? Theme.red : Theme.text-muted;
+        stroke: root.menu-open ? Theme.red : root.body-hovered ? Theme.text : Theme.text-muted;
         stroke-width: 2px;
     }
 
@@ -124,7 +149,7 @@ component SplitButton inherits Rectangle {
 
     switch-touch := ClickArea {
         x: 0px;
-        width: root.block - 4px;
+        width: 43px;
         enabled: root.enabled;
         accessible-role: switch;
         accessible-label: root.switch-label;
@@ -140,6 +165,8 @@ component VolumeRow inherits Rectangle {
     in property <int> volume;
     in property <bool> muted;
     in property <bool> available;
+    // For devices that are not in use.
+    in property <bool> dimmed;
     callback changed-to(float);
     callback toggle-mute;
 
@@ -167,7 +194,7 @@ component VolumeRow inherits Rectangle {
         width: root.width - self.x - 56px;
         value: root.available ? min(1, root.volume / 100) : 0;
         enabled: root.available;
-        tint: root.muted ? Theme.red-muted : Theme.cyan;
+        tint: root.muted ? Theme.red-muted : root.dimmed ? Theme.cyan.darker(1) : Theme.cyan;
         label: root.label;
         live: true;
         moved(value) => { root.changed-to(value); }
@@ -179,7 +206,7 @@ component VolumeRow inherits Rectangle {
         height: 100%;
         horizontal-alignment: right;
         text: !root.available ? "—" : root.muted ? "MUTE" : root.volume + "%";
-        color: root.muted ? Theme.red : Theme.cyan;
+        color: root.muted ? Theme.red : root.dimmed ? Theme.text-muted : Theme.cyan;
         font-size: 16px;
     }
 }
@@ -187,11 +214,17 @@ component VolumeRow inherits Rectangle {
 component ListRow inherits Rectangle {
     in property <CenterRow> entry;
     callback clicked;
+    callback changed-to(float);
+    callback toggle-mute;
 
     private property <bool> is-heading: root.entry.kind == RowKind.heading;
-    private property <bool> hovered: touch.has-hover && touch.enabled;
+    private property <float> w: self.width / 1px - 1;
+    // Without the space below it.
+    private property <length> plate-height: root.is-heading ? 22px : root.entry.has-volume ? 56px : 38px;
+    private property <float> h: root.plate-height / 1px - 1;
+    private property <string> outline: "M 0 0 L " + root.w + " 0 L " + root.w + " " + (root.h - 12) + " L " + (root.w - 12) + " " + root.h + " L 0 " + root.h + " Z";
 
-    height: root.is-heading ? 22px : 42px;
+    height: root.plate-height + (root.is-heading ? 0px : 4px);
 
     if root.is-heading: HorizontalLayout {
         spacing: 8px;
@@ -216,34 +249,53 @@ component ListRow inherits Rectangle {
 
     if !root.is-heading: Rectangle {
         y: 0px;
-        height: 38px;
+        height: root.plate-height;
 
         Path {
             width: 100%;
             height: 100%;
-            viewbox-width: self.width / 1px - 1;
-            viewbox-height: 37;
-            commands: "M 0 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 1) + " 25 L " + (self.width / 1px - 13) + " 37 L 0 37 Z";
+            viewbox-width: root.w;
+            viewbox-height: root.h;
+            commands: root.outline;
             fill: root.entry.active ? Theme.cyan.transparentize(0.85) : Theme.ink;
-            stroke: root.hovered ? Theme.red : root.entry.active ? Theme.cyan : Theme.outline;
+            stroke: root.entry.active ? Theme.cyan : touch.has-hover && touch.enabled ? Theme.red-muted : Theme.outline;
             stroke-width: 1px;
+            animate stroke { duration: Theme.hover-time; }
         }
 
-        // Sweeps in from the left.
-        Rectangle {
-            x: 0px;
-            width: root.hovered ? parent.width : root.entry.active ? 4px : 0px;
-            height: 100%;
-            background: root.hovered ? Theme.red.with-alpha(16%) : Theme.cyan;
-            animate width { duration: Theme.hover-time * 1.4; easing: ease-out; }
+        Glow {
+            hovered: touch.has-hover && touch.enabled;
+            pointer: touch.mouse-x;
+            outline: root.outline;
+            line-end: self.width - 12px;
+            // Keeps the slider visible.
+            intensity: root.entry.has-volume ? 0.2 : 0.42;
         }
+
+        if root.entry.active: Rectangle {
+            x: 0px;
+            width: 4px;
+            height: 100%;
+            background: Theme.cyan;
+        }
+    }
+
+    touch := ClickArea {
+        y: 0px;
+        height: root.plate-height;
+        enabled: root.entry.clickable;
+        accessible-label: root.entry.name;
+        clicked => { root.clicked(); }
+    }
+
+    if !root.is-heading && !root.entry.has-volume: Rectangle {
+        y: 0px;
+        height: root.plate-height;
 
         Icon {
             x: 14px;
             width: 18px;
-            commands: root.entry.kind == RowKind.output ? Icons.speaker
-                : root.entry.kind == RowKind.microphone ? Icons.microphone
-                : root.entry.kind == RowKind.ethernet ? Icons.ethernet
+            commands: root.entry.kind == RowKind.ethernet ? Icons.ethernet
                 : root.entry.kind == RowKind.wifi ? Icons.wifi
                 : root.entry.kind == RowKind.vpn ? Icons.lock
                 : Icons.bluetooth;
@@ -284,12 +336,50 @@ component ListRow inherits Rectangle {
         }
     }
 
-    touch := ClickArea {
+    // A sound device. Its volume can be changed without using it.
+    if root.entry.has-volume: Rectangle {
         y: 0px;
-        height: 38px;
-        enabled: root.entry.clickable;
-        accessible-label: root.entry.name;
-        clicked => { root.clicked(); }
+        height: root.plate-height;
+
+        HorizontalLayout {
+            y: 5px;
+            height: 20px;
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 10px;
+
+            BarText {
+                text: root.entry.name;
+                overflow: elide;
+                color: Theme.text;
+                font-size: 16px;
+            }
+
+            BarText {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.entry.detail;
+                overflow: elide;
+                horizontal-alignment: right;
+                color: Theme.text-muted;
+                font-size: 12px;
+            }
+        }
+
+        VolumeRow {
+            x: 10px;
+            y: 26px;
+            width: root.width - 28px;
+            commands: root.entry.kind == RowKind.output ? Icons.speaker : Icons.microphone;
+            muted-commands: root.entry.kind == RowKind.output ? Icons.speaker-muted : Icons.microphone-muted;
+            label: root.entry.name + " volume";
+            volume: root.entry.volume;
+            muted: root.entry.muted;
+            available: true;
+            dimmed: !root.entry.active;
+            changed-to(value) => { root.changed-to(value); }
+            toggle-mute => { root.toggle-mute(); }
+        }
     }
 }
 
@@ -300,20 +390,29 @@ component PowerButton inherits Rectangle {
     in property <bool> armed;
     callback clicked;
 
-    private property <color> tint: root.armed || touch.has-hover ? Theme.ink : Theme.text;
+    private property <color> tint: root.armed ? Theme.ink : Theme.text;
+    private property <float> w: self.width / 1px - 1;
+    private property <string> outline: "M 12 0 L " + root.w + " 0 L " + (root.w - 12) + " 41 L 0 41 Z";
 
     height: 42px;
 
     Path {
         width: 100%;
         height: 100%;
-        viewbox-width: self.width / 1px - 1;
+        viewbox-width: root.w;
         viewbox-height: 41;
-        commands: "M 12 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 13) + " 41 L 0 41 Z";
-        fill: root.armed ? Theme.yellow : touch.has-hover ? Theme.red : Theme.ink;
-        stroke: root.armed ? Theme.yellow : Theme.red-muted;
+        commands: root.outline;
+        fill: root.armed ? Theme.yellow : Theme.ink;
+        stroke: root.armed ? Theme.yellow : touch.has-hover ? Theme.red : Theme.red-muted;
         stroke-width: 1px;
-        animate fill { duration: Theme.hover-time; }
+        animate fill, stroke { duration: Theme.hover-time; }
+    }
+
+    Glow {
+        hovered: touch.has-hover && !root.armed;
+        pointer: touch.mouse-x;
+        outline: root.outline;
+        line-end: self.width - 12px;
     }
 
     Icon {
@@ -375,6 +474,9 @@ export component ControlCenter inherits Window {
     // A click below the frame.
     callback dismissed;
     callback row-clicked(int);
+    // Receive the row, and the new volume.
+    callback set-row-volume(int, float);
+    callback toggle-row-mute(int);
     callback toggle-wifi;
     callback toggle-bluetooth;
     callback toggle-night;
@@ -565,6 +667,8 @@ export component ControlCenter inherits Window {
                 height: max(0px, (root.is-lower ? root.lower-gap : root.upper-gap) - 4px);
                 content-width: self.width;
                 content-height: entries.preferred-height;
+                // Dragging moves the sliders. The wheel still scrolls.
+                interactive: false;
                 visible: root.password-for == "" && self.height > 0px;
 
                 entries := VerticalLayout {
@@ -574,6 +678,8 @@ export component ControlCenter inherits Window {
                     for entry[i] in root.rows: ListRow {
                         entry: entry;
                         clicked => { root.row-clicked(i); }
+                        changed-to(value) => { root.set-row-volume(i, value); }
+                        toggle-mute => { root.toggle-row-mute(i); }
                     }
                 }
             }

@@ -12,6 +12,7 @@ mod icons;
 mod ipc;
 mod launcher;
 mod media;
+mod models;
 mod network;
 mod notifications;
 mod panel;

@@ -119,3 +119,55 @@ export component SlantedSlider inherits Rectangle {
         clicked => { root.moved(root.shown); }
     }
 }
+
+// Light that spreads from the pointer, as in the bar.
+export component Glow inherits Rectangle {
+    in property <bool> hovered;
+    // The horizontal position of the pointer.
+    in property <length> pointer;
+    // The shape to fill, drawn on a grid of one pixel less than the size.
+    in property <string> outline;
+    // Where its bottom edge starts and ends.
+    in property <length> line-start;
+    in property <length> line-end: root.width;
+    in property <color> accent: Theme.red;
+    // The opacity at the bottom.
+    in property <float> intensity: 0.42;
+
+    private property <float> strength: root.hovered ? root.intensity : 0;
+    private property <float> spread: root.hovered ? 1 : 0;
+    private property <length> origin;
+
+    animate strength { duration: Theme.hover-time; }
+    animate spread { duration: Theme.hover-time * 1.5; easing: ease-out; }
+
+    changed hovered => {
+        if self.hovered {
+            self.origin = clamp(self.pointer, 0px, self.width);
+        }
+    }
+
+    lit := Rectangle {
+        x: root.origin * (1 - root.spread);
+        width: root.width * root.spread;
+        clip: true;
+
+        Path {
+            x: -lit.x;
+            width: root.width;
+            height: 100%;
+            viewbox-width: root.width / 1px - 1;
+            viewbox-height: root.height / 1px - 1;
+            commands: root.outline;
+            fill: @linear-gradient(180deg, root.accent.with-alpha(0.15 * root.strength) 0%, root.accent.with-alpha(root.strength) 100%);
+        }
+
+        Rectangle {
+            x: root.line-start - lit.x;
+            y: root.height - 2px;
+            width: root.line-end - root.line-start;
+            height: 2px;
+            background: root.accent;
+        }
+    }
+}

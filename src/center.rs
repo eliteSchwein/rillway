@@ -74,10 +74,9 @@ pub(crate) enum PowerAction {
 pub(crate) enum Request {
     /// Whether the control center is open.
     Watch(bool),
-    /// In percent, for the device in use.
-    SetVolume(Direction, i32),
-    ToggleMute(Direction),
-    /// Contains the id of the device to use.
+    /// All of these contain the id of the device. The volume is in percent.
+    SetVolume(Direction, String, i32),
+    ToggleMute(Direction, String),
     UseDevice(Direction, String),
     Network(network::Command),
     Bluetooth(bluetooth::Command),
@@ -99,12 +98,17 @@ struct PulseDevice {
 }
 
 impl State {
-    pub(crate) fn device(&self, direction: Direction) -> Option<&AudioDevice> {
-        let devices = match direction {
+    pub(crate) fn devices(&self, direction: Direction) -> &[AudioDevice] {
+        match direction {
             Direction::Output => &self.outputs,
             Direction::Input => &self.inputs,
-        };
-        devices.iter().find(|device| device.is_default)
+        }
+    }
+
+    /// The device in use.
+    pub(crate) fn device(&self, direction: Direction) -> Option<&AudioDevice> {
+        let mut devices = self.devices(direction).iter();
+        devices.find(|device| device.is_default)
     }
 }
 
@@ -190,12 +194,10 @@ impl Service {
         }
         let result = match request {
             Request::Watch(_) => Ok(()),
-            Request::SetVolume(direction, percent) => self.set_volume(direction, percent),
-            Request::ToggleMute(direction) => pactl(&[
-                &format!("set-{}-mute", kind(direction)),
-                &default(direction),
-                "toggle",
-            ]),
+            Request::SetVolume(direction, id, percent) => self.set_volume(direction, &id, percent),
+            Request::ToggleMute(direction, id) => {
+                pactl(&[&format!("set-{}-mute", kind(direction)), &id, "toggle"])
+            }
             Request::UseDevice(direction, id) => {
                 pactl(&[&format!("set-default-{}", kind(direction)), &id])
             }
@@ -234,16 +236,13 @@ impl Service {
     }
 
     /// Also makes it audible again.
-    fn set_volume(&self, direction: Direction, percent: i32) -> io::Result<()> {
-        let (kind, device) = (kind(direction), default(direction));
+    fn set_volume(&self, direction: Direction, id: &str, percent: i32) -> io::Result<()> {
+        let kind = kind(direction);
         let percent = format!("{}%", percent.clamp(0, 100));
-        pactl(&[&format!("set-{kind}-volume"), &device, &percent])?;
-        if self
-            .state
-            .device(direction)
-            .is_some_and(|device| device.is_muted)
-        {
-            pactl(&[&format!("set-{kind}-mute"), &device, "0"])?;
+        pactl(&[&format!("set-{kind}-volume"), id, &percent])?;
+        let mut devices = self.state.devices(direction).iter();
+        if devices.any(|device| device.id == id && device.is_muted) {
+            pactl(&[&format!("set-{kind}-mute"), id, "0"])?;
         }
         Ok(())
     }
@@ -275,9 +274,11 @@ impl Service {
 fn skip_outdated(requests: Vec<Request>) -> Vec<Request> {
     let mut kept: Vec<Request> = Vec::with_capacity(requests.len());
     for request in requests {
-        if let (Some(Request::SetVolume(previous, _)), Request::SetVolume(next, _)) =
-            (kept.last(), &request)
-            && previous == next
+        if let (
+            Some(Request::SetVolume(old_direction, old_id, _)),
+            Request::SetVolume(direction, id, _),
+        ) = (kept.last(), &request)
+            && (old_direction, old_id) == (direction, id)
         {
             kept.pop();
         }
@@ -291,11 +292,6 @@ fn kind(direction: Direction) -> &'static str {
         Direction::Output => "sink",
         Direction::Input => "source",
     }
-}
-
-/// The name that stands for the device in use.
-fn default(direction: Direction) -> String {
-    format!("@DEFAULT_{}@", kind(direction).to_uppercase())
 }
 
 fn audio_devices(list: &str, default: &str) -> Vec<AudioDevice> {
@@ -403,20 +399,20 @@ mod tests {
 
     #[test]
     fn only_the_last_position_of_a_slider_is_used() {
-        let volume = |percent| Request::SetVolume(Direction::Output, percent);
-        let mute = Request::ToggleMute(Direction::Output);
-        let microphone = Request::SetVolume(Direction::Input, 5);
+        let volume = |percent| Request::SetVolume(Direction::Output, "a".into(), percent);
+        let mute = Request::ToggleMute(Direction::Output, "a".into());
+        let other = Request::SetVolume(Direction::Output, "b".into(), 5);
         assert_eq!(
             skip_outdated(vec![
                 volume(1),
                 volume(2),
                 mute.clone(),
                 volume(3),
-                microphone.clone(),
+                other.clone(),
                 volume(4),
                 volume(5),
             ]),
-            [volume(2), mute, volume(3), microphone, volume(5)]
+            [volume(2), mute, volume(3), other, volume(5)]
         );
     }
 }
