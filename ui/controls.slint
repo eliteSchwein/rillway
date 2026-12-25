@@ -31,8 +31,6 @@ export component Sweep inherits Rectangle {
 export component SlantedButton inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
-    // For the current one of several choices.
-    in property <bool> active;
     callback clicked;
 
     private property <bool> hovered: touch.has-hover && root.enabled;
@@ -49,8 +47,8 @@ export component SlantedButton inherits Rectangle {
         viewbox-width: root.w;
         viewbox-height: 21;
         commands: root.outline;
-        fill: root.active ? Theme.cyan.transparentize(0.85) : Theme.ink;
-        stroke: root.hovered ? Theme.red : root.active ? Theme.cyan : Theme.red-muted;
+        fill: Theme.ink;
+        stroke: root.hovered ? Theme.red : Theme.red-muted;
         stroke-width: 1px;
     }
 
@@ -65,7 +63,7 @@ export component SlantedButton inherits Rectangle {
         horizontal-alignment: center;
         overflow: elide;
         text: root.text;
-        color: root.hovered ? Theme.ink : root.active ? Theme.cyan : Theme.text;
+        color: root.hovered ? Theme.ink : Theme.text;
         animate color { duration: Theme.hover-time; }
         font-size: 13px;
         letter-spacing: 1px;
@@ -117,6 +115,8 @@ export component SlantedSlider inherits Rectangle {
     in property <string> label;
     // Reports every step instead of only the final value.
     in property <bool> live;
+    // Only stops at the ends of this many equal parts, or anywhere if zero.
+    in property <int> steps;
     callback moved(float);
 
     // Stays where it was released until the new value arrives.
@@ -132,6 +132,10 @@ export component SlantedSlider inherits Rectangle {
         : 2 + (root.w - 4) * root.shown;
     // From the middle of the handle to the bar, including a gap.
     private property <float> gap: root.enabled ? 4 : 0;
+
+    pure function snap(value: float) -> float {
+        return root.steps > 0 ? round(value * root.steps) / root.steps : value;
+    }
 
     pure function bar(start: float, end: float) -> string {
         // Too short to be recognized.
@@ -178,7 +182,7 @@ export component SlantedSlider inherits Rectangle {
     touch := ClickArea {
         function follow() {
             // Keeps the middle of the handle under the pointer.
-            root.shown = clamp((self.mouse-x / 1px - root.reach) / (root.w - 2 * root.reach), 0, 1);
+            root.shown = root.snap(clamp((self.mouse-x / 1px - root.reach) / (root.w - 2 * root.reach), 0, 1));
         }
 
         enabled: root.enabled;

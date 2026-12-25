@@ -2796,12 +2796,26 @@ mod tests {
         assert!(with_profiles > with_gpus);
         let (requests, selected) = mpsc::channel();
         monitor_ui::connect(&ui.system, &requests);
-        // Below the title and the heading.
-        click(window, 330.0, 74.0);
+        let click_profile = |x, y| {
+            click(window, x, y);
+            selected.try_iter().collect::<Vec<_>>()
+        };
+        // The slider is below the title and the heading, and has two stops here.
         assert_eq!(
-            selected.try_iter().collect::<Vec<_>>(),
+            click_profile(330.0, 70.0),
             [Request::SelectProfile(PowerProfile::Performance)]
         );
+        assert_eq!(click_profile(440.0, 70.0), []);
+        // The names are below it.
+        assert_eq!(
+            click_profile(30.0, 88.0),
+            [Request::SelectProfile(PowerProfile::Balanced)]
+        );
+        click_profile(330.0, 70.0);
+        assert_eq!(ui.system.get_profile(), 1);
+        // Shows the actual one if it could not be changed.
+        shown(&report);
+        assert_eq!(ui.system.get_profile(), 0);
         assert_eq!(events.try_iter().count(), 0);
         click(window, 200.0, height as f32 - 10.0);
         assert_eq!(events.try_iter().collect::<Vec<_>>(), [UiEvent::ClosePopup]);

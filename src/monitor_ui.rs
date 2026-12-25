@@ -62,7 +62,11 @@ pub(crate) fn show_status(window: &SystemWindow, status: &Status) {
 
 pub(crate) fn show(window: &SystemWindow, report: &Report, snapshot: &Snapshot) {
     if let Some(power) = &report.power {
-        window.set_profile(power.active);
+        let position = power
+            .available
+            .iter()
+            .position(|profile| *profile == power.active);
+        window.set_profile(position.unwrap_or_default() as i32);
         let reason = power.degraded.as_deref().map(describe_degraded);
         window.set_slowed_down(reason.unwrap_or_default().into());
     }
