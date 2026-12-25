@@ -496,9 +496,6 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         .handle()
         .insert_source(notification_source, |event, _, panel: &mut Panel| {
             if let ChannelEvent::Msg(update) = event {
-                if let notifications::Update::Service { do_not_disturb, .. } = update {
-                    panel.do_not_disturb = do_not_disturb;
-                }
                 let scales = panel.bars.iter().map(|bar| bar.surface.scale);
                 panel.history.apply(update, scales.max().unwrap_or(1));
                 panel.show_notifications();
@@ -1245,9 +1242,8 @@ impl Panel {
                     self.announce_dismissed(keys);
                 }
                 UiEvent::ToggleDoNotDisturb => {
-                    self.request_notifications(notifications::Request::SetDoNotDisturb(
-                        !self.do_not_disturb,
-                    ));
+                    self.do_not_disturb = !self.do_not_disturb;
+                    self.show_notifications();
                 }
                 UiEvent::MenuBack => {
                     if let Some(menu) = &mut self.menu {
@@ -2137,13 +2133,7 @@ mod tests {
         assert_eq!(clicked_at(340.0), [open(), action(1), open()]);
 
         // Nothing is offered that the service would not carry out.
-        history.apply(
-            notifications::Update::Service {
-                do_not_disturb: false,
-                invokable: None,
-            },
-            1,
-        );
+        history.apply(notifications::Update::Invokable(None), 1);
         history.show(&ui.notifications);
         assert_eq!(clicked_at(160.0), []);
         Ok(())

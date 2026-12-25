@@ -39,18 +39,11 @@ If another shell already provides the tray service (`org.kde.StatusNotifierWatch
 
 The bell between the menu icon and the desktops shows the number of notifications on outputs at least 900 pixels wide and lights up for new ones. Click it to open the notification center, which keeps the last 50 until Rillway stops. Critical ones are marked in yellow.
 
-The `DND` switch turns on "do not disturb". While DankMaterialShell is running, this switches its setting, which silences its popups. Rillway keeps collecting notifications either way.
+The `DND` switch turns on "do not disturb". Rillway keeps collecting notifications, and the bell is red and crossed out. It is off again after a restart.
 
-If another shell already provides the notification service (`org.freedesktop.Notifications`), Rillway reads along on the session bus and shows the same notifications. Dismissing one in Rillway does not affect the other shell. Otherwise Rillway provides the service. It does not show notifications on the screen when they arrive.
+If another shell already provides the notification service (`org.freedesktop.Notifications`), Rillway reads along on the session bus and shows the same notifications. Dismissing one in Rillway does not affect the other shell. Otherwise, or as soon as the other shell quits, Rillway provides the service. It does not show notifications on the screen when they arrive.
 
-Click a notification to run its default action, which usually opens the application, or use the buttons for its other actions. Applications only accept this from the program that provides the service, so next to DankMaterialShell it needs the plugin in `dms-plugin`. Without the plugin, the actions are hidden.
-
-```sh
-mkdir -p ~/.config/dms/plugins
-cp -r dms-plugin ~/.config/dms/plugins/rillway
-dms ipc call plugin-scan scan
-dms ipc call plugins enable rillway
-```
+Click a notification to run its default action, which usually opens the application, or use the buttons for its other actions. Applications only accept this from the program that provides the service, so the actions are hidden while another shell does.
 
 ## Media
 

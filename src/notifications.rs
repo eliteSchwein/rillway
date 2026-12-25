@@ -3,7 +3,6 @@
 use std::{
     collections::HashMap,
     io,
-    process::{Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread,
 };
@@ -89,11 +88,8 @@ struct Action {
 pub(crate) enum Update {
     Shown(Key, Notification),
     Closed(Key),
-    Service {
-        do_not_disturb: bool,
-        /// The unique bus name of the current service, if Rillway can use its actions.
-        invokable: Option<String>,
-    },
+    /// The unique bus name of the service whose actions can be used, which is only Rillway's own.
+    Invokable(Option<String>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -106,8 +102,7 @@ pub(crate) enum Request {
         action: String,
         resident: bool,
     },
-    SetDoNotDisturb(bool),
-    /// Asks the other shell again, because it can also be changed there.
+    /// Checks again which program provides the service.
     Refresh,
 }
 
@@ -375,15 +370,12 @@ fn serve(requests: &Receiver<Request>, publish: impl Fn(Update) -> bool) -> zbus
         let owner = bus.get_name_owner(SERVICE.try_into().ok()?).ok()?;
         Some(owner.to_string())
     };
-    let publish_status = |do_not_disturb| {
-        publish(Update::Service {
-            do_not_disturb,
-            invokable: owner()
-                .filter(|owner| Some(owner) == own_name.as_ref() || dank_has_plugin()),
-        })
+    let publish_invokable = || {
+        publish(Update::Invokable(
+            owner().filter(|owner| Some(owner) == own_name.as_ref()),
+        ))
     };
-    let mut is_silent = dank_do_not_disturb().unwrap_or(false);
-    if !publish_status(is_silent) {
+    if !publish_invokable() {
         return Ok(());
     }
     let emit_closed = |id: u32| {
@@ -402,17 +394,14 @@ fn serve(requests: &Receiver<Request>, publish: impl Fn(Update) -> bool) -> zbus
                 if Some(&key.service) == own_name.as_ref() {
                     emit_closed(key.id)?;
                 }
-                continue;
             }
             Request::Invoke {
                 key,
                 action,
                 resident,
             } => {
-                // After a restart, the service uses the same IDs for other notifications.
-                if owner().as_ref() != Some(&key.service) {
-                    eprintln!("rillway: the notification is no longer active");
-                } else if Some(&key.service) == own_name.as_ref() {
+                // Applications ignore actions from any other program.
+                if Some(&key.service) == own_name.as_ref() && owner() == own_name {
                     connection.emit_signal(
                         None::<&str>,
                         PATH,
@@ -423,63 +412,18 @@ fn serve(requests: &Receiver<Request>, publish: impl Fn(Update) -> bool) -> zbus
                     if !resident {
                         emit_closed(key.id)?;
                     }
-                } else if !dank_invoke(key.id, &action) {
-                    eprintln!("rillway: DankMaterialShell could not run the action");
+                } else {
+                    eprintln!("rillway: the notification belongs to another service");
                 }
-                continue;
             }
-            Request::SetDoNotDisturb(wanted) => {
-                dank_call(&[
-                    "notifications",
-                    if wanted {
-                        "enableDoNotDisturbIndefinitely"
-                    } else {
-                        "disableDoNotDisturb"
-                    },
-                ]);
-                // Shows what really happened, unless the other shell is not running.
-                is_silent = dank_do_not_disturb().unwrap_or(wanted);
+            Request::Refresh => {
+                if !publish_invokable() {
+                    return Ok(());
+                }
             }
-            Request::Refresh => is_silent = dank_do_not_disturb().unwrap_or(is_silent),
-        }
-        if !publish_status(is_silent) {
-            return Ok(());
         }
     }
     Ok(())
-}
-
-/// Returns `None` unless DankMaterialShell, which shows the notifications then, is running.
-fn dank_do_not_disturb() -> Option<bool> {
-    dank_call(&["notifications", "getDoNotDisturb"])?
-        .trim()
-        .parse()
-        .ok()
-}
-
-/// Whether the plugin in `dms-plugin` is enabled.
-fn dank_has_plugin() -> bool {
-    dank_call(&["rillway", "ping"]).is_some_and(|answer| answer.trim() == "ready")
-}
-
-fn dank_invoke(id: u32, action: &str) -> bool {
-    dank_call(&["rillway", "invoke", &id.to_string(), &format!("={action}")])
-        .is_some_and(|answer| answer.trim() == "ok")
-}
-
-/// The arguments start with the target and the function.
-fn dank_call(arguments: &[&str]) -> Option<String> {
-    let output = Command::new("dms")
-        .args(["ipc", "call"])
-        .args(arguments)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Only hands out IDs, because the contents are read from the bus in any case.
@@ -586,7 +530,7 @@ impl History {
                 self.marked = (self.marked + 1).min(self.entries.len());
             }
             Update::Closed(key) => self.remove(&key),
-            Update::Service { invokable, .. } => self.invokable = invokable,
+            Update::Invokable(service) => self.invokable = service,
         }
     }
 
@@ -721,13 +665,7 @@ pub(crate) mod tests {
         let Update::Shown(key, mut notification) = shown(7, "Hello") else {
             unreachable!();
         };
-        history.apply(
-            Update::Service {
-                do_not_disturb: false,
-                invokable: Some(key.service.clone()),
-            },
-            1,
-        );
+        history.apply(Update::Invokable(Some(key.service.clone())), 1);
         let actions = ["default", "Open", "yes", "Accept", "no", "Decline"].map(String::from);
         (notification.has_default_action, notification.actions) = parse_actions(&actions);
         history.apply(Update::Shown(key, notification), 1);
