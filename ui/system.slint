@@ -1,5 +1,5 @@
-import { BarText, ClickArea, Icon, Theme } from "common.slint";
-import { SlantedBar, SlantedSlider } from "controls.slint";
+import { BarText, Icon, Theme } from "common.slint";
+import { SlantedBar, SlantedTabs } from "controls.slint";
 import { PopupFrame, Unfold } from "popup.slint";
 
 export enum PowerProfile {
@@ -179,61 +179,6 @@ component Speed inherits HorizontalLayout {
     }
 }
 
-component ProfileSlider inherits VerticalLayout {
-    in property <[PowerProfile]> profiles;
-    in property <int> current;
-    in property <string> note;
-    callback selected(int);
-
-    private property <int> steps: max(1, root.profiles.length - 1);
-
-    pure function name(profile: PowerProfile) -> string {
-        return profile == PowerProfile.power-saver ? "POWER SAVER" : profile == PowerProfile.balanced ? "BALANCED" : "PERFORMANCE";
-    }
-
-    Heading {
-        text: "POWER PROFILE";
-        note: root.note;
-        note-color: Theme.yellow;
-    }
-
-    SlantedSlider {
-        value: root.current / root.steps;
-        steps: root.steps;
-        label: "Power profile";
-        moved(value) => {
-            if round(value * root.steps) != root.current {
-                root.selected(round(value * root.steps));
-            }
-        }
-    }
-
-    Rectangle {
-        height: 18px;
-
-        // Below the stops of the slider, as far as there is room.
-        for profile[i] in root.profiles: BarText {
-            x: clamp(5.5px + (parent.width - 11px) * i / root.steps - self.width / 2, 0px, parent.width - self.width);
-            width: self.preferred-width;
-            height: 100%;
-            text: root.name(profile);
-            color: i == root.current ? Theme.cyan : touch.has-hover ? Theme.text : Theme.text-muted;
-            animate color { duration: Theme.hover-time; }
-            font-size: 13px;
-            letter-spacing: 1px;
-
-            touch := ClickArea {
-                accessible-label: root.name(profile);
-                clicked => {
-                    if i != root.current {
-                        root.selected(i);
-                    }
-                }
-            }
-        }
-    }
-}
-
 // Tells how busy the computer is, and what keeps it busy.
 export component SystemWindow inherits Window {
     in property <float> reveal: 1;
@@ -247,6 +192,7 @@ export component SystemWindow inherits Window {
     in property <string> traffic-peak;
     // From slow to fast. Empty if they cannot be changed.
     in property <[PowerProfile]> profiles;
+    in property <[string]> profile-names;
     // The position of the active one. Changes at once and is corrected if that did not work.
     in-out property <int> profile;
     // Why the computer does not reach its full speed.
@@ -305,13 +251,22 @@ export component SystemWindow inherits Window {
                     alignment: start;
                     spacing: 8px;
 
-                    if root.profiles.length > 1: ProfileSlider {
-                        profiles: root.profiles;
-                        current: root.profile;
-                        note: root.slowed-down;
-                        selected(index) => {
-                            root.profile = index;
-                            root.select-profile(root.profiles[index]);
+                    if root.profiles.length > 0: VerticalLayout {
+                        spacing: 4px;
+
+                        Heading {
+                            text: "POWER PROFILE";
+                            note: root.slowed-down;
+                            note-color: Theme.yellow;
+                        }
+
+                        SlantedTabs {
+                            tabs: root.profile-names;
+                            current: root.profile;
+                            selected(index) => {
+                                root.profile = index;
+                                root.select-profile(root.profiles[index]);
+                            }
                         }
                     }
 

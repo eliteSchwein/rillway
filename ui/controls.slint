@@ -107,6 +107,88 @@ export component SlantedBar inherits Rectangle {
     }
 }
 
+// Choices in one bar. The mark slides to the current one.
+export component SlantedTabs inherits Rectangle {
+    in property <[string]> tabs;
+    in property <int> current;
+    callback selected(int);
+
+    // How far the edges lean over.
+    private property <float> lean: 10;
+    private property <float> w: self.width / 1px - 1;
+    private property <float> pitch: (root.w - root.lean) / max(1, root.tabs.length);
+    private property <string> outline: "M " + root.lean + " 0 L " + (root.pitch + root.lean) + " 0 L " + root.pitch + " 23 L 0 23 Z";
+
+    height: 24px;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: root.w;
+        viewbox-height: 23;
+        commands: "M " + root.lean + " 0 L " + root.w + " 0 L " + (root.w - root.lean) + " 23 L 0 23 Z";
+        fill: Theme.ink;
+        stroke: Theme.red-muted;
+        stroke-width: 1px;
+    }
+
+    for caption[i] in root.tabs: Sweep {
+        x: i * root.pitch * 1px;
+        width: (root.pitch + root.lean + 1) * 1px;
+        lit: areas.hovered == i && i != root.current;
+        outline: root.outline;
+    }
+
+    Path {
+        x: root.current * root.pitch * 1px;
+        width: (root.pitch + root.lean + 1) * 1px;
+        height: 100%;
+        viewbox-width: root.pitch + root.lean;
+        viewbox-height: 23;
+        commands: root.outline;
+        fill: Theme.cyan;
+        animate x { duration: 220ms; easing: ease-out; }
+    }
+
+    areas := Rectangle {
+        property <int> hovered: -1;
+
+        for caption[i] in root.tabs: BarText {
+            // The middle of the tab, without the edges that its neighbors share.
+            x: (i * root.pitch + root.lean) * 1px;
+            width: (root.pitch - root.lean) * 1px;
+            height: 100%;
+            horizontal-alignment: center;
+            overflow: elide;
+            text: caption;
+            color: i == root.current || touch.has-hover ? Theme.ink : Theme.text;
+            animate color { duration: Theme.hover-time; }
+            font-size: 13px;
+            letter-spacing: 1px;
+
+            touch := ClickArea {
+                x: root.lean / -2 * 1px;
+                width: root.pitch * 1px;
+                accessible-role: tab;
+                accessible-label: caption;
+                accessible-item-selected: i == root.current;
+                changed has-hover => {
+                    if self.has-hover {
+                        areas.hovered = i;
+                    } else if areas.hovered == i {
+                        areas.hovered = -1;
+                    }
+                }
+                clicked => {
+                    if i != root.current {
+                        root.selected(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component SlantedSlider inherits Rectangle {
     // From 0 to 1.
     in property <float> value;
@@ -115,8 +197,6 @@ export component SlantedSlider inherits Rectangle {
     in property <string> label;
     // Reports every step instead of only the final value.
     in property <bool> live;
-    // Only stops at the ends of this many equal parts, or anywhere if zero.
-    in property <int> steps;
     callback moved(float);
 
     // Stays where it was released until the new value arrives.
@@ -132,10 +212,6 @@ export component SlantedSlider inherits Rectangle {
         : 2 + (root.w - 4) * root.shown;
     // From the middle of the handle to the bar, including a gap.
     private property <float> gap: root.enabled ? 4 : 0;
-
-    pure function snap(value: float) -> float {
-        return root.steps > 0 ? round(value * root.steps) / root.steps : value;
-    }
 
     pure function bar(start: float, end: float) -> string {
         // Too short to be recognized.
@@ -182,7 +258,7 @@ export component SlantedSlider inherits Rectangle {
     touch := ClickArea {
         function follow() {
             // Keeps the middle of the handle under the pointer.
-            root.shown = root.snap(clamp((self.mouse-x / 1px - root.reach) / (root.w - 2 * root.reach), 0, 1));
+            root.shown = clamp((self.mouse-x / 1px - root.reach) / (root.w - 2 * root.reach), 0, 1);
         }
 
         enabled: root.enabled;

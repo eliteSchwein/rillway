@@ -5,7 +5,8 @@ use std::{sync::mpsc::Sender, time::Duration};
 use slint::SharedString;
 
 use crate::{
-    SystemBattery, SystemConnection, SystemDrive, SystemGpu, SystemProgram, SystemWindow,
+    PowerProfile, SystemBattery, SystemConnection, SystemDrive, SystemGpu, SystemProgram,
+    SystemWindow,
     battery::{self, Battery, State, Summary},
     gpu::Usage,
     models,
@@ -71,10 +72,14 @@ pub(crate) fn show(window: &SystemWindow, report: &Report, snapshot: &Snapshot) 
         window.set_slowed_down(reason.unwrap_or_default().into());
     }
     let profiles = report.power.as_ref().map(|power| power.available.clone());
-    window.set_profiles(models::update(
-        window.get_profiles(),
-        profiles.unwrap_or_default(),
-    ));
+    let profiles = profiles.unwrap_or_default();
+    let names = profiles.iter().map(|profile| match profile {
+        PowerProfile::PowerSaver => "POWER SAVER".into(),
+        PowerProfile::Balanced => "BALANCED".into(),
+        PowerProfile::Performance => "PERFORMANCE".into(),
+    });
+    window.set_profile_names(models::update(window.get_profile_names(), names.collect()));
+    window.set_profiles(models::update(window.get_profiles(), profiles));
 
     let summary = battery::summarize(&snapshot.batteries);
     window.set_battery_note(

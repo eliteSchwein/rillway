@@ -2800,18 +2800,18 @@ mod tests {
             click(window, x, y);
             selected.try_iter().collect::<Vec<_>>()
         };
-        // The slider is below the title and the heading, and has two stops here.
+        // The tabs are below the title and the heading.
         assert_eq!(
-            click_profile(330.0, 70.0),
+            click_profile(330.0, 76.0),
             [Request::SelectProfile(PowerProfile::Performance)]
         );
-        assert_eq!(click_profile(440.0, 70.0), []);
-        // The names are below it.
+        // Already selected.
+        assert_eq!(click_profile(400.0, 76.0), []);
         assert_eq!(
-            click_profile(30.0, 88.0),
+            click_profile(40.0, 76.0),
             [Request::SelectProfile(PowerProfile::Balanced)]
         );
-        click_profile(330.0, 70.0);
+        click_profile(330.0, 76.0);
         assert_eq!(ui.system.get_profile(), 1);
         // Shows the actual one if it could not be changed.
         shown(&report);
