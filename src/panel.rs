@@ -382,10 +382,6 @@ impl Ui {
             let events = events.clone();
             move || emit(&events, UiEvent::ToggleDoNotDisturb)
         });
-        self.center.on_toggle_do_not_disturb({
-            let events = events.clone();
-            move || emit(&events, UiEvent::ToggleDoNotDisturb)
-        });
         self.connect_center(events);
         let on_row = |event: fn(usize) -> UiEvent| {
             let events = events.clone();
@@ -465,6 +461,7 @@ impl Ui {
         });
         center.on_toggle_wifi(on_click(CenterEvent::ToggleWifi));
         center.on_toggle_bluetooth(on_click(CenterEvent::ToggleBluetooth));
+        center.on_toggle_vpn(on_click(CenterEvent::ToggleVpn));
         center.on_toggle_night(on_click(CenterEvent::ToggleNight));
         center.on_set_output(on_volume(Direction::Output));
         center.on_set_input(on_volume(Direction::Input));
@@ -1714,7 +1711,6 @@ impl Panel {
     }
 
     fn show_notifications(&mut self) {
-        self.ui.center.set_do_not_disturb(self.do_not_disturb);
         if self.overlay == Some(NOTIFICATIONS) {
             self.history.mark_read();
             self.history.show(&self.ui.notifications);
@@ -2574,11 +2570,15 @@ mod tests {
             clicked(380.0, 120.0),
             center(CenterEvent::ToggleMenu(CenterMenu::Microphone))
         );
-        // These have no menu.
-        for x in [35.0, 150.0] {
+        assert_eq!(clicked(35.0, 174.0), center(CenterEvent::ToggleVpn));
+        assert_eq!(
+            clicked(150.0, 174.0),
+            center(CenterEvent::ToggleMenu(CenterMenu::Vpn))
+        );
+        // This one has no menu.
+        for x in [253.0, 380.0] {
             assert_eq!(clicked(x, 174.0), center(CenterEvent::ToggleNight));
         }
-        assert_eq!(clicked(380.0, 174.0), Some(UiEvent::ToggleDoNotDisturb));
         // The middle of the slider.
         let middle = 52.0 + (428.0 - 92.0) / 2.0;
         assert_eq!(
@@ -2636,10 +2636,7 @@ mod tests {
         });
         events.try_iter().for_each(drop);
         assert_eq!(clicked(230.0, 500.0), Some(UiEvent::ClosePopup));
-        assert_eq!(
-            clicked(35.0, 174.0 + 124.0),
-            center(CenterEvent::ToggleNight)
-        );
+        assert_eq!(clicked(35.0, 174.0 + 124.0), center(CenterEvent::ToggleVpn));
 
         let y = 354.0 + 124.0 - 36.0;
         assert_eq!(

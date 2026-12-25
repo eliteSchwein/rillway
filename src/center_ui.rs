@@ -6,7 +6,7 @@ use crate::{
     center::{AudioDevice, Direction, PowerAction, Request, State},
     launcher::Key,
     models,
-    network::{Link, Network, Secret, Security, Wireless},
+    network::{Link, Network, Secret, Security, Tunnel, Wireless},
 };
 
 /// Has room for a long menu. The frame is only as high as needed.
@@ -22,6 +22,7 @@ pub(crate) enum Event {
     ClickRow(usize),
     ToggleWifi,
     ToggleBluetooth,
+    ToggleVpn,
     ToggleNight,
     SetVolume(Direction, i32),
     ToggleMute(Direction),
@@ -92,6 +93,10 @@ impl CenterView {
                 let command = bluetooth::Command::SetPower(adapter.clone(), !is_on);
                 Some(Request::Bluetooth(command))
             }
+            Event::ToggleVpn => {
+                let command = self.state.network.as_ref()?.toggle_tunnels()?;
+                Some(Request::Network(command))
+            }
             Event::ToggleNight => Some(Request::SetNight(!self.state.night?)),
             Event::SetVolume(direction, percent) => {
                 let id = self.state.device(direction)?.id.clone();
@@ -122,7 +127,7 @@ impl CenterView {
         let direction = match self.menu {
             CenterMenu::Output => Direction::Output,
             CenterMenu::Microphone => Direction::Input,
-            CenterMenu::Network | CenterMenu::Bluetooth => return None,
+            CenterMenu::Network | CenterMenu::Bluetooth | CenterMenu::Vpn => return None,
         };
         let device = self.state.devices(direction).get(row)?;
         Some((direction, device.id.clone()))
@@ -171,6 +176,7 @@ impl CenterView {
                     "TURNED OFF"
                 }
                 CenterMenu::Bluetooth if self.state.bluetooth.is_some() => "NO PAIRED DEVICES",
+                CenterMenu::Vpn if self.state.network.is_some() => "NOT SET UP",
                 _ => "UNAVAILABLE",
             }
             .into(),
@@ -190,6 +196,10 @@ impl CenterView {
         center.set_has_wifi(wifi.is_some());
         center.set_wifi(wifi == Some(true));
         center.set_network_status(network_status(network).into());
+        let tunnels = network.map_or(&[][..], |network| &network.tunnels);
+        center.set_has_vpn(!tunnels.is_empty());
+        center.set_vpn(tunnels.iter().any(|tunnel| tunnel.link != Link::Off));
+        center.set_vpn_status(vpn_status(tunnels).into());
         let bluetooth = self.state.bluetooth.as_ref();
         center.set_has_bluetooth(bluetooth.is_some());
         center.set_bluetooth(bluetooth.is_some_and(|bluetooth| bluetooth.is_on));
@@ -234,6 +244,16 @@ fn network_status(network: Option<&Network>) -> String {
     }
 }
 
+fn vpn_status(tunnels: &[Tunnel]) -> String {
+    let mut used = tunnels.iter().filter(|tunnel| tunnel.link != Link::Off);
+    match (used.next(), used.count()) {
+        _ if tunnels.is_empty() => "NOT SET UP".into(),
+        (None, _) => "OFF".into(),
+        (Some(tunnel), 0) => tunnel.name.clone(),
+        (Some(_), others) => format!("{} CONNECTED", others + 1),
+    }
+}
+
 fn bluetooth_status(bluetooth: Option<&Bluetooth>) -> String {
     let Some(bluetooth) = bluetooth else {
         return "NOT AVAILABLE".into();
@@ -263,6 +283,7 @@ fn rows(state: &State, menu: CenterMenu) -> Vec<(CenterRow, Target)> {
     match menu {
         CenterMenu::Network => network_rows(state.network.as_ref()),
         CenterMenu::Bluetooth => bluetooth_rows(state),
+        CenterMenu::Vpn => vpn_rows(state.network.as_ref()),
         CenterMenu::Output => audio_rows(Direction::Output, RowKind::Output, &state.outputs),
         CenterMenu::Microphone => audio_rows(Direction::Input, RowKind::Microphone, &state.inputs),
     }
@@ -377,10 +398,13 @@ fn network_rows(network: Option<&Network>) -> Vec<(CenterRow, Target)> {
         };
         rows.push((row, target));
     }
-    if !network.tunnels.is_empty() {
-        rows.push(heading("VPN"));
-    }
-    for tunnel in &network.tunnels {
+    rows
+}
+
+fn vpn_rows(network: Option<&Network>) -> Vec<(CenterRow, Target)> {
+    let tunnels = network.map_or(&[][..], |network| &network.tunnels);
+    let mut rows = Vec::new();
+    for tunnel in tunnels {
         let row = CenterRow {
             kind: RowKind::Vpn,
             name: tunnel.name.as_str().into(),
@@ -473,7 +497,10 @@ pub(crate) mod tests {
                     wireless("Neighbour", Security::Password, false, Link::Off),
                     wireless("Office", Security::Other, false, Link::Off),
                 ],
-                vec![tunnel("Work")],
+                vec![
+                    tunnel("Private", 1, Link::Off),
+                    tunnel("Work", 2, Link::Off),
+                ],
             )),
             bluetooth: Some(Bluetooth {
                 is_on: true,
@@ -596,12 +623,22 @@ pub(crate) mod tests {
             view.handle(Event::ToggleNight),
             Some(Request::SetNight(true))
         );
+        assert!(matches!(
+            view.handle(Event::ToggleVpn),
+            Some(Request::Network(network::Command::Connect { .. }))
+        ));
+        let mut tunnels = vec![tunnel("a", 0, Link::Off), tunnel("b", 0, Link::On)];
+        assert_eq!(vpn_status(&tunnels), "b");
+        tunnels[0].link = Link::Changing;
+        assert_eq!(vpn_status(&tunnels), "2 CONNECTED");
+        assert_eq!(vpn_status(&tunnels[..0]), "NOT SET UP");
         assert_eq!(network_status(view.state.network.as_ref()), "Home");
         assert_eq!(bluetooth_status(view.state.bluetooth.as_ref()), "Pad");
         view.update(State::default());
         for event in [
             Event::ToggleWifi,
             Event::ToggleBluetooth,
+            Event::ToggleVpn,
             Event::ToggleNight,
         ] {
             assert_eq!(view.handle(event), None);

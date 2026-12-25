@@ -67,6 +67,8 @@ pub(crate) struct Wireless {
 pub(crate) struct Tunnel {
     pub(crate) name: String,
     pub(crate) link: Link,
+    /// When it was last connected, in seconds.
+    used: u64,
     profile: OwnedObjectPath,
     active: Option<OwnedObjectPath>,
 }
@@ -107,7 +109,7 @@ pub(crate) enum Command {
         access_point: OwnedObjectPath,
         password: Option<Secret>,
     },
-    Disconnect(OwnedObjectPath),
+    Disconnect(Vec<OwnedObjectPath>),
 }
 
 impl Wireless {
@@ -122,7 +124,10 @@ impl Wireless {
     /// Connects or disconnects. Returns `None` if that is not possible from here.
     pub(crate) fn toggle(&self, password: Option<Secret>) -> Option<Command> {
         if self.link != Link::Off {
-            return self.active.clone().map(Command::Disconnect);
+            return self
+                .active
+                .clone()
+                .map(|active| Command::Disconnect(vec![active]));
         }
         let (device, access_point) = (self.device.clone(), self.access_point.clone());
         if let Some(profile) = self.profile.clone() {
@@ -148,7 +153,10 @@ impl Wireless {
 impl Tunnel {
     pub(crate) fn toggle(&self) -> Option<Command> {
         if self.link != Link::Off {
-            return self.active.clone().map(Command::Disconnect);
+            return self
+                .active
+                .clone()
+                .map(|active| Command::Disconnect(vec![active]));
         }
         let nothing = OwnedObjectPath::try_from(NO_OBJECT).ok()?;
         Some(Command::Connect {
@@ -159,11 +167,32 @@ impl Tunnel {
     }
 }
 
+impl Network {
+    /// Disconnects all VPNs, or connects the one that was used last.
+    pub(crate) fn toggle_tunnels(&self) -> Option<Command> {
+        let active: Vec<_> = self
+            .tunnels
+            .iter()
+            .filter_map(|tunnel| tunnel.active.clone())
+            .collect();
+        if active.is_empty() {
+            self.tunnels
+                .iter()
+                .max_by_key(|tunnel| tunnel.used)?
+                .toggle()
+        } else {
+            Some(Command::Disconnect(active))
+        }
+    }
+}
+
 /// What the saved settings are for.
 struct Profile {
     path: OwnedObjectPath,
     name: String,
     kind: String,
+    /// When it was last connected, in seconds. Zero if never.
+    used: u64,
     ssid: Option<Vec<u8>>,
 }
 
@@ -187,6 +216,7 @@ fn read_profile(connection: &Connection, path: &OwnedObjectPath) -> Option<Profi
         path: path.clone(),
         name: get(general, "id")?,
         kind: get(general, "type")?,
+        used: get(general, "timestamp").unwrap_or(0),
         ssid: settings
             .get("802-11-wireless")
             .and_then(|wireless| get(wireless, "ssid")),
@@ -273,6 +303,7 @@ fn parse(objects: &Objects, profiles: &[Profile]) -> Network {
                 Some(1 | 3) => Link::Changing,
                 _ => Link::Off,
             },
+            used: profile.used,
             profile: profile.path.clone(),
             active: active.map(|(path, _)| path.clone()),
         });
@@ -429,15 +460,17 @@ pub(crate) fn perform(connection: &Connection, command: &Command) -> io::Result<
                 }
             })
         }
-        Command::Disconnect(active) => call(
-            connection,
-            SERVICE,
-            &manager,
-            SERVICE,
-            "DeactivateConnection",
-            &(active,),
-        )
-        .map_err(io::Error::other),
+        Command::Disconnect(connections) => connections.iter().try_for_each(|active| {
+            call(
+                connection,
+                SERVICE,
+                &manager,
+                SERVICE,
+                "DeactivateConnection",
+                &(active,),
+            )
+            .map_err(io::Error::other)
+        }),
     }
 }
 
@@ -493,12 +526,13 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn tunnel(name: &str) -> Tunnel {
+    pub(crate) fn tunnel(name: &str, used: u64, link: Link) -> Tunnel {
         Tunnel {
             name: name.into(),
-            link: Link::Off,
-            profile: path("/tunnel"),
-            active: None,
+            link,
+            used,
+            profile: path(&format!("/profile/{name}")),
+            active: (link != Link::Off).then(|| path(&format!("/active/{name}"))),
         }
     }
 
@@ -617,6 +651,7 @@ pub(crate) mod tests {
             path: path(at),
             name: name.into(),
             kind: kind.into(),
+            used: 0,
             ssid: ssid.map(<[u8]>::to_vec),
         };
         let network = parse(
@@ -649,7 +684,7 @@ pub(crate) mod tests {
         };
         assert_eq!(
             home.toggle(None),
-            Some(Command::Disconnect(path("/active/1")))
+            Some(Command::Disconnect(vec![path("/active/1")]))
         );
         assert!(matches!(saved.toggle(None), Some(Command::Connect { .. })));
         assert_eq!(office.toggle(None), None);
@@ -663,6 +698,34 @@ pub(crate) mod tests {
         assert_eq!(wired, ["eth0"]);
         assert_eq!(network.tunnels.len(), 1);
         assert_eq!(network.tunnels[0].link, Link::Changing);
+    }
+
+    #[test]
+    fn tunnels_are_switched_together() {
+        let toggle = |tunnels| network(Vec::new(), tunnels).toggle_tunnels();
+        assert_eq!(toggle(Vec::new()), None);
+        // The one that was used last.
+        let command = toggle(vec![
+            tunnel("a", 5, Link::Off),
+            tunnel("b", 9, Link::Off),
+            tunnel("c", 0, Link::Off),
+        ]);
+        assert!(matches!(
+            command,
+            Some(Command::Connect { profile, .. }) if profile == path("/profile/b")
+        ));
+        let command = toggle(vec![
+            tunnel("a", 5, Link::On),
+            tunnel("b", 9, Link::Off),
+            tunnel("c", 0, Link::Changing),
+        ]);
+        assert_eq!(
+            command,
+            Some(Command::Disconnect(vec![
+                path("/active/a"),
+                path("/active/c")
+            ]))
+        );
     }
 
     #[test]

@@ -62,12 +62,12 @@ Covers with an `https` address, as sent by streaming services, are downloaded wi
 
 Click the status section or run `rillway control-center`:
 
-- Network, Bluetooth, audio output and microphone: the block with the symbol turns Wi-Fi or Bluetooth on or off, or mutes the sound. The rest of the button opens a menu below it:
-  - Network: the wired connection, Wi-Fi networks and VPNs. Click one to connect or disconnect. New networks ask for their password, which NetworkManager saves if it was right. Networks that also need a user name have to be set up elsewhere
+- Network, Bluetooth, audio output, microphone and VPN: the block with the symbol turns Wi-Fi or Bluetooth on or off, or mutes the sound. For VPNs, it disconnects all of them, or connects the one that was used last. The rest of the button opens a menu below it:
+  - Network: the wired connection and Wi-Fi networks. Click one to connect or disconnect. New networks ask for their password, which NetworkManager saves if it was right. Networks that also need a user name have to be set up elsewhere
   - Bluetooth: connect or disconnect paired devices. New devices have to be paired elsewhere, such as with `bluetoothctl`
   - Output and microphone: choose the device to use. Every device has its own volume, also while it is not in use. Needs `pactl`
+  - VPN: connect or disconnect the VPNs that are set up in NetworkManager
 - Night light: warm colors at 3500 K, needs a running `hyprsunset`
-- Do not disturb
 - The volume of the audio output and the microphone
 - Lock, log out, suspend, restart and shut down. Logging out, restarting and shutting down need a second click within three seconds
 
