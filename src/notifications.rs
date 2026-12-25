@@ -1,14 +1,17 @@
-//! Collects the notifications of all applications, also while another shell shows them.
+//! Provides the notification service, and collects the notifications of all applications, also
+//! while another shell shows them.
 
 use std::{
     collections::HashMap,
     io,
+    rc::Rc,
     sync::mpsc::{self, Receiver, Sender},
     thread,
+    time::Duration,
 };
 
 use chrono::{DateTime, Local};
-use slint::{Image, ModelRc, SharedString};
+use slint::{Image, Model, ModelRc, SharedString};
 use zbus::{
     blocking::{
         Connection, MessageIterator,
@@ -21,7 +24,9 @@ use zbus::{
     zvariant::{OwnedValue, Str, Structure, Value},
 };
 
-use crate::{NotificationCenter, NotificationRow, apps::AppIcons, icons, tray::Icon};
+use crate::{
+    NotificationCenter, NotificationRow, apps::AppIcons, icons, launcher, models, tray::Icon,
+};
 
 const SERVICE: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
@@ -33,6 +38,7 @@ const MAX_ENTRIES: usize = 50;
 const MAX_PENDING: usize = 32;
 
 /// Reasons why a notification was closed, as defined by the protocol.
+const EXPIRED: u32 = 1;
 const DISMISSED: u32 = 2;
 const CLOSED_BY_APPLICATION: u32 = 3;
 
@@ -51,8 +57,21 @@ type NotifyArguments = (
 
 /// The action for a click on the notification itself.
 const DEFAULT_ACTION: &str = "default";
-/// Needs a text field, which Rillway does not have.
+/// Asks for a text. An extension by KDE that many applications use.
 const REPLY_ACTION: &str = "inline-reply";
+
+/// Unless the application asks for another time.
+const NORMAL_TIMEOUT: Duration = Duration::from_secs(6);
+const LOW_TIMEOUT: Duration = Duration::from_secs(4);
+/// Nobody could read them any faster.
+const MIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long a notification stays on the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Timeout {
+    Never,
+    After(Duration),
+}
 
 /// Identifies a notification. Every service counts on its own.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +94,11 @@ pub(crate) struct Notification {
     actions: Vec<Action>,
     /// Stays after an action was used.
     resident: bool,
+    /// Only shown when it arrives, but not kept.
+    transient: bool,
+    timeout: Timeout,
+    /// Shown while the answer is empty.
+    reply_hint: String,
     time: DateTime<Local>,
 }
 
@@ -102,6 +126,13 @@ pub(crate) enum Request {
         action: String,
         resident: bool,
     },
+    Reply {
+        key: Key,
+        text: String,
+        resident: bool,
+    },
+    /// The notification was only meant for the screen, and its time is up.
+    Expired(Key),
     /// Checks again which program provides the service.
     Refresh,
 }
@@ -127,7 +158,33 @@ pub(crate) fn start(
                 eprintln!("rillway: could not provide the notification service: {error}");
             }
         })?;
+    let refresh = sender.clone();
+    thread::Builder::new()
+        .name("notification-owner".into())
+        .spawn(move || {
+            if let Err(error) = follow_owner(&refresh) {
+                eprintln!("rillway: cannot tell who provides notifications: {error}");
+            }
+        })?;
     Ok(sender)
+}
+
+/// Asks to check the owner of the service again whenever it changes. Needs a connection of its
+/// own, because dbus-broker does not pass these signals on to monitors.
+fn follow_owner(requests: &Sender<Request>) -> zbus::Result<()> {
+    let connection = Connection::session()?;
+    let bus = DBusProxy::new(&connection)?;
+    let changes = bus.receive_name_owner_changed_with_args(&[(0, SERVICE)])?;
+    // It may have changed before.
+    if requests.send(Request::Refresh).is_err() {
+        return Ok(());
+    }
+    for _ in changes {
+        if requests.send(Request::Refresh).is_err() {
+            return Ok(());
+        }
+    }
+    Ok(())
 }
 
 /// Reads along on the bus, which works no matter which program provides the service.
@@ -173,7 +230,7 @@ impl Watcher {
         match message.message_type() {
             Type::MethodCall => {
                 let arguments = message.body().deserialize::<NotifyArguments>().ok()?;
-                let notification = self.read(arguments)?;
+                let notification = self.read(arguments);
                 if self.pending.len() == MAX_PENDING {
                     self.pending.remove(0);
                 }
@@ -212,12 +269,8 @@ impl Watcher {
         }
     }
 
-    /// Returns `None` for notifications that are not meant to be kept.
-    fn read(&mut self, arguments: NotifyArguments) -> Option<Notification> {
-        let (application, _, icon, summary, body, actions, hints, _) = arguments;
-        if hint(&hints, "transient") == Some(true) {
-            return None;
-        }
+    fn read(&mut self, arguments: NotifyArguments) -> Notification {
+        let (application, _, icon, summary, body, actions, hints, timeout) = arguments;
         let text = |key| hint::<Str>(&hints, key).map(|text| text.to_string());
         let icon = ["image-data", "image_data", "icon_data"]
             .into_iter()
@@ -232,22 +285,37 @@ impl Watcher {
                     .map(Icon::File)
             });
         let (has_default_action, actions) = parse_actions(&actions);
-        Some(Notification {
+        let urgency = hint::<u8>(&hints, "urgency");
+        Notification {
             application,
             icon,
             summary: plain_text(&summary),
             body: plain_text(&body),
-            critical: hint::<u8>(&hints, "urgency") == Some(2),
+            critical: urgency == Some(2),
             has_default_action,
             actions,
             resident: hint(&hints, "resident") == Some(true),
+            transient: hint(&hints, "transient") == Some(true),
+            timeout: read_timeout(timeout, urgency),
+            reply_hint: text("x-kde-reply-placeholder-text")
+                .unwrap_or_else(|| "Write an answer".into()),
             time: Local::now(),
-        })
+        }
     }
 
     fn app_icon(&mut self, application: &str) -> Option<String> {
         let path = self.icons.find(application)?;
         Some(path.to_str()?.to_owned())
+    }
+}
+
+/// `milliseconds` is negative if the application leaves it to the service, and zero for never.
+fn read_timeout(milliseconds: i32, urgency: Option<u8>) -> Timeout {
+    match (urgency, u64::try_from(milliseconds)) {
+        (Some(2), _) | (_, Ok(0)) => Timeout::Never,
+        (_, Ok(time)) => Timeout::After(Duration::from_millis(time).max(MIN_TIMEOUT)),
+        (Some(0), Err(_)) => Timeout::After(LOW_TIMEOUT),
+        (_, Err(_)) => Timeout::After(NORMAL_TIMEOUT),
     }
 }
 
@@ -263,11 +331,15 @@ fn parse_actions(actions: &[String]) -> (bool, Vec<Action>) {
     let (pairs, _) = actions.as_chunks::<2>();
     let others = pairs
         .iter()
-        .filter(|[identifier, _]| ![DEFAULT_ACTION, REPLY_ACTION].contains(&identifier.as_str()))
+        .filter(|[identifier, _]| identifier != DEFAULT_ACTION)
         .map(|[identifier, label]| Action {
             identifier: identifier.clone(),
             label: if label.trim().is_empty() {
-                identifier.clone()
+                if identifier == REPLY_ACTION {
+                    "Reply".into()
+                } else {
+                    identifier.clone()
+                }
             } else {
                 label.trim().to_owned()
             },
@@ -357,13 +429,13 @@ fn plain_text(text: &str) -> String {
     .to_owned()
 }
 
-/// Provides the service whenever no other program does, and handles requests.
+/// Provides the service as soon as no other program does, and handles requests.
 fn serve(requests: &Receiver<Request>, publish: impl Fn(Update) -> bool) -> zbus::Result<()> {
     let connection = Builder::session()?
         .serve_at(PATH, Service::default())?
         .build()?;
-    // Waits in line behind another shell and lets it take over again.
-    connection.request_name_with_flags(SERVICE, RequestNameFlags::AllowReplacement.into())?;
+    // Takes over from other shells that allow it, or else waits in line until they quit.
+    connection.request_name_with_flags(SERVICE, RequestNameFlags::ReplaceExisting.into())?;
     let own_name = connection.unique_name().map(ToString::to_string);
     let bus = DBusProxy::new(&connection)?;
     let owner = || {
@@ -378,13 +450,13 @@ fn serve(requests: &Receiver<Request>, publish: impl Fn(Update) -> bool) -> zbus
     if !publish_invokable() {
         return Ok(());
     }
-    let emit_closed = |id: u32| {
+    let emit_closed = |id: u32, reason: u32| {
         connection.emit_signal(
             None::<&str>,
             PATH,
             SERVICE,
             "NotificationClosed",
-            &(id, DISMISSED),
+            &(id, reason),
         )
     };
     for request in requests {
@@ -392,7 +464,32 @@ fn serve(requests: &Receiver<Request>, publish: impl Fn(Update) -> bool) -> zbus
             // Other services manage their notifications themselves.
             Request::Dismissed(key) => {
                 if Some(&key.service) == own_name.as_ref() {
-                    emit_closed(key.id)?;
+                    emit_closed(key.id, DISMISSED)?;
+                }
+            }
+            Request::Expired(key) => {
+                if Some(&key.service) == own_name.as_ref() {
+                    emit_closed(key.id, EXPIRED)?;
+                }
+            }
+            Request::Reply {
+                key,
+                text,
+                resident,
+            } => {
+                if Some(&key.service) == own_name.as_ref() && owner() == own_name {
+                    connection.emit_signal(
+                        None::<&str>,
+                        PATH,
+                        SERVICE,
+                        "NotificationReplied",
+                        &(key.id, text),
+                    )?;
+                    if !resident {
+                        emit_closed(key.id, DISMISSED)?;
+                    }
+                } else {
+                    eprintln!("rillway: the notification belongs to another service");
                 }
             }
             Request::Invoke {
@@ -410,7 +507,7 @@ fn serve(requests: &Receiver<Request>, publish: impl Fn(Update) -> bool) -> zbus
                         &(key.id, action),
                     )?;
                     if !resident {
-                        emit_closed(key.id)?;
+                        emit_closed(key.id, DISMISSED)?;
                     }
                 } else {
                     eprintln!("rillway: the notification belongs to another service");
@@ -467,7 +564,13 @@ impl Service {
     }
 
     fn get_capabilities(&self) -> Vec<&'static str> {
-        vec!["actions", "body", "icon-static", "persistence"]
+        vec![
+            "actions",
+            "body",
+            "icon-static",
+            "inline-reply",
+            "persistence",
+        ]
     }
 
     fn get_server_information(&self) -> (&'static str, &'static str, &'static str, &'static str) {
@@ -487,12 +590,19 @@ impl Service {
         id: u32,
         action_key: &str,
     ) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn notification_replied(
+        emitter: &SignalEmitter<'_>,
+        id: u32,
+        text: &str,
+    ) -> zbus::Result<()>;
 }
 
 /// The list in the notification center, newest first.
 #[derive(Default)]
 pub(crate) struct History {
-    entries: Vec<Entry>,
+    entries: Vec<Rc<Entry>>,
     unread: usize,
     /// How many are marked as new, which they stay until the center is opened again.
     marked: usize,
@@ -500,15 +610,145 @@ pub(crate) struct History {
     invokable: Option<String>,
 }
 
-struct Entry {
-    key: Key,
+/// A notification that is ready to be shown.
+pub(crate) struct Entry {
+    pub(crate) key: Key,
     notification: Notification,
     image: Option<Image>,
 }
 
+/// What happens after an action was chosen.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Invocation {
+    /// Tells the application.
+    Request(Request),
+    /// Asks the user for a text first.
+    Reply,
+}
+
+impl Entry {
+    pub(crate) fn is_critical(&self) -> bool {
+        self.notification.critical
+    }
+
+    pub(crate) fn is_transient(&self) -> bool {
+        self.notification.transient
+    }
+
+    pub(crate) fn is_resident(&self) -> bool {
+        self.notification.resident
+    }
+
+    pub(crate) fn timeout(&self) -> Timeout {
+        self.notification.timeout
+    }
+
+    #[cfg(test)]
+    pub(crate) fn summary(&self) -> &str {
+        &self.notification.summary
+    }
+
+    /// Runs an action, or the default action for `None`.
+    pub(crate) fn invoke(&self, action: Option<usize>) -> Option<Invocation> {
+        let action = match action {
+            Some(action) => &self.notification.actions.get(action)?.identifier,
+            None => DEFAULT_ACTION,
+        };
+        Some(if action == REPLY_ACTION {
+            Invocation::Reply
+        } else {
+            Invocation::Request(Request::Invoke {
+                key: self.key.clone(),
+                action: action.to_owned(),
+                resident: self.is_resident(),
+            })
+        })
+    }
+}
+
+/// An answer that is being written.
+pub(crate) struct Reply {
+    entry: Rc<Entry>,
+    text: String,
+}
+
+impl Reply {
+    pub(crate) fn new(entry: Rc<Entry>) -> Self {
+        Self {
+            entry,
+            text: String::new(),
+        }
+    }
+
+    pub(crate) fn key(&self) -> &Key {
+        &self.entry.key
+    }
+
+    pub(crate) fn edit(&mut self, key: &launcher::Key) {
+        key.edit(&mut self.text);
+    }
+
+    /// Returns `None` while there is nothing to send.
+    pub(crate) fn request(&self) -> Option<Request> {
+        let text = self.text.trim();
+        (!text.is_empty()).then(|| Request::Reply {
+            key: self.key().clone(),
+            text: text.to_owned(),
+            resident: self.entry.is_resident(),
+        })
+    }
+}
+
+/// Returns the rows for a list of notifications, each with whether it is new. It reuses those
+/// in `current`, so that they stay hovered.
+pub(crate) fn update_rows<'a>(
+    current: ModelRc<NotificationRow>,
+    entries: impl Iterator<Item = (&'a Entry, bool)>,
+    history: &History,
+    reply: Option<&Reply>,
+) -> ModelRc<NotificationRow> {
+    let today = Local::now().date_naive();
+    let rows = entries
+        .enumerate()
+        .map(|(index, (entry, is_new))| {
+            let notification = &entry.notification;
+            let format = if notification.time.date_naive() == today {
+                "%H:%M"
+            } else {
+                "%d-%m %H:%M"
+            };
+            let can_invoke = history.is_own(entry);
+            let actions = notification
+                .actions
+                .iter()
+                .filter(|_| can_invoke)
+                .map(|action| SharedString::from(action.label.to_uppercase()))
+                .collect();
+            let old = current.row_data(index).unwrap_or_default();
+            let reply = reply.filter(|reply| *reply.key() == entry.key);
+            NotificationRow {
+                can_open: can_invoke && notification.has_default_action,
+                actions: models::update(old.actions, actions),
+                replying: reply.is_some(),
+                draft: reply.map_or("", |reply| &reply.text).into(),
+                reply_hint: notification.reply_hint.as_str().into(),
+                application: notification.application.to_uppercase().into(),
+                summary: notification.summary.as_str().into(),
+                body: notification.body.as_str().into(),
+                time: notification.time.format(format).to_string().into(),
+                critical: notification.critical,
+                is_new,
+                has_icon: entry.image.is_some(),
+                icon: entry.image.clone().unwrap_or_default(),
+            }
+        })
+        .collect();
+    models::update(current, rows)
+}
+
 impl History {
-    /// `scale` is the highest one of all outputs.
-    pub(crate) fn apply(&mut self, update: Update, scale: u32) {
+    /// Returns the notification if it was just sent. `scale` is the highest one of all outputs.
+    pub(crate) fn apply(&mut self, update: Update, scale: u32) -> Option<Rc<Entry>> {
         match update {
             Update::Shown(key, notification) => {
                 // Applications update their notifications by sending them again.
@@ -517,24 +757,36 @@ impl History {
                     .icon
                     .as_ref()
                     .and_then(|icon| icons::load(icon, ICON_SIZE * scale));
-                self.entries.insert(
-                    0,
-                    Entry {
-                        key,
-                        notification,
-                        image,
-                    },
-                );
+                let entry = Rc::new(Entry {
+                    key,
+                    notification,
+                    image,
+                });
+                if entry.is_transient() {
+                    return Some(entry);
+                }
+                self.entries.insert(0, entry.clone());
                 self.entries.truncate(MAX_ENTRIES);
                 self.unread = (self.unread + 1).min(self.entries.len());
                 self.marked = (self.marked + 1).min(self.entries.len());
+                return Some(entry);
             }
             Update::Closed(key) => self.remove(&key),
             Update::Invokable(service) => self.invokable = service,
         }
+        None
     }
 
-    fn remove(&mut self, key: &Key) {
+    /// Whether Rillway itself provides the service for this notification.
+    pub(crate) fn is_own(&self, entry: &Entry) -> bool {
+        self.invokable.as_ref() == Some(&entry.key.service)
+    }
+
+    pub(crate) fn get(&self, index: usize) -> Option<Rc<Entry>> {
+        self.entries.get(index).cloned()
+    }
+
+    pub(crate) fn remove(&mut self, key: &Key) {
         if let Some(index) = self.entries.iter().position(|entry| entry.key == *key) {
             self.dismiss(index);
         }
@@ -551,28 +803,17 @@ impl History {
                 *count -= 1;
             }
         }
-        Some(self.entries.remove(index).key)
+        Some(self.entries.remove(index).key.clone())
     }
 
     /// Returns the keys of the removed notifications.
     pub(crate) fn clear(&mut self) -> Vec<Key> {
         self.unread = 0;
         self.marked = 0;
-        self.entries.drain(..).map(|entry| entry.key).collect()
-    }
-
-    /// Returns the request that runs an action, or the default action for `None`.
-    pub(crate) fn invoke(&self, index: usize, action: Option<usize>) -> Option<Request> {
-        let entry = self.entries.get(index)?;
-        let action = match action {
-            Some(action) => &entry.notification.actions.get(action)?.identifier,
-            None => DEFAULT_ACTION,
-        };
-        Some(Request::Invoke {
-            key: entry.key.clone(),
-            action: action.to_owned(),
-            resident: entry.notification.resident,
-        })
+        self.entries
+            .drain(..)
+            .map(|entry| entry.key.clone())
+            .collect()
     }
 
     /// Marks what has arrived since the last time. Called when the center opens.
@@ -595,43 +836,16 @@ impl History {
         self.unread as i32
     }
 
-    pub(crate) fn show(&self, center: &NotificationCenter) {
-        let today = Local::now().date_naive();
-        let rows: Vec<NotificationRow> = self
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| {
-                let notification = &entry.notification;
-                let format = if notification.time.date_naive() == today {
-                    "%H:%M"
-                } else {
-                    "%d-%m %H:%M"
-                };
-                let can_invoke = self.invokable.as_ref() == Some(&entry.key.service);
-                let actions: Vec<SharedString> = notification
-                    .actions
-                    .iter()
-                    .filter(|_| can_invoke)
-                    .map(|action| action.label.to_uppercase().into())
-                    .collect();
-                NotificationRow {
-                    can_open: can_invoke && notification.has_default_action,
-                    actions: ModelRc::from(actions.as_slice()),
-                    application: notification.application.to_uppercase().into(),
-                    summary: notification.summary.as_str().into(),
-                    body: notification.body.as_str().into(),
-                    time: notification.time.format(format).to_string().into(),
-                    critical: notification.critical,
-                    is_new: index < self.marked,
-                    has_icon: entry.image.is_some(),
-                    icon: entry.image.clone().unwrap_or_default(),
-                }
-            })
-            .collect();
+    pub(crate) fn show(&self, center: &NotificationCenter, reply: Option<&Reply>) {
         // Limited by `MAX_ENTRIES`.
         center.set_new_count(self.marked as i32);
-        center.set_notifications(ModelRc::from(rows.as_slice()));
+        let entries = self.entries.iter().enumerate();
+        center.set_notifications(update_rows(
+            center.get_notifications(),
+            entries.map(|(index, entry)| (&**entry, index < self.marked)),
+            self,
+            reply,
+        ));
     }
 }
 
@@ -654,19 +868,45 @@ pub(crate) mod tests {
                 has_default_action: false,
                 actions: Vec::new(),
                 resident: false,
+                transient: false,
+                timeout: Timeout::Never,
+                reply_hint: "Write an answer".into(),
                 time: Local::now(),
             },
         )
     }
 
-    /// A notification with a default action and two others, which can be used.
+    pub(crate) fn entry(id: u32, summary: &str, timeout: Timeout) -> Rc<Entry> {
+        let Update::Shown(key, mut notification) = shown(id, summary) else {
+            unreachable!();
+        };
+        notification.timeout = timeout;
+        Rc::new(Entry {
+            key,
+            notification,
+            image: None,
+        })
+    }
+
+    /// A notification with a default action and three others, which can be used. The last one
+    /// is the answer.
     pub(crate) fn history_with_actions() -> History {
         let mut history = History::default();
         let Update::Shown(key, mut notification) = shown(7, "Hello") else {
             unreachable!();
         };
         history.apply(Update::Invokable(Some(key.service.clone())), 1);
-        let actions = ["default", "Open", "yes", "Accept", "no", "Decline"].map(String::from);
+        let actions = [
+            "default",
+            "Open",
+            "yes",
+            "Accept",
+            "no",
+            "Decline",
+            REPLY_ACTION,
+            "",
+        ]
+        .map(String::from);
         (notification.has_default_action, notification.actions) = parse_actions(&actions);
         history.apply(Update::Shown(key, notification), 1);
         history
@@ -766,20 +1006,69 @@ pub(crate) mod tests {
             read(&["a", " One ", "default", "", "b", "", "c"]),
             (true, vec!["One".into(), "b".into()])
         );
-        assert_eq!(read(&["inline-reply", "Reply"]), (false, vec![]));
+        assert_eq!(read(&["inline-reply", ""]), (false, vec!["Reply".into()]));
     }
 
     #[test]
     fn actions_belong_to_their_notification() {
         let history = history_with_actions();
-        let identifier = |index, action| match history.invoke(index, action) {
-            Some(Request::Invoke { key, action, .. }) => Some((key.id, action)),
+        let entry = history.get(0).unwrap();
+        let identifier = |action| match entry.invoke(action) {
+            Some(Invocation::Request(Request::Invoke { key, action, .. })) => {
+                Some((key.id, action))
+            }
             _ => None,
         };
-        assert_eq!(identifier(0, None), Some((7, "default".into())));
-        assert_eq!(identifier(0, Some(1)), Some((7, "no".into())));
-        assert_eq!(identifier(0, Some(2)), None);
-        assert_eq!(identifier(1, None), None);
+        assert_eq!(identifier(None), Some((7, "default".into())));
+        assert_eq!(identifier(Some(1)), Some((7, "no".into())));
+        assert_eq!(entry.invoke(Some(2)), Some(Invocation::Reply));
+        assert_eq!(entry.invoke(Some(3)), None);
+        assert!(history.get(1).is_none());
+    }
+
+    #[test]
+    fn answers_are_edited_and_sent() {
+        let history = history_with_actions();
+        let mut reply = Reply::new(history.get(0).unwrap());
+        assert_eq!(reply.request(), None);
+        reply.edit(&launcher::Key::Text(" on my ways".into()));
+        reply.edit(&launcher::Key::DeleteCharacter);
+        assert_eq!(
+            reply.request(),
+            Some(Request::Reply {
+                key: reply.key().clone(),
+                text: "on my way".into(),
+                resident: false,
+            })
+        );
+        reply.edit(&launcher::Key::DeleteAll);
+        assert_eq!(reply.request(), None);
+    }
+
+    #[test]
+    fn applications_choose_how_long_they_are_shown() {
+        let after = |seconds| Timeout::After(Duration::from_secs(seconds));
+        for (time, urgency, expected) in [
+            (-1, None, after(6)),
+            (-1, Some(0), after(4)),
+            (0, Some(1), Timeout::Never),
+            (10_000, Some(1), after(10)),
+            (100, None, after(2)),
+            (10_000, Some(2), Timeout::Never),
+        ] {
+            assert_eq!(read_timeout(time, urgency), expected, "{time} {urgency:?}");
+        }
+    }
+
+    #[test]
+    fn transient_ones_are_not_kept() {
+        let mut history = History::default();
+        let Update::Shown(key, mut notification) = shown(1, "Volume") else {
+            unreachable!();
+        };
+        notification.transient = true;
+        assert!(history.apply(Update::Shown(key, notification), 1).is_some());
+        assert_eq!((history.count(), history.unread()), (0, 0));
     }
 
     #[test]
@@ -788,16 +1077,14 @@ pub(crate) mod tests {
             let hints = HashMap::from([(key.to_owned(), value.try_to_owned().unwrap())]);
             watcher().read(arguments(hints))
         };
-        assert_eq!(read("transient", true.into()), None);
-        assert!(read("urgency", 2_u8.into()).unwrap().critical);
-        assert!(!read("urgency", 1_u8.into()).unwrap().critical);
+        assert!(read("transient", true.into()).transient);
+        assert!(read("urgency", 2_u8.into()).critical);
+        assert!(!read("urgency", 1_u8.into()).critical);
 
         // Two rows with one pixel each, and padding only after the first.
         let image = (1, 2, 4, false, 8, 3, vec![1_u8, 2, 3, 0, 4, 5, 6]);
         assert_eq!(
-            read("image-data", Structure::from(image).into())
-                .unwrap()
-                .icon,
+            read("image-data", Structure::from(image).into()).icon,
             Some(Icon::Pixels {
                 width: 1,
                 height: 2,
@@ -806,9 +1093,7 @@ pub(crate) mod tests {
         );
         let truncated = (1, 2, 4, false, 8, 3, vec![1_u8, 2, 3, 0, 4]);
         assert_eq!(
-            read("image-data", Structure::from(truncated).into())
-                .unwrap()
-                .icon,
+            read("image-data", Structure::from(truncated).into()).icon,
             None
         );
     }

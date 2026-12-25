@@ -12,6 +12,10 @@ export struct NotificationRow {
     can-open: bool,
     // The labels of the other actions.
     actions: [string],
+    // Whether the user is writing an answer, and what it contains so far.
+    replying: bool,
+    draft: string,
+    reply-hint: string,
     // Whether it arrived after the center was last open.
     is-new: bool,
     has-icon: bool,
@@ -70,11 +74,88 @@ component SlantedSwitch inherits Rectangle {
     }
 }
 
-component NotificationCard inherits Rectangle {
+// Shows the answer. The panel handles the keyboard.
+component ReplyField inherits HorizontalLayout {
+    in property <string> draft;
+    in property <string> hint;
+    callback sent;
+
+    private property <bool> cursor-lit: true;
+
+    padding-top: 10px;
+    spacing: 4px;
+    changed draft => { root.cursor-lit = true; }
+
+    Timer {
+        interval: 530ms;
+        running: true;
+        triggered => { root.cursor-lit = !root.cursor-lit; }
+    }
+
+    Rectangle {
+        horizontal-stretch: 1;
+        height: 22px;
+
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: self.width / 1px - 1;
+            viewbox-height: 21;
+            commands: "M 9 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 10) + " 21 L 0 21 Z";
+            fill: Theme.surface;
+            stroke: Theme.cyan;
+            stroke-width: 1px;
+        }
+
+        Rectangle {
+            x: 14px;
+            width: parent.width - 28px;
+            clip: true;
+
+            typed := BarText {
+                // Keeps the end visible.
+                x: min(0px, parent.width - self.width - 4px);
+                width: self.preferred-width;
+                height: 100%;
+                text: root.draft;
+                color: Theme.text;
+                font-size: 15px;
+            }
+
+            if root.draft == "": BarText {
+                x: 6px;
+                width: parent.width - 6px;
+                height: 100%;
+                text: root.hint;
+                overflow: elide;
+                color: Theme.text-muted.with-alpha(45%);
+                font-size: 14px;
+            }
+
+            Rectangle {
+                x: typed.x + typed.width + 1px;
+                width: 2px;
+                height: 14px;
+                background: Theme.cyan;
+                visible: root.cursor-lit;
+            }
+        }
+    }
+
+    SlantedButton {
+        text: "SEND";
+        enabled: root.draft != "";
+        clicked => { root.sent(); }
+    }
+}
+
+export component NotificationCard inherits Rectangle {
     in property <NotificationRow> notification;
     callback dismissed;
     callback opened;
     callback invoked(int);
+    // Sends the answer.
+    callback replied;
 
     private property <bool> hovered: touch.has-hover;
     // Only while a click would open it, so not on its buttons.
@@ -124,7 +205,7 @@ component NotificationCard inherits Rectangle {
     // Contains everything that can be clicked, so that it stays hovered there as well.
     touch := TouchArea {
         open-touch := ClickArea {
-            enabled: root.notification.can-open;
+            enabled: root.notification.can-open && !root.notification.replying;
             accessible-label: "Open";
             clicked => { root.opened(); }
         }
@@ -239,7 +320,13 @@ component NotificationCard inherits Rectangle {
                     }
                 }
 
-                if root.notification.actions.length > 0: Rectangle {
+                if root.notification.replying: ReplyField {
+                    draft: root.notification.draft;
+                    hint: root.notification.reply-hint;
+                    sent => { root.replied(); }
+                }
+
+                if root.notification.actions.length > 0 && !root.notification.replying: Rectangle {
                     height: root.action-rows * 28px + 4px;
 
                     for action[i] in root.notification.actions: SlantedButton {
@@ -273,7 +360,10 @@ component NotificationCard inherits Rectangle {
                 stroke-width: 2px;
                 opacity: root.hovered ? 1 : 0;
             }
-        }    }
+        }
+    }
+
+    @children
 }
 
 // Lists the notifications, newest first. Its height is set by the panel.
@@ -287,6 +377,7 @@ export component NotificationCenter inherits Window {
     callback opened(int);
     // Receives the notification and its action.
     callback invoked(int, int);
+    callback replied;
     callback cleared;
     callback toggle-do-not-disturb;
 
@@ -417,6 +508,7 @@ export component NotificationCenter inherits Window {
                         dismissed => { root.dismissed(i); }
                         opened => { root.opened(i); }
                         invoked(action) => { root.invoked(i, action); }
+                        replied => { root.replied(); }
                     }
                 }
             }

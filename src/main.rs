@@ -29,6 +29,7 @@ mod radio;
 mod status;
 mod streams;
 mod system;
+mod toasts;
 mod traffic;
 mod tray;
 mod tray_ui;

@@ -48,9 +48,11 @@ The bell between the menu icon and the desktops shows the number of notification
 
 The `DND` switch turns on "do not disturb". Rillway keeps collecting notifications, and the bell is red and crossed out. It is off again after a restart.
 
-If another shell already provides the notification service (`org.freedesktop.Notifications`), Rillway reads along on the session bus and shows the same notifications. Dismissing one in Rillway does not affect the other shell. Otherwise, or as soon as the other shell quits, Rillway provides the service. It does not show notifications on the screen when they arrive.
+New notifications appear at the top right of the focused monitor, up to four at a time, and stay for six seconds or as long as the application asks. The line at the bottom shows the remaining time. It stops while the pointer is on one of them. Critical ones stay until they are closed. While `DND` is on, only critical ones appear.
 
-Click a notification to run its default action, which usually opens the application, or use the buttons for its other actions. Applications only accept this from the program that provides the service, so the actions are hidden while another shell does.
+Click a notification to run its default action, which usually opens the application, or use the buttons for its other actions. If the application accepts answers, its button opens a text field: Enter sends the text, and Escape or a click elsewhere cancels. All of this also works later in the notification center. The cross dismisses a notification.
+
+Rillway provides the notification service (`org.freedesktop.Notifications`). If another shell already does and does not give it up, Rillway takes over as soon as that shell quits. Until then it reads along on the session bus: the notification center shows the same notifications, but without their buttons, because applications only accept actions from the program that provides the service. To prevent that, start Rillway first. Dismissing a notification does not affect the other shell.
 
 ## Media
 

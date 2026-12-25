@@ -1,0 +1,56 @@
+import { NotificationCard, NotificationRow } from "notification-center.slint";
+import { Theme } from "common.slint";
+
+// Shows notifications when they arrive, newest first. The panel lets the time pass.
+export component ToastWindow inherits Window {
+    in property <[NotificationRow]> notifications;
+    // For each of them, from 0 (gone) to 1 (completely visible).
+    in property <[float]> reveals;
+    // The share of the time that is left, or 0 if it stays.
+    in property <[float]> remaining;
+    // How much of the window is in use.
+    out property <length> used-height: cards.preferred-height;
+    callback dismissed(int);
+    callback opened(int);
+    callback invoked(int, int);
+    callback replied;
+
+    title: "Rillway notification";
+    background: transparent;
+
+    cards := VerticalLayout {
+        y: 0px;
+        width: 100%;
+        height: self.preferred-height;
+        alignment: start;
+
+        for notification[i] in root.notifications: Rectangle {
+            property <float> reveal: root.reveals[i];
+
+            height: (card.preferred-height + 8px) * self.reveal;
+            clip: true;
+
+            card := NotificationCard {
+                // Comes from the edge of the screen.
+                x: (1 - parent.reveal) * root.width;
+                y: 0px;
+                width: root.width;
+                height: self.preferred-height;
+                notification: notification;
+                dismissed => { root.dismissed(i); }
+                opened => { root.opened(i); }
+                invoked(action) => { root.invoked(i, action); }
+                replied => { root.replied(); }
+
+                // Ends at the cut corner.
+                Rectangle {
+                    x: 0px;
+                    y: parent.height - 2px;
+                    width: (parent.width - 14px) * root.remaining[i];
+                    height: 2px;
+                    background: Theme.cyan;
+                }
+            }
+        }
+    }
+}

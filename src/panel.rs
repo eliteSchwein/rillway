@@ -59,7 +59,8 @@ use wayland_client::{
 
 use crate::{
     ActivityWindow, AppLauncher, ControlCenter, Cursor, DesktopOverview, DesktopPreview,
-    NotificationCenter, Overlay, RadioWindow, SystemWindow, TopBar, TrayMenu, activity,
+    NotificationCenter, Overlay, RadioWindow, SystemWindow, ToastWindow, TopBar, TrayMenu,
+    activity,
     activity_ui::{self, ActivityView},
     capture::{
         Capture, Progress,
@@ -78,11 +79,12 @@ use crate::{
     media::{self, Artwork, Players},
     monitor::{self, Report},
     monitor_ui,
-    notifications::{self, History, Key},
+    notifications::{self, Entry, History, Invocation, Key, Reply},
     preview::{OverviewView, Picture, PreviewView, Tile},
     radio,
     status::Status,
     system::{self, Action, Snapshot},
+    toasts::{self, Toasts},
     tray::{self, Request, Update},
     tray_ui::{self, MENU_WIDTH, MenuView},
     updates, visualizer,
@@ -102,12 +104,14 @@ const NOTIFICATIONS_SIZE: (u32, u32) = (460, 600);
 const RESERVED_HEIGHT: u32 = 100;
 const OVERLAY_SIZE: (u32, u32) = (440, 444);
 const POPUP_GAP: i32 = 6;
+/// The distance of notifications to the edge of the screen, or to a window there.
+const TOAST_MARGIN: i32 = 8;
 const OPEN_TIME: Duration = Duration::from_millis(220);
 const CLOSE_TIME: Duration = Duration::from_millis(140);
 /// How long the pointer rests on a desktop before its preview opens.
 const PREVIEW_DELAY: Duration = Duration::from_millis(150);
 /// How long to wait for the next step of an animation that no frame callback drives.
-const ANIMATION_STEP: Duration = Duration::from_millis(16);
+pub(crate) const ANIMATION_STEP: Duration = Duration::from_millis(16);
 
 /// Identifies the bar of one output.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -129,6 +133,10 @@ enum UiEvent {
     /// The notification and its action, or `None` for the default action.
     InvokeNotification(usize, Option<usize>),
     ClearNotifications,
+    /// The same for the notifications on the screen.
+    DismissToast(usize),
+    InvokeToast(usize, Option<usize>),
+    SendReply,
     ToggleDoNotDisturb,
     MenuBack,
     /// Contain the position among the visible rows of the launcher.
@@ -149,7 +157,7 @@ enum Placement {
 
 /// How far the popup has unfolded.
 #[derive(Default)]
-struct Reveal {
+pub(crate) struct Reveal {
     /// From 0 (closed) to 1 (open).
     progress: f32,
     opening: bool,
@@ -158,7 +166,7 @@ struct Reveal {
 }
 
 impl Reveal {
-    fn open() -> Self {
+    pub(crate) fn open() -> Self {
         Self {
             opening: true,
             ..Self::default()
@@ -166,22 +174,27 @@ impl Reveal {
     }
 
     /// Unfolds again from wherever it is now.
-    fn reopen(&mut self) {
+    pub(crate) fn reopen(&mut self) {
         self.opening = true;
         self.updated = None;
     }
 
     /// Folds up from wherever it is now.
-    fn close(&mut self) {
+    pub(crate) fn close(&mut self) {
         self.opening = false;
         self.updated = None;
     }
 
-    fn is_moving(&self) -> bool {
+    /// Whether it is unfolding or completely visible.
+    pub(crate) fn is_open(&self) -> bool {
+        self.opening
+    }
+
+    pub(crate) fn is_moving(&self) -> bool {
         self.progress != if self.opening { 1.0 } else { 0.0 }
     }
 
-    fn advance(&mut self, now: Instant) {
+    pub(crate) fn advance(&mut self, now: Instant) {
         let elapsed = self
             .updated
             .replace(now)
@@ -195,7 +208,7 @@ impl Reveal {
     }
 
     /// The visible share: opening slows down at the end, closing speeds up.
-    fn visible(&self) -> f32 {
+    pub(crate) fn visible(&self) -> f32 {
         1.0 - (1.0 - self.progress).powi(3)
     }
 }
@@ -304,6 +317,8 @@ struct Ui {
     activity_window: UiWindow,
     system: SystemWindow,
     system_window: UiWindow,
+    toasts: ToastWindow,
+    toasts_window: UiWindow,
 }
 
 impl Ui {
@@ -331,6 +346,8 @@ impl Ui {
         let activity_window = UiWindow::new(&activity, &windows)?;
         let system = SystemWindow::new()?;
         let system_window = UiWindow::new(&system, &windows)?;
+        let toasts = ToastWindow::new()?;
+        let toasts_window = UiWindow::new(&toasts, &windows)?;
         Ok(Self {
             windows,
             overlay,
@@ -353,6 +370,8 @@ impl Ui {
             activity_window,
             system,
             system_window,
+            toasts,
+            toasts_window,
         })
     }
 
@@ -388,6 +407,38 @@ impl Ui {
             move |index, action| {
                 if let (Ok(index), Ok(action)) = (usize::try_from(index), usize::try_from(action)) {
                     emit(&events, UiEvent::InvokeNotification(index, Some(action)));
+                }
+            }
+        });
+        self.notifications.on_replied({
+            let events = events.clone();
+            move || emit(&events, UiEvent::SendReply)
+        });
+        self.toasts.on_replied({
+            let events = events.clone();
+            move || emit(&events, UiEvent::SendReply)
+        });
+        self.toasts.on_dismissed({
+            let events = events.clone();
+            move |index| {
+                if let Ok(index) = usize::try_from(index) {
+                    emit(&events, UiEvent::DismissToast(index));
+                }
+            }
+        });
+        self.toasts.on_opened({
+            let events = events.clone();
+            move |index| {
+                if let Ok(index) = usize::try_from(index) {
+                    emit(&events, UiEvent::InvokeToast(index, None));
+                }
+            }
+        });
+        self.toasts.on_invoked({
+            let events = events.clone();
+            move |index, action| {
+                if let (Ok(index), Ok(action)) = (usize::try_from(index), usize::try_from(action)) {
+                    emit(&events, UiEvent::InvokeToast(index, Some(action)));
                 }
             }
         });
@@ -625,6 +676,13 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         history: History::default(),
         notification_requests,
         do_not_disturb: false,
+        toasts: Toasts::default(),
+        toast_surface: None,
+        toast_bar: None,
+        toasts_hovered: false,
+        reply: None,
+        reply_on_toast: false,
+        occupied_right: 0,
         players: Players::default(),
         artwork: None,
         media_requests,
@@ -661,9 +719,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         .handle()
         .insert_source(notification_source, |event, _, panel: &mut Panel| {
             if let ChannelEvent::Msg(update) = event {
-                let scales = panel.bars.iter().map(|bar| bar.surface.scale);
-                panel.history.apply(update, scales.max().unwrap_or(1));
-                panel.show_notifications();
+                panel.update_notifications(update);
             }
         })
         .map_err(|error| error.error)?;
@@ -777,6 +833,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         if panel.needs_animation_step() {
             timeout = timeout.min(ANIMATION_STEP);
         }
+        if let Some(delay) = panel.toasts.next_step(panel.are_toasts_paused()) {
+            timeout = timeout.min(delay);
+        }
         event_loop.dispatch(timeout, &mut panel)?;
         update_timers_and_animations();
         panel.handle_ui_events();
@@ -795,6 +854,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         }
         panel.advance_popup(now);
         panel.update_preview(now);
+        panel.advance_toasts(now);
         panel.draw()?;
     }
 }
@@ -1135,6 +1195,18 @@ struct Panel {
     history: History,
     notification_requests: Sender<notifications::Request>,
     do_not_disturb: bool,
+    /// The notifications on the screen, and the surface for all of them.
+    toasts: Toasts,
+    toast_surface: Option<SlintSurface>,
+    /// The bar whose output shows them.
+    toast_bar: Option<BarId>,
+    toasts_hovered: bool,
+    /// The answer that is being written.
+    reply: Option<Reply>,
+    /// Whether that happens on the screen instead of in the notification center.
+    reply_on_toast: bool,
+    /// How much of the right edge is covered by the open popup.
+    occupied_right: i32,
     players: Players,
     /// The picture of the current title.
     artwork: Option<Artwork>,
@@ -1221,6 +1293,10 @@ impl Panel {
             self.close_popup();
             self.closing = None;
         }
+        if self.toast_bar == Some(bar.id) {
+            // Continues on another output.
+            self.close_toasts();
+        }
         if self.hovered.is_some_and(|hovered| hovered.bar == bar.id) {
             self.hovered = None;
         }
@@ -1241,6 +1317,7 @@ impl Panel {
         for surface in bars
             .chain(&mut self.popup)
             .chain(&mut self.closing)
+            .chain(&mut self.toast_surface)
             .chain(preview)
         {
             surface.draw(&mut self.pool, &self.qh)?;
@@ -1265,6 +1342,7 @@ impl Panel {
                 .iter()
                 .map(|bar| &bar.surface)
                 .chain(popup)
+                .chain(&self.toast_surface)
                 .any(|surface| is_waiting(surface) && surface.ui.window.has_active_animations())
     }
 
@@ -1462,17 +1540,21 @@ impl Panel {
                     let key = self.history.dismiss(index);
                     self.announce_dismissed(key);
                 }
+                UiEvent::DismissToast(index) => {
+                    if let Some(entry) = self.toasts.get(index) {
+                        self.history.remove(&entry.key);
+                        self.announce_dismissed([entry.key.clone()]);
+                    }
+                }
+                UiEvent::InvokeToast(index, action) => {
+                    if let Some(entry) = self.toasts.get(index) {
+                        self.invoke(entry, action, true);
+                    }
+                }
+                UiEvent::SendReply => self.send_reply(),
                 UiEvent::InvokeNotification(index, action) => {
-                    if let Some(request) = self.history.invoke(index, action) {
-                        // Makes way for the window that the application may open. The
-                        // notification disappears once its service has closed it.
-                        if !matches!(
-                            request,
-                            notifications::Request::Invoke { resident: true, .. }
-                        ) {
-                            self.close_popup();
-                        }
-                        self.request_notifications(request);
+                    if let Some(entry) = self.history.get(index) {
+                        self.invoke(entry, action, false);
                     }
                 }
                 UiEvent::ClearNotifications => {
@@ -1480,8 +1562,7 @@ impl Panel {
                     self.announce_dismissed(keys);
                 }
                 UiEvent::ToggleDoNotDisturb => {
-                    self.do_not_disturb = !self.do_not_disturb;
-                    self.show_notifications();
+                    self.set_do_not_disturb(!self.do_not_disturb);
                 }
                 UiEvent::LaunchRow(row) => {
                     self.launcher.select_row(row);
@@ -1549,14 +1630,8 @@ impl Panel {
                 }
                 self.close_popup();
                 if !is_open {
-                    let monitor = self.desktops.focused_monitor();
-                    let bar = self
-                        .bars
-                        .iter()
-                        .find(|bar| Some(bar.output_name.as_str()) == monitor)
-                        .or(self.bars.first())
-                        .ok_or("there is no bar")?;
-                    self.open_window(bar.id, title);
+                    let bar = self.focused_bar().ok_or("there is no bar")?.id;
+                    self.open_window(bar, title);
                     if self.overlay != Some(title) {
                         return Err(match window {
                             ipc::Window::Radio => "no media player is running",
@@ -1569,8 +1644,7 @@ impl Panel {
             PanelCommand::CloseWindow => self.close_popup(),
             PanelCommand::DoNotDisturb(change) => {
                 if let Some(change) = change {
-                    self.do_not_disturb = change.apply(self.do_not_disturb);
-                    self.show_notifications();
+                    self.set_do_not_disturb(change.apply(self.do_not_disturb));
                 }
                 return Ok(if self.do_not_disturb { "on" } else { "off" }.into());
             }
@@ -1722,7 +1796,20 @@ impl Panel {
     }
 
     fn press_key(&mut self, event: &KeyEvent) {
-        if self.overlay == Some(CONTROL_CENTER) && self.center.is_asking() {
+        if let Some(reply) = &mut self.reply {
+            if event.keysym == Keysym::Escape {
+                self.end_reply();
+            } else if let Some(key) =
+                LauncherKey::read(event.keysym, event.utf8.as_deref(), self.is_ctrl_pressed)
+            {
+                if key == LauncherKey::Launch {
+                    self.send_reply();
+                } else {
+                    reply.edit(&key);
+                    self.show_notifications();
+                }
+            }
+        } else if self.overlay == Some(CONTROL_CENTER) && self.center.is_asking() {
             if event.keysym == Keysym::Escape {
                 self.center.handle(CenterEvent::CancelPassword);
             } else if let Some(key) =
@@ -1775,6 +1862,8 @@ impl Panel {
         bar.ui.set_open_overlay(NOTIFICATIONS.into());
         self.overlay = Some(NOTIFICATIONS);
         self.history.open();
+        // It lists the same ones.
+        self.toasts.hide(true);
         self.show_notifications();
         self.request_notifications(notifications::Request::Refresh);
         self.open_popup(
@@ -1865,8 +1954,11 @@ impl Panel {
     fn show_notifications(&mut self) {
         if self.overlay == Some(NOTIFICATIONS) {
             self.history.mark_read();
-            self.history.show(&self.ui.notifications);
+            let reply = self.reply.as_ref().filter(|_| !self.reply_on_toast);
+            self.history.show(&self.ui.notifications, reply);
         }
+        let reply = self.reply.as_ref().filter(|_| self.reply_on_toast);
+        self.toasts.show(&self.ui.toasts, &self.history, reply);
         self.ui
             .notifications
             .set_do_not_disturb(self.do_not_disturb);
@@ -1890,9 +1982,229 @@ impl Panel {
 
     fn announce_dismissed(&mut self, keys: impl IntoIterator<Item = Key>) {
         for key in keys {
+            self.forget_notification(&key);
             self.request_notifications(notifications::Request::Dismissed(key));
         }
         self.show_notifications();
+    }
+
+    fn update_notifications(&mut self, update: notifications::Update) {
+        if let notifications::Update::Closed(key) = &update {
+            self.forget_notification(key);
+        }
+        let scales = self.bars.iter().map(|bar| bar.surface.scale);
+        let shown = self.history.apply(update, scales.max().unwrap_or(1));
+        // Another service shows its notifications itself.
+        if let Some(entry) = shown
+            && self.history.is_own(&entry)
+        {
+            let is_silent = self.do_not_disturb && !entry.is_critical();
+            if self.overlay != Some(NOTIFICATIONS) && !is_silent {
+                self.toasts.add(entry);
+            } else if entry.is_transient() {
+                self.request_notifications(notifications::Request::Expired(entry.key.clone()));
+            }
+        }
+        self.show_notifications();
+    }
+
+    /// Hides a notification that is closed, together with an unfinished answer.
+    fn forget_notification(&mut self, key: &Key) {
+        self.toasts.remove(key);
+        if self.reply.as_ref().is_some_and(|reply| reply.key() == key) {
+            self.end_reply();
+        }
+    }
+
+    fn set_do_not_disturb(&mut self, is_on: bool) {
+        self.do_not_disturb = is_on;
+        if is_on {
+            self.toasts.hide(false);
+        }
+        self.show_notifications();
+    }
+
+    /// Runs an action of a notification, or its default action for `None`.
+    fn invoke(&mut self, entry: Rc<Entry>, action: Option<usize>, on_toast: bool) {
+        match entry.invoke(action) {
+            Some(Invocation::Reply) => self.start_reply(entry, on_toast),
+            Some(Invocation::Request(request)) => {
+                // Makes way for the window that the application may open. The notification
+                // disappears from the list once its service has closed it.
+                if !entry.is_resident() {
+                    if on_toast {
+                        self.forget_notification(&entry.key);
+                    } else {
+                        self.close_popup();
+                    }
+                }
+                self.request_notifications(request);
+            }
+            None => {}
+        }
+    }
+
+    fn start_reply(&mut self, entry: Rc<Entry>, on_toast: bool) {
+        self.end_reply();
+        if on_toast {
+            // Only one surface can have the keyboard.
+            self.close_popup();
+            self.catch_clicks();
+            self.set_toast_keyboard(KeyboardInteractivity::Exclusive);
+        }
+        self.reply = Some(Reply::new(entry));
+        self.reply_on_toast = on_toast;
+        self.show_notifications();
+    }
+
+    /// Discards the answer and returns the keyboard.
+    fn end_reply(&mut self) {
+        if self.reply.take().is_none() {
+            return;
+        }
+        if self.reply_on_toast {
+            self.click_catchers.clear();
+            self.set_toast_keyboard(KeyboardInteractivity::None);
+        }
+        self.show_notifications();
+    }
+
+    fn send_reply(&mut self) {
+        let Some(request) = self.reply.as_ref().and_then(Reply::request) else {
+            return;
+        };
+        self.end_reply();
+        self.request_notifications(request);
+    }
+
+    fn set_toast_keyboard(&self, interactivity: KeyboardInteractivity) {
+        if let Some(surface) = &self.toast_surface {
+            surface.layer.set_keyboard_interactivity(interactivity);
+            surface.layer.commit();
+        }
+    }
+
+    /// Whether the notifications on the screen stay, because the user is busy with them.
+    fn are_toasts_paused(&self) -> bool {
+        self.toasts_hovered || (self.reply.is_some() && self.reply_on_toast)
+    }
+
+    /// Opens, changes or closes the surface of the notifications on the screen.
+    fn advance_toasts(&mut self, now: Instant) {
+        if self.toasts.is_empty() {
+            return;
+        }
+        if self.toast_surface.is_none() {
+            self.open_toasts();
+        }
+        // Their time starts once they can be seen.
+        let is_visible = |surface: &SlintSurface| surface.logical_size.is_some();
+        if !self.toast_surface.as_ref().is_some_and(is_visible) {
+            return;
+        }
+        let (is_changed, expired) = self.toasts.advance(now, self.are_toasts_paused());
+        for entry in expired {
+            // The others can still be used in the notification center.
+            if entry.is_transient() {
+                self.request_notifications(notifications::Request::Expired(entry.key.clone()));
+            }
+        }
+        if self.toasts.is_empty() {
+            self.close_toasts();
+        }
+        if is_changed {
+            self.show_notifications();
+        } else {
+            self.toasts.show_progress(&self.ui.toasts);
+        }
+        self.update_toast_region();
+    }
+
+    fn open_toasts(&mut self) {
+        let Some(bar) = self.focused_bar() else {
+            return;
+        };
+        let (id, output, scale) = (bar.id, bar.output.clone(), bar.surface.scale);
+        let (width, height) = toasts::SIZE;
+        let height = self.limit_height(bar, height);
+        let surface = self.compositor.create_surface(&self.qh);
+        let layer = self.layer_shell.create_layer_surface(
+            &self.qh,
+            surface,
+            Layer::Overlay,
+            Some("rillway-toasts"),
+            Some(&output),
+        );
+        layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
+        layer.set_size(width, height);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        let mut surface = SlintSurface::new(layer, self.ui.toasts_window.clone());
+        surface.scale = scale;
+        self.toast_surface = Some(surface);
+        self.toast_bar = Some(id);
+        self.update_toast_region();
+        self.place_toasts();
+    }
+
+    fn close_toasts(&mut self) {
+        if self.reply_on_toast {
+            self.end_reply();
+        }
+        if let Some(surface) = self.toast_surface.take() {
+            surface.ui.window.dispatch_event(WindowEvent::PointerExited);
+        }
+        self.toast_bar = None;
+        // The compositor does not report that the pointer has left a surface that is gone.
+        self.toasts_hovered = false;
+    }
+
+    /// Keeps the notifications next to a popup at the right edge.
+    fn place_toasts(&self) {
+        if let Some(surface) = &self.toast_surface {
+            let is_beside = self.toast_bar == self.popup_bar;
+            let occupied = if is_beside { self.occupied_right } else { 0 };
+            surface
+                .layer
+                .set_margin(POPUP_GAP, occupied + TOAST_MARGIN, 0, 0);
+            surface.layer.commit();
+        }
+    }
+
+    /// Lets clicks below the notifications through.
+    fn update_toast_region(&self) {
+        let Some(surface) = &self.toast_surface else {
+            return;
+        };
+        match Region::new(&self.compositor) {
+            Ok(region) => {
+                let height = self.ui.toasts.get_used_height().ceil() as i32;
+                region.add(0, 0, toasts::SIZE.0 as i32, height);
+                // Applied by the commit of the redraw that follows any change of the height.
+                surface
+                    .layer
+                    .wl_surface()
+                    .set_input_region(Some(region.wl_region()));
+            }
+            Err(error) => eprintln!("rillway: could not set the input region: {error}"),
+        }
+    }
+
+    /// The bar of the monitor that is being used.
+    fn focused_bar(&self) -> Option<&Bar> {
+        let monitor = self.desktops.focused_monitor();
+        self.bars
+            .iter()
+            .find(|bar| Some(bar.output_name.as_str()) == monitor)
+            .or(self.bars.first())
+    }
+
+    /// Notices clicks on everything except for the bars and the surfaces of Rillway.
+    fn catch_clicks(&mut self) {
+        self.click_catchers = self
+            .bars
+            .iter()
+            .filter_map(|bar| self.create_click_catcher(&bar.output))
+            .collect();
     }
 
     fn open_overview(&mut self, id: BarId) {
@@ -2005,11 +2317,9 @@ impl Panel {
             return;
         };
         let (output, scale) = (bar.output.clone(), bar.surface.scale);
-        self.click_catchers = self
-            .bars
-            .iter()
-            .filter_map(|bar| self.create_click_catcher(&bar.output))
-            .collect();
+        // Only one surface can have the keyboard.
+        self.end_reply();
+        self.catch_clicks();
         // Both may share a window, which can only be shown once.
         self.closing = None;
         self.reveal = Reveal::open();
@@ -2040,6 +2350,11 @@ impl Panel {
         popup.scale = scale;
         self.popup = Some(popup);
         self.popup_bar = Some(id);
+        self.occupied_right = match placement {
+            Placement::Right(margin) => margin + size.0 as i32,
+            Placement::Left | Placement::Center => 0,
+        };
+        self.place_toasts();
     }
 
     fn create_click_catcher(&self, output: &wl_output::WlOutput) -> Option<ClickCatcher> {
@@ -2066,7 +2381,10 @@ impl Panel {
     }
 
     fn close_popup(&mut self) {
+        // Clicks outside of it also end an answer on the screen.
+        self.end_reply();
         self.click_catchers.clear();
+        self.occupied_right = 0;
         self.menu = None;
         match self.overlay.take() {
             Some(RADIO) => self.request_media(media::Request::Watch(false)),
@@ -2091,6 +2409,7 @@ impl Panel {
             self.reveal.close();
             self.closing = Some(popup);
         }
+        self.place_toasts();
     }
 
     /// Returns whether the surface belongs to a click catcher.
@@ -2133,6 +2452,7 @@ impl Panel {
             .iter_mut()
             .map(|bar| &mut bar.surface)
             .chain(&mut self.popup)
+            .chain(&mut self.toast_surface)
             .chain(self.preview.iter_mut().map(|preview| &mut preview.surface))
             .find(|candidate| candidate.layer.wl_surface() == surface)
     }
@@ -2219,6 +2539,7 @@ impl CompositorHandler for Panel {
             .iter_mut()
             .map(|bar| &mut bar.surface)
             .chain(&mut self.popup)
+            .chain(&mut self.toast_surface)
             .chain(&mut self.closing)
             .chain(self.preview.iter_mut().map(|preview| &mut preview.surface))
             .find(|candidate| candidate.layer.wl_surface() == surface);
@@ -2282,6 +2603,8 @@ impl LayerShellHandler for Panel {
             self.closing = None;
         } else if is_shown(&self.closing) {
             self.closing = None;
+        } else if is_shown(&self.toast_surface) {
+            self.close_toasts();
         } else {
             self.preview
                 .take_if(|preview| preview.surface.layer.wl_surface() == surface);
@@ -2400,6 +2723,11 @@ impl PointerHandler for Panel {
     ) {
         for event in events {
             let is_enter = matches!(event.kind, PointerEventKind::Enter { .. });
+            let is_leave = matches!(event.kind, PointerEventKind::Leave { .. });
+            let is_toast = |toasts: &SlintSurface| toasts.layer.wl_surface() == &event.surface;
+            if (is_enter || is_leave) && self.toast_surface.as_ref().is_some_and(is_toast) {
+                self.toasts_hovered = is_enter;
+            }
             let shape = if self.click_catcher(&event.surface).is_some() {
                 if matches!(event.kind, PointerEventKind::Press { .. }) {
                     self.close_popup();
@@ -2410,7 +2738,7 @@ impl PointerHandler for Panel {
             } else {
                 continue;
             };
-            if matches!(event.kind, PointerEventKind::Leave { .. }) {
+            if is_leave {
                 continue;
             }
             if let Some(pointer) = &mut self.pointer {
@@ -2680,14 +3008,69 @@ mod tests {
         let action = |index| UiEvent::InvokeNotification(0, Some(index));
 
         let mut history = notifications::tests::history_with_actions();
-        history.show(&ui.notifications);
-        assert_eq!(clicked_at(160.0), [open(), action(0), open()]);
-        assert_eq!(clicked_at(340.0), [open(), action(1), open()]);
+        history.show(&ui.notifications, None);
+        assert_eq!(clicked_at(130.0), [open(), action(0), open()]);
+        assert_eq!(clicked_at(250.0), [open(), action(1), open()]);
+        assert_eq!(clicked_at(380.0), [open(), action(2), open()]);
+
+        // The answer replaces the buttons, and a click no longer opens the notification.
+        let mut reply = Reply::new(history.get(0).ok_or("no notification")?);
+        history.show(&ui.notifications, Some(&reply));
+        assert_eq!(clicked_at(390.0), []);
+        reply.edit(&LauncherKey::Text("Hi".into()));
+        history.show(&ui.notifications, Some(&reply));
+        assert_eq!(clicked_at(390.0), [UiEvent::SendReply]);
+        assert_eq!(clicked_at(200.0), []);
 
         // Nothing is offered that the service would not carry out.
         history.apply(notifications::Update::Invokable(None), 1);
-        history.show(&ui.notifications);
+        history.show(&ui.notifications, None);
         assert_eq!(clicked_at(160.0), []);
+        Ok(())
+    }
+
+    #[test]
+    fn toasts_can_be_used_and_make_room() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
+        let (width, height) = toasts::SIZE;
+        let window = &ui.toasts_window.window;
+        let history = notifications::tests::history_with_actions();
+        let mut toasts = Toasts::default();
+        toasts.add(history.get(0).ok_or("no notification")?);
+        let start = Instant::now();
+        // Returns the height after the given time.
+        let used_at = |toasts: &mut Toasts, seconds| {
+            toasts.advance(start + Duration::from_secs(seconds), false);
+            toasts.show(&ui.toasts, &history, None);
+            render(window, width, height);
+            ui.toasts.get_used_height()
+        };
+        assert_eq!(used_at(&mut toasts, 0), 0.0);
+        let one = used_at(&mut toasts, 1);
+        assert!(one > 100.0 && one < 200.0, "{one}");
+        click(window, width as f32 - 20.0, 16.0);
+        click(window, 200.0, 40.0);
+        click(window, 120.0, one - 30.0);
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [
+                UiEvent::DismissToast(0),
+                UiEvent::InvokeToast(0, None),
+                UiEvent::InvokeToast(0, Some(0))
+            ]
+        );
+        toasts.add(notifications::tests::entry(
+            9,
+            "Another",
+            notifications::Timeout::Never,
+        ));
+        used_at(&mut toasts, 2);
+        assert!(used_at(&mut toasts, 3) > one);
+        toasts.hide(true);
+        used_at(&mut toasts, 4);
+        assert_eq!(used_at(&mut toasts, 5), 0.0);
         Ok(())
     }
 
@@ -3168,7 +3551,7 @@ mod tests {
         for id in 0..3 {
             history.apply(notifications::tests::shown(id, "Hello"), 1);
         }
-        history.show(&ui.notifications);
+        history.show(&ui.notifications, None);
         let (width, height) = NOTIFICATIONS_SIZE;
         let window = &ui.notifications_window.window;
         render(window, width, height);
@@ -3181,7 +3564,7 @@ mod tests {
         assert_eq!(clicked(window, right, 51.0), [UiEvent::ToggleDoNotDisturb]);
 
         history.clear();
-        history.show(&ui.notifications);
+        history.show(&ui.notifications, None);
         render(window, width, height);
         assert_eq!(clicked(window, right, 79.0), []);
         Ok(())

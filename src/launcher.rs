@@ -340,6 +340,25 @@ pub(crate) enum Key {
 }
 
 impl Key {
+    /// Changes a text whose end is the cursor. Other keys do nothing.
+    pub(crate) fn edit(&self, edited: &mut String) {
+        match self {
+            Self::Text(text) => edited.push_str(text),
+            Self::DeleteCharacter => {
+                edited.pop();
+            }
+            Self::DeleteWord => {
+                let end = edited
+                    .trim_end()
+                    .rfind(char::is_whitespace)
+                    .map_or(0, |space| space + 1);
+                edited.truncate(end);
+            }
+            Self::DeleteAll => edited.clear(),
+            Self::Move(_) | Self::First | Self::Last | Self::Launch => {}
+        }
+    }
+
     pub(crate) fn read(symbol: Keysym, text: Option<&str>, ctrl: bool) -> Option<Self> {
         let page = VISIBLE_ROWS as isize;
         Some(match symbol {
@@ -457,21 +476,8 @@ impl Launcher {
     /// Returns whether the selected application should be started.
     pub(crate) fn handle(&mut self, key: Key) -> bool {
         match key {
-            Key::Text(text) => {
-                self.query.push_str(&text);
-                self.search();
-            }
-            Key::DeleteCharacter => {
-                self.query.pop();
-                self.search();
-            }
-            Key::DeleteWord => {
-                let end = self
-                    .query
-                    .trim_end()
-                    .rfind(char::is_whitespace)
-                    .map_or(0, |space| space + 1);
-                self.query.truncate(end);
+            Key::Text(_) | Key::DeleteCharacter | Key::DeleteWord => {
+                key.edit(&mut self.query);
                 self.search();
             }
             Key::DeleteAll => self.reset(),
