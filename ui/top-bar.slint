@@ -185,6 +185,9 @@ component SectionDivider inherits Path {
 component Highlight inherits Rectangle {
     in property <bool> hovered;
     in property <bool> open;
+    in property <color> accent: Theme.red;
+    // The background while it is open.
+    in property <color> open-fill: Theme.red-muted;
     in property <string> outline;
     // The horizontal position of the pointer.
     in property <length> pointer;
@@ -213,7 +216,7 @@ component Highlight inherits Rectangle {
         viewbox-width: self.width / 1px;
         viewbox-height: 33;
         commands: root.outline;
-        fill: Theme.red-muted.with-alpha(root.solid);
+        fill: root.open-fill.transparentize(1 - root.solid);
     }
 
     lit := Rectangle {
@@ -228,7 +231,7 @@ component Highlight inherits Rectangle {
             viewbox-width: self.width / 1px;
             viewbox-height: 33;
             commands: root.outline;
-            fill: @linear-gradient(180deg, Theme.red.with-alpha(0%) 20%, Theme.red.with-alpha(45% * root.glow) 100%);
+            fill: @linear-gradient(180deg, root.accent.with-alpha(0%) 20%, root.accent.with-alpha(45% * root.glow) 100%);
         }
 
         Rectangle {
@@ -236,7 +239,7 @@ component Highlight inherits Rectangle {
             y: 31px;
             width: root.line-end - root.line-start;
             height: 2px;
-            background: Theme.red;
+            background: root.accent;
         }
     }
 }
@@ -501,6 +504,8 @@ export component TopBar inherits Window {
             width: 100%;
             hovered: desktop-touch.has-hover;
             open: desktop.active;
+            accent: desktop.active ? Theme.cyan : Theme.red;
+            open-fill: Theme.cyan.with-alpha(30%);
             pointer: desktop-touch.x + desktop-touch.mouse-x;
             line-end: self.width - 20px;
             outline: "M 20 0 L 46 0 L 26 33 L 0 33 Z";

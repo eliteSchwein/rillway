@@ -2640,6 +2640,35 @@ mod tests {
     }
 
     #[test]
+    fn active_desktop_is_cyan() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let bar = ui.new_bar()?;
+        let cells = [1, 2].map(|number| DesktopCell {
+            number,
+            active: number == 1,
+            ..DesktopCell::default()
+        });
+        bar.bar.set_desktops(ModelRc::from(cells.as_slice()));
+        let window = &bar.window.window;
+        render(window, 1600, BAR_HEIGHT);
+        settle(window);
+        let pixels = render(window, 1600, BAR_HEIGHT);
+        // Slanted cells reach further left at the bottom.
+        let left = bar.bar.get_desktops_x() as usize + 8;
+        let is_cyan = |x: usize, y: usize| {
+            let pixel = pixels[y * 1600 + x];
+            pixel.blue > pixel.red.saturating_add(20)
+        };
+        // The line and the background above it.
+        assert!(is_cyan(left, 32) && is_cyan(left, 28));
+        // The line stands out from the background, which leaves the number readable.
+        let brightness = |y: usize| pixels[y * 1600 + left].green;
+        assert!(brightness(32) > 2 * brightness(28));
+        assert!(!is_cyan(left + 26, 32) && !is_cyan(left + 26, 28));
+        Ok(())
+    }
+
+    #[test]
     fn hovering_desktops_is_reported() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         let bar = ui.new_bar()?;
