@@ -490,6 +490,14 @@ impl Ui {
     }
 }
 
+fn show_levels(model: &VecModel<i32>, levels: &[i32]) {
+    for (index, level) in levels.iter().enumerate() {
+        if model.row_data(index) != Some(*level) {
+            model.set_row_data(index, *level);
+        }
+    }
+}
+
 fn emit(events: &Sender<UiEvent>, event: UiEvent) {
     // The panel keeps the receiver for as long as the callbacks exist.
     let _ = events.send(event);
@@ -550,6 +558,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
 
     let levels = Rc::new(VecModel::from(vec![0; visualizer::BARS]));
     ui.radio.set_levels(ModelRc::from(levels.clone()));
+    let small_levels = Rc::new(VecModel::from(vec![0; visualizer::SMALL_BARS]));
 
     let mut panel = Panel {
         connection: connection.clone(),
@@ -603,6 +612,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         media_requests,
         visualizer,
         levels,
+        small_levels,
         menu: None,
         overlay: None,
         menu_anchor: Rc::default(),
@@ -699,13 +709,13 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         .handle()
         .insert_source(level_source, |event, _, panel: &mut Panel| match event {
             ChannelEvent::Msg(visualizer::Update::Levels(levels)) => {
-                for (index, level) in levels.into_iter().enumerate() {
-                    if panel.levels.row_data(index) != Some(level) {
-                        panel.levels.set_row_data(index, level);
-                    }
-                }
+                show_levels(&panel.small_levels, &visualizer::shrink(&levels));
+                show_levels(&panel.levels, levels.as_slice());
             }
-            ChannelEvent::Msg(visualizer::Update::Unavailable) => panel.levels.clear(),
+            ChannelEvent::Msg(visualizer::Update::Unavailable) => {
+                panel.levels.clear();
+                panel.small_levels.clear();
+            }
             ChannelEvent::Closed => {}
         })
         .map_err(|error| error.error)?;
@@ -1097,8 +1107,10 @@ struct Panel {
     media_requests: Sender<media::Request>,
     /// Receives whose sound to visualize, or `None` to stop.
     visualizer: Sender<Option<visualizer::Source>>,
-    /// The heights of its bars, which all outputs share.
+    /// The heights of its bars in the radio.
     levels: Rc<VecModel<i32>>,
+    /// The same for the small one, which all outputs share.
+    small_levels: Rc<VecModel<i32>>,
     menu: Option<MenuView>,
     /// The title of the open overlay.
     overlay: Option<&'static str>,
@@ -1129,7 +1141,7 @@ impl Panel {
         media::show(&contents.bar, self.players.current());
         contents
             .bar
-            .set_media_levels(ModelRc::from(self.levels.clone()));
+            .set_media_levels(ModelRc::from(self.small_levels.clone()));
         self.show_notification_count(&contents.bar);
         self.activity.show_on_bar(&contents.bar);
         controls::show(&contents.bar, &self.snapshot);
@@ -2884,28 +2896,28 @@ mod tests {
             received.try_iter().collect::<Vec<_>>()
         };
         // Neither shuffling nor going back is possible in the test data.
-        assert_eq!(clicked(58.0, 376.0), []);
-        assert_eq!(clicked(136.0, 376.0), []);
-        assert_eq!(clicked(230.0, 376.0), [Request::Toggle]);
-        assert_eq!(clicked(324.0, 376.0), [Request::Next]);
-        assert_eq!(clicked(402.0, 376.0), [Request::CycleRepeat]);
-        assert_eq!(clicked(230.0, 322.0), [Request::Seek(0.5)]);
+        assert_eq!(clicked(58.0, 328.0), []);
+        assert_eq!(clicked(136.0, 328.0), []);
+        assert_eq!(clicked(230.0, 328.0), [Request::Toggle]);
+        assert_eq!(clicked(324.0, 328.0), [Request::Next]);
+        assert_eq!(clicked(402.0, 328.0), [Request::CycleRepeat]);
+        assert_eq!(clicked(230.0, 274.0), [Request::Seek(0.5)]);
         // The second station.
-        assert_eq!(clicked(230.0, 519.0), [Request::Select("b".into())]);
+        assert_eq!(clicked(230.0, 471.0), [Request::Select("b".into())]);
 
-        assert_eq!(clicked(217.0, 414.0).last(), Some(&Request::SetVolume(50)));
-        assert_eq!(clicked(23.0, 414.0), [Request::ToggleMute]);
+        assert_eq!(clicked(217.0, 366.0).last(), Some(&Request::SetVolume(50)));
+        assert_eq!(clicked(23.0, 366.0), [Request::ToggleMute]);
         // Players without sound have no volume.
         players.list[0].volume = None;
         radio::show(&ui.radio, &players);
-        assert_eq!(clicked(217.0, 414.0), []);
-        assert_eq!(clicked(23.0, 414.0), []);
+        assert_eq!(clicked(217.0, 366.0), []);
+        assert_eq!(clicked(23.0, 366.0), []);
 
         // Live streams cannot be searched.
         players.list[0].length = None;
         players.list[0].can_seek = false;
         radio::show(&ui.radio, &players);
-        assert_eq!(clicked(230.0, 322.0), []);
+        assert_eq!(clicked(230.0, 274.0), []);
         assert_eq!(ui.radio.get_length(), "LIVE");
         Ok(())
     }

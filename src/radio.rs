@@ -12,7 +12,7 @@ use crate::{
 pub(crate) const WIDTH: u32 = 460;
 /// Everything above and below the list of stations, and one of its rows. Both match
 /// `radio.slint`.
-const HEIGHT_WITHOUT_STATIONS: u32 = 474;
+const HEIGHT_WITHOUT_STATIONS: u32 = 426;
 const STATION_HEIGHT: u32 = 44;
 /// The list scrolls if there are more.
 const MAX_VISIBLE_STATIONS: usize = 4;

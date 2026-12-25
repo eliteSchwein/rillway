@@ -259,7 +259,7 @@ export component RadioWindow inherits Window {
     in property <string> artist;
     in property <bool> has-cover;
     in property <image> cover;
-    // Between 0 and 18, or empty if there is no visualizer.
+    // Heights in pixels, or empty if there is no visualizer.
     in property <[int]> levels;
     in property <string> position;
     in property <string> length;
@@ -363,9 +363,55 @@ export component RadioWindow inherits Window {
                 }
             }
 
+            // The display next to the cover. The sound moves behind its text.
+            Rectangle {
+                x: 172px;
+                y: 104px;
+                width: 272px;
+                height: 148px;
+                background: Theme.ink;
+
+                for level[column] in root.levels: Rectangle {
+                    x: column * 4px;
+                    y: parent.height - self.height;
+                    width: 3px;
+                    height: max(1px, level * 1px);
+                    // Dark enough to read the text in front of it.
+                    background: root.station.playing ? @linear-gradient(0deg, Theme.red-muted.with-alpha(65%) 0%, Theme.red-faint.with-alpha(75%) 100%) : Theme.red-faint;
+
+                    Rectangle {
+                        y: 0px;
+                        height: 2px;
+                        visible: root.station.playing && level > 2;
+                        background: Theme.cyan.with-alpha(45%);
+                    }
+                }
+
+                Path {
+                    x: parent.width - self.width;
+                    y: parent.height - self.height;
+                    width: 24px;
+                    height: 24px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M 24 0 L 24 24 L 0 24 Z";
+                    fill: Theme.surface;
+                }
+
+                Path {
+                    width: 100%;
+                    height: 100%;
+                    viewbox-width: 272;
+                    viewbox-height: 148;
+                    commands: "M 0.5 0.5 L 271.5 0.5 L 271.5 124 L 248 147.5 L 0.5 147.5 Z";
+                    stroke: Theme.outline;
+                    stroke-width: 1px;
+                }
+            }
+
             frequency := BarText {
-                x: 180px;
-                y: 98px;
+                x: 184px;
+                y: 104px;
                 width: self.preferred-width;
                 height: 46px;
                 text: root.station.frequency;
@@ -375,7 +421,7 @@ export component RadioWindow inherits Window {
 
             BarText {
                 x: frequency.x + frequency.width + 8px;
-                y: 121px;
+                y: 127px;
                 height: 16px;
                 text: "MHZ";
                 color: Theme.text-muted;
@@ -384,16 +430,16 @@ export component RadioWindow inherits Window {
             }
 
             Tag {
-                x: root.width - self.width - 16px;
-                y: 108px;
+                x: root.width - self.width - 24px;
+                y: 112px;
                 text: root.station.playing ? "ON AIR" : "PAUSED";
                 fill: root.station.playing ? Theme.red : Theme.text-muted;
             }
 
             BarText {
-                x: 180px;
-                y: 146px;
-                width: root.width - self.x - 16px;
+                x: 184px;
+                y: 148px;
+                width: root.width - self.x - 28px;
                 height: 18px;
                 text: root.station.name;
                 overflow: elide;
@@ -403,10 +449,10 @@ export component RadioWindow inherits Window {
             }
 
             VerticalLayout {
-                x: 180px;
+                x: 184px;
                 y: 168px;
-                width: root.width - self.x - 16px;
-                height: 84px;
+                width: root.width - self.x - 28px;
+                height: 82px;
                 alignment: start;
                 spacing: 4px;
 
@@ -434,33 +480,9 @@ export component RadioWindow inherits Window {
                 }
             }
 
-            // The levels, mirrored around the middle.
-            for column in root.levels.length * 2: Rectangle {
-                private property <int> level: root.levels[column < root.levels.length ? root.levels.length - 1 - column : column - root.levels.length];
-                private property <length> pitch: (root.width - 32px + 3px) / (root.levels.length * 2);
-
-                x: 16px + column * self.pitch;
-                y: 264px;
-                width: self.pitch - 3px;
-                height: 40px;
-
-                Rectangle {
-                    y: parent.height - self.height;
-                    height: max(1px, parent.level * 2px);
-                    background: root.station.playing ? @linear-gradient(0deg, Theme.red 0%, Theme.cyan 100%) : Theme.text-muted.with-alpha(40%);
-                }
-
-                Rectangle {
-                    y: parent.height - parent.level * 2px - 4px;
-                    height: 2px;
-                    visible: root.station.playing && parent.level > 0;
-                    background: Theme.text;
-                }
-            }
-
             SlantedSlider {
                 x: 16px;
-                y: 312px;
+                y: 264px;
                 width: root.width - 32px;
                 label: "Position";
                 value: root.progress;
@@ -471,7 +493,7 @@ export component RadioWindow inherits Window {
 
             BarText {
                 x: 16px;
-                y: 332px;
+                y: 284px;
                 text: root.position;
                 color: Theme.text-muted;
                 font-size: 14px;
@@ -479,7 +501,7 @@ export component RadioWindow inherits Window {
 
             BarText {
                 x: root.width - self.width - 16px;
-                y: 332px;
+                y: 284px;
                 text: root.length;
                 color: Theme.text-muted;
                 font-size: 14px;
@@ -488,7 +510,7 @@ export component RadioWindow inherits Window {
             // The slanted edges of the buttons reach into each other.
             RadioButton {
                 x: 16px;
-                y: 358px;
+                y: 310px;
                 width: 84px;
                 label: "Shuffle";
                 outlined: true;
@@ -500,7 +522,7 @@ export component RadioWindow inherits Window {
 
             RadioButton {
                 x: 94px;
-                y: 358px;
+                y: 310px;
                 width: 84px;
                 label: "Previous";
                 commands: Icons.previous;
@@ -510,7 +532,7 @@ export component RadioWindow inherits Window {
 
             RadioButton {
                 x: 172px;
-                y: 358px;
+                y: 310px;
                 width: 116px;
                 label: root.station.playing ? "Pause" : "Play";
                 commands: root.station.playing ? Icons.pause : Icons.play;
@@ -521,7 +543,7 @@ export component RadioWindow inherits Window {
 
             RadioButton {
                 x: 282px;
-                y: 358px;
+                y: 310px;
                 width: 84px;
                 label: "Next";
                 commands: Icons.next;
@@ -531,7 +553,7 @@ export component RadioWindow inherits Window {
 
             RadioButton {
                 x: 360px;
-                y: 358px;
+                y: 310px;
                 width: 84px;
                 label: "Repeat";
                 outlined: true;
@@ -544,7 +566,7 @@ export component RadioWindow inherits Window {
 
             Icon {
                 x: 16px;
-                y: 407px;
+                y: 359px;
                 commands: root.muted ? Icons.speaker-muted : Icons.speaker;
                 stroke: !root.has-volume ? Theme.text-muted.with-alpha(45%)
                     : root.muted || mute-touch.has-hover ? Theme.red
@@ -553,7 +575,7 @@ export component RadioWindow inherits Window {
 
             mute-touch := ClickArea {
                 x: 10px;
-                y: 400px;
+                y: 352px;
                 width: 26px;
                 height: 28px;
                 enabled: root.has-volume;
@@ -563,7 +585,7 @@ export component RadioWindow inherits Window {
 
             SlantedSlider {
                 x: 40px;
-                y: 404px;
+                y: 356px;
                 width: root.width - 40px - 66px;
                 label: "Volume";
                 live: true;
@@ -575,7 +597,7 @@ export component RadioWindow inherits Window {
 
             BarText {
                 x: root.width - self.width - 16px;
-                y: 404px;
+                y: 356px;
                 width: 44px;
                 height: 20px;
                 horizontal-alignment: right;
@@ -586,7 +608,7 @@ export component RadioWindow inherits Window {
 
             stations-title := BarText {
                 x: 16px;
-                y: 432px;
+                y: 384px;
                 width: self.preferred-width;
                 height: 18px;
                 text: "STATIONS";
@@ -597,7 +619,7 @@ export component RadioWindow inherits Window {
 
             Rectangle {
                 x: stations-title.x + stations-title.width + 8px;
-                y: 441px;
+                y: 393px;
                 width: root.width - self.x - 16px;
                 height: 1px;
                 background: Theme.outline;
@@ -605,7 +627,7 @@ export component RadioWindow inherits Window {
 
             list := Flickable {
                 x: 16px;
-                y: 456px;
+                y: 408px;
                 width: root.width - 32px;
                 height: root.height - self.y - 14px;
                 content-width: self.width;

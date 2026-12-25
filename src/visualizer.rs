@@ -14,11 +14,24 @@ use crate::{
     streams,
 };
 
-pub(crate) const BARS: usize = 10;
-/// The height of the highest bar in pixels, which makes finer steps useless.
-const MAX_LEVEL: i32 = 18;
+/// The width of the display in `radio.slint`, at four pixels for each bar.
+pub(crate) const BARS: usize = 68;
+/// The height of the highest bar there in pixels, which makes finer steps useless.
+const MAX_LEVEL: i32 = 130;
+/// The same for the small visualizer in `top-bar.slint`.
+pub(crate) const SMALL_BARS: usize = 10;
+const MAX_SMALL_LEVEL: i32 = 18;
 /// Higher rates cost more than they show at this size.
 const FRAME_RATE: u32 = 30;
+
+/// Combines neighbors, of which the loudest counts.
+pub(crate) fn shrink(levels: &[i32; BARS]) -> [i32; SMALL_BARS] {
+    std::array::from_fn(|index| {
+        let group = index * BARS / SMALL_BARS..(index + 1) * BARS / SMALL_BARS;
+        let loudest = levels[group].iter().max().copied().unwrap_or_default();
+        loudest * MAX_SMALL_LEVEL / MAX_LEVEL
+    })
+}
 
 /// How often to look for new streams of the player, such as for another video.
 const INTERVAL: Duration = Duration::from_secs(2);
@@ -38,7 +51,7 @@ pub(crate) struct Source {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Update {
     /// Between 0 and `MAX_LEVEL`.
-    Levels([i32; BARS]),
+    Levels(Box<[i32; BARS]>),
     /// `cava` is not installed or does not work.
     Unavailable,
 }
@@ -256,12 +269,12 @@ fn read(output: ChildStdout, publish: impl Fn(Update) -> bool) {
             && shown != Some(levels)
         {
             shown = Some(levels);
-            if !publish(Update::Levels(levels)) {
+            if !publish(Update::Levels(Box::new(levels))) {
                 return;
             }
         }
     }
-    publish(Update::Levels([0; BARS]));
+    publish(Update::Levels(Box::new([0; BARS])));
 }
 
 fn parse(line: &str) -> Option<[i32; BARS]> {
@@ -279,14 +292,25 @@ mod tests {
 
     #[test]
     fn only_complete_frames_are_used() {
-        assert_eq!(
-            parse("0;1;2;3;4;5;6;7;18;99;"),
-            Some([0, 1, 2, 3, 4, 5, 6, 7, 18, 18])
-        );
-        assert_eq!(parse("1;2;3;"), None);
-        assert_eq!(parse("0;1;2;3;4;5;6;7;8;9;10;"), None);
-        assert_eq!(parse("0;1;2;3;4;5;6;7;8;x;"), None);
+        let line = |count: usize, value: &str| format!("{value};").repeat(count);
+        assert_eq!(parse(&line(BARS, "7")), Some([7; BARS]));
+        assert_eq!(parse(&line(BARS, "999")), Some([MAX_LEVEL; BARS]));
+        assert_eq!(parse(&line(BARS - 1, "7")), None);
+        assert_eq!(parse(&line(BARS + 1, "7")), None);
+        assert_eq!(parse(&line(BARS, "x")), None);
         assert_eq!(parse(""), None);
+    }
+
+    #[test]
+    fn small_visualizer_shows_the_loudest_of_its_neighbors() {
+        assert_eq!(shrink(&[0; BARS]), [0; SMALL_BARS]);
+        assert_eq!(shrink(&[MAX_LEVEL; BARS]), [MAX_SMALL_LEVEL; SMALL_BARS]);
+        let mut levels = [0; BARS];
+        levels[0] = MAX_LEVEL / 2;
+        levels[BARS - 1] = MAX_LEVEL;
+        let small = shrink(&levels);
+        assert_eq!((small[0], small[SMALL_BARS - 1]), (9, MAX_SMALL_LEVEL));
+        assert!(small[1..SMALL_BARS - 1].iter().all(|level| *level == 0));
     }
 
     #[test]

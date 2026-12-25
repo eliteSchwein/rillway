@@ -56,7 +56,7 @@ While a media player with MPRIS support is running, such as a browser or Spotify
 
 Click the visualizer or the title to open the radio, where every player is a station with its own frequency:
 
-- the cover, title and artist, and a slider for the position; live streams show `LIVE` instead of their length
+- the cover, and next to it the title and artist in front of a large visualizer; a slider for the position; live streams show `LIVE` instead of their length
 - shuffle, previous, play or pause, next and repeat, as far as the player supports them
 - the volume of the player itself, through `pactl`; a click on the speaker mutes it. It is unavailable while the player has no sound
 - all running players; choosing one, in the list or on the dial, only changes which one is shown and controlled. All of them keep playing
