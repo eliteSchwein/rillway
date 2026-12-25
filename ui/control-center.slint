@@ -31,46 +31,19 @@ component SplitButton inherits Rectangle {
     in property <string> switch-label;
     in property <bool> checked;
     in property <bool> enabled: true;
-    // Without a menu, all of it switches.
+    // Without a menu, the rest switches as well.
     in property <bool> has-menu: true;
     in property <bool> menu-open;
     callback toggled;
     callback menu-clicked;
 
     private property <bool> lit: root.checked && root.enabled;
-    // Without a menu, all of it is one button.
-    private property <bool> switch-hovered: (switch-touch.has-hover && switch-touch.enabled)
-        || (!root.has-menu && body-touch.has-hover && body-touch.enabled);
-    private property <bool> body-hovered: (body-touch.has-hover && body-touch.enabled)
-        || (!root.has-menu && switch-touch.has-hover && switch-touch.enabled);
+    private property <bool> switch-hovered: switch-touch.has-hover && switch-touch.enabled;
+    private property <bool> body-hovered: body-touch.has-hover && body-touch.enabled;
     private property <length> text-width: root.width - 58px - (root.has-menu ? 28px : 10px);
 
     height: 48px;
     opacity: root.enabled || root.has-menu ? 1 : 0.4;
-
-    // The body. With a menu, it is a separate piece next to the block, with a slanted gap in
-    // between. Otherwise it is the whole button.
-    body := Rectangle {
-        private property <float> w: self.width / 1px - 1;
-        private property <string> outline: (root.has-menu ? "M 10 0 L " : "M 8 0 L ")
-            + self.w + " 0 L " + self.w + " 35 L " + (self.w - 12) + " 47 L 0 47"
-            + (root.has-menu ? " Z" : " L 0 8 Z");
-
-        x: root.has-menu ? 41px : 0px;
-        width: root.width - self.x;
-
-        Path {
-            width: 100%;
-            height: 100%;
-            viewbox-width: body.w;
-            viewbox-height: 47;
-            commands: body.outline;
-            fill: root.menu-open ? Theme.red-faint : Theme.ink;
-            stroke: root.menu-open || root.body-hovered ? Theme.red : Theme.outline;
-            stroke-width: 1px;
-            animate fill { duration: Theme.hover-time; }
-        }
-    }
 
     block := Rectangle {
         private property <string> outline: "M 8 0 L 47 0 L 37 47 L 0 47 L 0 8 Z";
@@ -84,35 +57,51 @@ component SplitButton inherits Rectangle {
             viewbox-width: 47;
             viewbox-height: 47;
             commands: block.outline;
-            fill: root.lit ? Theme.cyan : Theme.ink.with-alpha(root.has-menu ? 100% : 0%);
-            stroke: root.lit && !root.switch-hovered ? Theme.cyan
-                : !root.has-menu ? transparent
-                : root.switch-hovered ? Theme.red
-                : Theme.red-muted;
+            fill: root.lit ? Theme.cyan : Theme.ink;
+            stroke: root.switch-hovered ? Theme.red : root.lit ? Theme.cyan : Theme.red-muted;
             stroke-width: 1px;
             animate fill { duration: Theme.hover-time; }
         }
 
-        if root.has-menu: Sweep {
+        Sweep {
             lit: root.switch-hovered;
             outline: block.outline;
         }
+
+        Icon {
+            x: 11px;
+            width: 21px;
+            commands: root.commands;
+            stroke: root.lit || root.switch-hovered ? Theme.ink : Theme.text-muted;
+            stroke-width: 2px;
+            animate stroke { duration: Theme.hover-time; }
+        }
     }
 
-    sweep := Sweep {
-        x: body.x;
-        width: body.width;
-        lit: root.body-hovered;
-        outline: body.outline;
-    }
+    // The body, a separate piece with a slanted gap in between.
+    body := Rectangle {
+        private property <float> w: self.width / 1px - 1;
+        private property <string> outline: "M 10 0 L " + self.w + " 0 L " + self.w + " 35 L " + (self.w - 12) + " 47 L 0 47 Z";
 
-    Icon {
-        x: 11px + (root.has-menu ? 0px : sweep.shift);
-        width: 21px;
-        commands: root.commands;
-        stroke: root.lit || root.switch-hovered ? Theme.ink : Theme.text-muted;
-        stroke-width: 2px;
-        animate stroke { duration: Theme.hover-time; }
+        x: 41px;
+        width: root.width - self.x;
+
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: body.w;
+            viewbox-height: 47;
+            commands: body.outline;
+            fill: root.menu-open ? Theme.red-faint : Theme.ink;
+            stroke: root.menu-open || root.body-hovered ? Theme.red : Theme.outline;
+            stroke-width: 1px;
+            animate fill { duration: Theme.hover-time; }
+        }
+
+        sweep := Sweep {
+            lit: root.body-hovered;
+            outline: body.outline;
+        }
     }
 
     BarText {
