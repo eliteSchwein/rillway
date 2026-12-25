@@ -82,6 +82,12 @@ Click the status section or run `rillway control-center`:
 
 Networks need NetworkManager and Bluetooth needs BlueZ. Locking sends the lock signal of `loginctl`, so a lock screen has to be running that reacts to it, such as through `hypridle`.
 
+## Calendar
+
+Click the clock or run `rillway calendar`. The window shows the selected day with its week number, and a month whose weeks start on Monday. Turn the pages with the buttons, the mouse wheel, or Page Up and Page Down. Select a day with a click or the arrow keys; `TODAY` or Home returns to the current one.
+
+If [khal](https://github.com/pimutils/khal) is set up, days with events are marked and the events of the selected day are listed. They are read when the window opens or shows another month.
+
 ## System
 
 Click the usage lines or run `rillway system` to see how busy the computer is:
@@ -139,7 +145,7 @@ The commands use the socket `$XDG_RUNTIME_DIR/rillway-$WAYLAND_DISPLAY.sock`. Th
 
 ## Overlays
 
-Click a section to open its overlay: the menu icon on the left opens the app launcher, the clock opens the calendar, the usage lines open the system window, and the status section opens the control center. It opens on the output that was clicked. Click the section again, click outside on any output, or press Escape to close it. Overlays and tray menus unfold from the bar and fold back up when closed. The calendar is currently empty.
+Click a section to open its overlay: the menu icon on the left opens the app launcher, the clock opens the calendar, the usage lines open the system window, and the status section opens the control center. It opens on the output that was clicked. Click the section again, click outside on any output, or press Escape to close it. Overlays and tray menus unfold from the bar and fold back up when closed.
 
 ## Run
 

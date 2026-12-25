@@ -11,6 +11,7 @@ use calloop::{
     channel::{self, Event as ChannelEvent},
 };
 use calloop_wayland_source::WaylandSource;
+use chrono::Local;
 use slint::{
     ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize, VecModel,
     platform::{
@@ -58,10 +59,12 @@ use wayland_client::{
 };
 
 use crate::{
-    ActivityWindow, AppLauncher, ControlCenter, Cursor, DesktopOverview, DesktopPreview,
-    NotificationCenter, Overlay, RadioWindow, SystemWindow, ToastWindow, TopBar, TrayMenu,
+    ActivityWindow, AppLauncher, CalendarWindow, ControlCenter, Cursor, DesktopOverview,
+    DesktopPreview, NotificationCenter, RadioWindow, SystemWindow, ToastWindow, TopBar, TrayMenu,
     activity,
     activity_ui::{self, ActivityView},
+    agenda::{self, Request as AgendaRequest},
+    calendar_ui::{self, CalendarEvent, CalendarView},
     capture::{
         Capture, Progress,
         protocol::{
@@ -102,7 +105,6 @@ const RADIO: &str = "RADIO";
 const NOTIFICATIONS_SIZE: (u32, u32) = (460, 600);
 /// The part of an output that popups leave free, for bars and the gap below them.
 const RESERVED_HEIGHT: u32 = 100;
-const OVERLAY_SIZE: (u32, u32) = (440, 444);
 const POPUP_GAP: i32 = 6;
 /// The distance of notifications to the edge of the screen, or to a window there.
 const TOAST_MARGIN: i32 = 8;
@@ -144,6 +146,7 @@ enum UiEvent {
     PointAtRow(usize),
     ScrollLauncher(i32),
     Center(CenterEvent),
+    Calendar(CalendarEvent),
     ClosePopup,
 }
 
@@ -297,8 +300,8 @@ impl BarUi {
 /// The popups, which all bars share.
 struct Ui {
     windows: Windows,
-    overlay: Overlay,
-    overlay_window: UiWindow,
+    calendar: CalendarWindow,
+    calendar_window: UiWindow,
     menu: TrayMenu,
     menu_window: UiWindow,
     preview: DesktopPreview,
@@ -325,8 +328,8 @@ impl Ui {
     fn new() -> Result<Self, Box<dyn Error>> {
         let windows = Windows::default();
         set_platform(Box::new(SlintPlatform(windows.clone())))?;
-        let overlay = Overlay::new()?;
-        let overlay_window = UiWindow::new(&overlay, &windows)?;
+        let calendar = CalendarWindow::new()?;
+        let calendar_window = UiWindow::new(&calendar, &windows)?;
         let menu = TrayMenu::new()?;
         let menu_window = UiWindow::new(&menu, &windows)?;
         let preview = DesktopPreview::new()?;
@@ -350,8 +353,8 @@ impl Ui {
         let toasts_window = UiWindow::new(&toasts, &windows)?;
         Ok(Self {
             windows,
-            overlay,
-            overlay_window,
+            calendar,
+            calendar_window,
             menu,
             menu_window,
             preview,
@@ -492,6 +495,26 @@ impl Ui {
                 emit(&events, UiEvent::Center(event));
             }
         };
+        self.calendar.on_dismissed({
+            let events = events.clone();
+            move || emit(&events, UiEvent::ClosePopup)
+        });
+        self.calendar.on_today({
+            let events = events.clone();
+            move || emit(&events, UiEvent::Calendar(CalendarEvent::Today))
+        });
+        self.calendar.on_turned({
+            let events = events.clone();
+            move |months| emit(&events, UiEvent::Calendar(CalendarEvent::Turn(months)))
+        });
+        self.calendar.on_selected({
+            let events = events.clone();
+            move |index| {
+                if let Ok(index) = u32::try_from(index) {
+                    emit(&events, UiEvent::Calendar(CalendarEvent::Select(index)));
+                }
+            }
+        });
         self.system.on_dismissed({
             let events = events.clone();
             move || emit(&events, UiEvent::ClosePopup)
@@ -614,6 +637,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let update_requests = updates::start(move |updates| found_updates.send(updates).is_ok())?;
     activity_ui::connect(&ui.activity, &update_requests);
 
+    let (agendas, agenda_source) = channel::channel();
+    let agenda_requests = agenda::start(move |events| agendas.send(events).is_ok())?;
+
     let (reports, report_source) = channel::channel();
     let monitor = monitor::start(move |report| reports.send(report).is_ok())?;
     monitor_ui::connect(&ui.system, &monitor);
@@ -652,6 +678,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         activity: ActivityView::default(),
         monitor,
         report: Report::default(),
+        calendar: CalendarView::default(),
+        agenda_requests,
         // Filled as soon as the event loop reports the outputs.
         bars: Vec::new(),
         next_bar_id: 0,
@@ -754,6 +782,15 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         .map_err(|error| error.error)?;
     event_loop
         .handle()
+        .insert_source(agenda_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg(events) = event {
+                panel.calendar.update_events(events);
+                panel.show_calendar();
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
         .insert_source(report_source, |event, _, panel: &mut Panel| {
             if let ChannelEvent::Msg(report) = event {
                 panel.report = report;
@@ -850,6 +887,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             if panel.overlay == Some(SYSTEM) {
                 panel.show_system();
             }
+            panel.calendar.update_today(Local::now().date_naive());
+            panel.show_calendar();
             next_update = now + Duration::from_secs(1);
         }
         panel.advance_popup(now);
@@ -1165,6 +1204,9 @@ struct Panel {
     monitor: Sender<monitor::Request>,
     /// The latest one.
     report: Report,
+    calendar: CalendarView,
+    /// Reads the events for the calendar.
+    agenda_requests: Sender<AgendaRequest>,
     bars: Vec<Bar>,
     next_bar_id: u32,
     /// The control center or a tray menu; only one is open at a time.
@@ -1481,7 +1523,7 @@ impl Panel {
     fn show_reveal(&self) {
         // Only one popup is visible at a time.
         let visible = self.reveal.visible();
-        self.ui.overlay.set_reveal(visible);
+        self.ui.calendar.set_reveal(visible);
         self.ui.menu.set_reveal(visible);
         self.ui.overview.set_reveal(visible);
         self.ui.notifications.set_reveal(visible);
@@ -1573,6 +1615,7 @@ impl Panel {
                     self.show_launcher();
                 }
                 UiEvent::ClosePopup => self.close_popup(),
+                UiEvent::Calendar(event) => self.change_calendar(event),
                 UiEvent::Center(event) => {
                     let request = self.center.handle(event);
                     if let CenterEvent::Power(_) = event {
@@ -1606,7 +1649,8 @@ impl Panel {
             CONTROL_CENTER => self.open_center(bar),
             ACTIVITY => self.open_activity(bar),
             SYSTEM => self.open_system(bar),
-            _ => self.open_overlay(bar, title),
+            CALENDAR => self.open_calendar(bar),
+            _ => {}
         }
     }
 
@@ -1821,6 +1865,10 @@ impl Panel {
             self.show_center();
         } else if event.keysym == Keysym::Escape {
             self.close_popup();
+        } else if self.overlay == Some(CALENDAR) {
+            if let Some(event) = CalendarEvent::read(event.keysym) {
+                self.change_calendar(event);
+            }
         } else if self.overlay == Some(APPS)
             && let Some(key) =
                 LauncherKey::read(event.keysym, event.utf8.as_deref(), self.is_ctrl_pressed)
@@ -1833,24 +1881,43 @@ impl Panel {
         }
     }
 
-    fn open_overlay(&mut self, id: BarId, title: &'static str) {
+    fn open_calendar(&mut self, id: BarId) {
         let Some(bar) = self.bar(id) else {
             return;
         };
-        let placement = match title {
-            CALENDAR => Placement::Center,
-            _ => Placement::Right(0),
-        };
-        bar.ui.set_open_overlay(title.into());
-        self.ui.overlay.set_overlay_title(title.into());
-        self.overlay = Some(title);
+        let (width, height) = calendar_ui::SIZE;
+        let height = self.limit_height(bar, height);
+        bar.ui.set_open_overlay(CALENDAR.into());
+        self.overlay = Some(CALENDAR);
+        let request = self.calendar.open();
+        self.request_agenda(request);
+        self.show_calendar();
         self.open_popup(
             id,
-            self.ui.overlay_window.clone(),
-            OVERLAY_SIZE,
-            placement,
-            "rillway-overlay",
+            self.ui.calendar_window.clone(),
+            (width, height),
+            Placement::Center,
+            "rillway-calendar",
         );
+    }
+
+    fn show_calendar(&self) {
+        if self.overlay == Some(CALENDAR) {
+            self.calendar.show(&self.ui.calendar);
+        }
+    }
+
+    fn change_calendar(&mut self, event: CalendarEvent) {
+        if let Some(request) = self.calendar.handle(event) {
+            self.request_agenda(request);
+        }
+        self.show_calendar();
+    }
+
+    fn request_agenda(&self, request: AgendaRequest) {
+        if self.agenda_requests.send(request).is_err() {
+            eprintln!("rillway: the agenda has stopped");
+        }
     }
 
     fn open_notifications(&mut self, id: BarId) {
@@ -2900,7 +2967,7 @@ delegate_noop!(Panel: HyprlandToplevelExportManagerV1);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::CenterMenu;
+    use crate::{CenterMenu, Overlay};
 
     const BAR: BarId = BarId(7);
     use crate::{DesktopCell, hyprland::WindowInfo, system::Wifi};
@@ -2928,6 +2995,15 @@ mod tests {
             renderer.render(&mut pixels, width as usize);
         }));
         pixels
+    }
+
+    const OVERLAY_SIZE: (u32, u32) = (440, 444);
+
+    /// An empty popup.
+    fn overlay(ui: &Ui) -> Result<(Overlay, UiWindow), Box<dyn Error>> {
+        let overlay = Overlay::new()?;
+        let window = UiWindow::new(&overlay, &ui.windows)?;
+        Ok((overlay, window))
     }
 
     fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {
@@ -3211,6 +3287,55 @@ mod tests {
         };
         report.drives = (0..60).map(drive).collect();
         assert_eq!(shown(&report), height);
+        Ok(())
+    }
+
+    #[test]
+    fn calendar_can_be_turned_and_selected() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
+        let (width, height) = calendar_ui::SIZE;
+        let window = &ui.calendar_window.window;
+        let mut view = calendar_ui::tests::view();
+        view.show(&ui.calendar);
+        render(window, width, height);
+        let clicked = |x, y| {
+            click(window, x, y);
+            events.try_iter().collect::<Vec<_>>()
+        };
+        let event = |event| [UiEvent::Calendar(event)];
+        // The first and the last visible day.
+        assert_eq!(clicked(80.0, 175.0), event(CalendarEvent::Select(0)));
+        assert_eq!(clicked(395.0, 345.0), event(CalendarEvent::Select(41)));
+        assert_eq!(clicked(405.0, 119.0), event(CalendarEvent::Turn(1)));
+        assert_eq!(clicked(360.0, 119.0), event(CalendarEvent::Today));
+        assert_eq!(clicked(40.0, 60.0), []);
+        assert_eq!(clicked(200.0, height as f32 - 10.0), [UiEvent::ClosePopup]);
+        let position = LogicalPosition::new(200.0, 250.0);
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position,
+            delta_x: 0.0,
+            delta_y: -15.0,
+        });
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            event(CalendarEvent::Turn(1))
+        );
+
+        // The frame grows with the events, and is shorter without khal.
+        let frame_height = |view: &CalendarView| {
+            view.show(&ui.calendar);
+            render(window, width, height);
+            let pixels = render(window, width, height);
+            let rows = pixels.chunks(width as usize);
+            rows.filter(|row| row[200].alpha > 0).count()
+        };
+        let empty = frame_height(&view);
+        view.handle(CalendarEvent::Move(5));
+        assert_eq!(frame_height(&view), empty + 24);
+        view.update_events(None);
+        assert!(frame_height(&view) < empty);
         Ok(())
     }
 
@@ -3636,15 +3761,16 @@ mod tests {
     #[test]
     fn popup_only_covers_the_revealed_part() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
+        let (overlay, overlay_window) = overlay(&ui)?;
         let (width, height) = OVERLAY_SIZE;
         let alpha = |y: u32| {
-            render(&ui.overlay_window.window, width, height)[(y * width + width / 2) as usize].alpha
+            render(&overlay_window.window, width, height)[(y * width + width / 2) as usize].alpha
         };
         assert!(alpha(height - 10) > 200);
-        ui.overlay.set_reveal(0.5);
+        overlay.set_reveal(0.5);
         assert!(alpha(height / 2 - 10) > 200);
         assert_eq!(alpha(height / 2 + 10), 0);
-        ui.overlay.set_reveal(0.0);
+        overlay.set_reveal(0.0);
         assert_eq!(alpha(0), 0);
         Ok(())
     }
@@ -3652,10 +3778,11 @@ mod tests {
     #[test]
     fn overlays_can_have_the_cut_corner_on_either_side() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
+        let (overlay, overlay_window) = overlay(&ui)?;
         let (width, height) = OVERLAY_SIZE;
         for mirrored in [false, true] {
-            ui.overlay.set_mirrored(mirrored);
-            let pixels = render(&ui.overlay_window.window, width, height);
+            overlay.set_mirrored(mirrored);
+            let pixels = render(&overlay_window.window, width, height);
             let row = &pixels[((height - 5) * width) as usize..][..width as usize];
             let (left, right) = (row[5].alpha, row[width as usize - 6].alpha);
             assert_eq!(left == 0, !mirrored);
@@ -4191,6 +4318,7 @@ mod tests {
     #[test]
     fn clickable_areas_ask_for_the_hand_cursor() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
+        let (_overlay, overlay_window) = overlay(&ui)?;
         let bar = ui.new_bar()?;
         tray_ui::show_items(&bar.bar, &tray_items(1), 1);
         render(&bar.window.window, 1600, BAR_HEIGHT);
@@ -4210,8 +4338,8 @@ mod tests {
         for x in [300.0, 1000.0] {
             assert!(!over_clickable(&bar.window, x, 17.0), "x={x}");
         }
-        render(&ui.overlay_window.window, OVERLAY_SIZE.0, OVERLAY_SIZE.1);
-        assert!(!over_clickable(&ui.overlay_window, 50.0, 10.0));
+        render(&overlay_window.window, OVERLAY_SIZE.0, OVERLAY_SIZE.1);
+        assert!(!over_clickable(&overlay_window, 50.0, 10.0));
         Ok(())
     }
 

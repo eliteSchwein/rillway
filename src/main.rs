@@ -1,9 +1,11 @@
 mod activity;
 mod activity_ui;
+mod agenda;
 mod apps;
 mod battery;
 mod bluetooth;
 mod bus;
+mod calendar_ui;
 mod capture;
 mod center;
 mod center_ui;

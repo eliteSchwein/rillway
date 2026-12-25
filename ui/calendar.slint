@@ -1,0 +1,358 @@
+import { BarText, ClickArea, Theme } from "common.slint";
+import { SlantedButton, Sweep } from "controls.slint";
+import { PopupFrame, Unfold } from "popup.slint";
+
+export struct CalendarDay {
+    number: int,
+    in-month: bool,
+    is-today: bool,
+    is-selected: bool,
+    is-weekend: bool,
+    has-events: bool,
+}
+
+export struct CalendarEntry {
+    time: string,
+    title: string,
+    location: string,
+}
+
+component Day inherits Rectangle {
+    in property <CalendarDay> day;
+    callback clicked;
+
+    private property <bool> hovered: touch.has-hover && !root.day.is-today;
+    private property <string> outline: "M 8 0 L 51 0 L 43 31 L 0 31 Z";
+    private property <color> tint: root.hovered || root.day.is-today ? Theme.ink
+        : root.day.is-selected ? Theme.cyan
+        : !root.day.in-month ? Theme.outline
+        : root.day.is-weekend ? Theme.text-muted
+        : Theme.text;
+
+    width: 53px;
+    height: 34px;
+
+    Rectangle {
+        x: 0px;
+        y: 1px;
+        width: 52px;
+        height: 32px;
+
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 51;
+            viewbox-height: 31;
+            commands: root.outline;
+            fill: root.day.is-today ? Theme.cyan : transparent;
+            stroke: root.day.is-today || root.day.is-selected ? Theme.cyan : transparent;
+            stroke-width: 1px;
+        }
+
+        Sweep {
+            lit: root.hovered;
+            outline: root.outline;
+        }
+
+        BarText {
+            text: root.day.number;
+            color: root.tint;
+            animate color { duration: Theme.hover-time; }
+            font-size: 17px;
+        }
+
+        if root.day.has-events: Rectangle {
+            // In the middle of the slanted shape at this height.
+            x: 17px;
+            y: 26px;
+            width: 14px;
+            height: 2px;
+            background: root.hovered || root.day.is-today ? Theme.ink : Theme.red;
+        }
+
+        // Marks the selection if today is selected, too.
+        if root.day.is-today && root.day.is-selected: Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 51;
+            viewbox-height: 31;
+            commands: "M 10 3 L 47 3 L 41 28 L 4 28 Z";
+            stroke: Theme.ink;
+            stroke-width: 1px;
+        }
+    }
+
+    touch := ClickArea {
+        accessible-label: root.day.number;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component CalendarWindow inherits Window {
+    in property <float> reveal: 1;
+    // These describe the selected day.
+    in property <string> day;
+    in property <string> weekday;
+    in property <string> date;
+    in property <string> distance;
+    in property <string> week;
+    in property <string> day-of-year;
+    // What the grid shows: six weeks that contain the month.
+    in property <string> month;
+    in property <[int]> weeks;
+    in property <[CalendarDay]> days;
+    // Whether events can be read, and those of the selected day.
+    in property <bool> has-agenda;
+    in property <[CalendarEntry]> entries;
+    callback turned(int);
+    callback selected(int);
+    callback today;
+    // A click below the frame.
+    callback dismissed;
+
+    private property <length> agenda-height: root.has-agenda ? 30px + max(1, root.entries.length) * 24px : 0px;
+
+    title: "Rillway calendar";
+    background: transparent;
+
+    TouchArea {
+        clicked => { root.dismissed(); }
+    }
+
+    Unfold {
+        y: 0px;
+        width: 100%;
+        height: min(root.height, 384px + root.agenda-height);
+        reveal: root.reveal;
+
+        PopupFrame {
+            width: 100%;
+            height: 100%;
+            cut: 16px;
+            popup-title: "CALENDAR";
+
+            // Keeps clicks on the frame from closing the window.
+            TouchArea { }
+
+            number := BarText {
+                x: 18px;
+                y: 38px;
+                width: self.preferred-width;
+                height: 52px;
+                text: root.day;
+                color: Theme.cyan;
+                font-size: 52px;
+            }
+
+            BarText {
+                x: number.x + number.width + 14px;
+                y: 45px;
+                height: 20px;
+                text: root.weekday;
+                color: Theme.text;
+                font-size: 18px;
+                letter-spacing: 2px;
+            }
+
+            BarText {
+                x: number.x + number.width + 14px;
+                y: 66px;
+                height: 18px;
+                text: root.date;
+                color: Theme.text-muted;
+                font-size: 14px;
+                letter-spacing: 1px;
+            }
+
+            BarText {
+                x: root.width - self.width - 18px;
+                y: 45px;
+                height: 20px;
+                text: root.distance;
+                color: Theme.cyan;
+                font-size: 14px;
+                letter-spacing: 1px;
+            }
+
+            BarText {
+                x: root.width - self.width - 18px;
+                y: 66px;
+                height: 18px;
+                text: root.week + "  /  " + root.day-of-year;
+                color: Theme.text-muted;
+                font-size: 13px;
+                letter-spacing: 1px;
+            }
+
+            Rectangle {
+                x: 16px;
+                y: 98px;
+                width: root.width - 32px;
+                height: 1px;
+                background: Theme.outline;
+            }
+
+            Rectangle {
+                x: 16px;
+                y: 97px;
+                width: 64px;
+                height: 3px;
+                background: Theme.red;
+            }
+
+            BarText {
+                x: 18px;
+                y: 108px;
+                height: 22px;
+                text: root.month;
+                color: Theme.red;
+                font-size: 15px;
+                letter-spacing: 1px;
+            }
+
+            HorizontalLayout {
+                x: root.width - self.preferred-width - 16px;
+                y: 108px;
+                width: self.preferred-width;
+                height: 22px;
+                spacing: 2px;
+
+                SlantedButton {
+                    text: "<";
+                    clicked => { root.turned(-1); }
+                }
+
+                SlantedButton {
+                    text: "TODAY";
+                    clicked => { root.today(); }
+                }
+
+                SlantedButton {
+                    text: ">";
+                    clicked => { root.turned(1); }
+                }
+            }
+
+            for name[i] in ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]: BarText {
+                x: 53px + i * 53px;
+                y: 136px;
+                width: 52px;
+                height: 20px;
+                horizontal-alignment: center;
+                text: name;
+                color: Theme.red;
+                font-size: 13px;
+                letter-spacing: 1px;
+            }
+
+            grid := TouchArea {
+                // Touchpads send many small steps.
+                private property <length> scrolled;
+
+                x: 16px;
+                y: 158px;
+                width: root.width - 32px;
+                height: 6 * 34px;
+                scroll-event(event) => {
+                    self.scrolled += event.delta-y;
+                    if abs(self.scrolled / 1px) >= 15 {
+                        root.turned(self.scrolled > 0px ? -1 : 1);
+                        self.scrolled = 0px;
+                    }
+                    return EventResult.accept;
+                }
+
+                for week[i] in root.weeks: BarText {
+                    x: 0px;
+                    y: i * 34px;
+                    width: 26px;
+                    height: 34px;
+                    horizontal-alignment: center;
+                    text: week;
+                    color: Theme.red-muted;
+                    font-size: 13px;
+                }
+
+                Rectangle {
+                    x: 30px;
+                    y: 3px;
+                    width: 1px;
+                    height: parent.height - 6px;
+                    background: Theme.outline;
+                }
+
+                for day[i] in root.days: Day {
+                    x: 37px + mod(i, 7) * 53px;
+                    y: floor(i / 7) * 34px;
+                    day: day;
+                    clicked => { root.selected(i); }
+                }
+            }
+
+            if root.has-agenda: VerticalLayout {
+                x: 18px;
+                y: 368px;
+                width: root.width - 36px;
+                alignment: start;
+
+                HorizontalLayout {
+                    height: 26px;
+                    spacing: 8px;
+
+                    BarText {
+                        text: "EVENTS";
+                        color: Theme.red;
+                        font-size: 13px;
+                        letter-spacing: 1px;
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+
+                        Rectangle {
+                            height: 1px;
+                            background: Theme.outline;
+                        }
+                    }
+                }
+
+                if root.entries.length == 0: BarText {
+                    height: 24px;
+                    text: "Nothing planned";
+                    color: Theme.text-muted;
+                    font-size: 15px;
+                }
+
+                for entry in root.entries: HorizontalLayout {
+                    height: 24px;
+                    spacing: 10px;
+
+                    BarText {
+                        width: 66px;
+                        text: entry.time;
+                        color: Theme.cyan;
+                        font-size: 14px;
+                    }
+
+                    BarText {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: entry.title;
+                        overflow: elide;
+                        color: Theme.text;
+                        font-size: 15px;
+                    }
+
+                    if entry.location != "": BarText {
+                        max-width: 130px;
+                        text: entry.location;
+                        overflow: elide;
+                        color: Theme.text-muted;
+                        font-size: 13px;
+                    }
+                }
+            }
+        }
+    }
+}
