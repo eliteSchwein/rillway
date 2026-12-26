@@ -164,6 +164,12 @@ impl Config {
         config
     }
 
+    /// The files, and whether the first one exists.
+    pub(crate) fn paths(&self) -> ([PathBuf; 2], bool) {
+        let paths = [DEPLOYED, CHANGED].map(|name| self.directory.join(name));
+        (paths, self.versions[0].is_some())
+    }
+
     pub(crate) fn settings(&self) -> &Settings {
         &self.settings
     }

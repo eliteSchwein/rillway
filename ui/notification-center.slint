@@ -1,6 +1,6 @@
 import { BarText, ClickArea, Icon, Icons, Tag, Theme } from "common.slint";
 import { PopupFrame, Unfold } from "popup.slint";
-import { SlantedButton, Sweep } from "controls.slint";
+import { SlantedButton, SlantedToggle, Sweep } from "controls.slint";
 
 export struct NotificationRow {
     application: string,
@@ -28,11 +28,8 @@ component SlantedSwitch inherits Rectangle {
     in property <bool> checked;
     callback toggled;
 
-    private property <length> knob: root.checked ? 24px : 0px;
-
     width: 108px;
     height: 22px;
-    animate knob { duration: Theme.hover-time; easing: ease-out; }
 
     BarText {
         x: 0px;
@@ -45,27 +42,10 @@ component SlantedSwitch inherits Rectangle {
         letter-spacing: 1px;
     }
 
-    Path {
+    SlantedToggle {
         x: 56px;
-        width: 52px;
-        height: 22px;
-        viewbox-width: 52;
-        viewbox-height: 22;
-        commands: "M 9 0.5 L 51.5 0.5 L 43 21.5 L 0.5 21.5 Z";
-        fill: root.checked ? Theme.red-faint : Theme.ink;
-        stroke: root.checked || touch.has-hover ? Theme.red : Theme.red-muted;
-        stroke-width: 1px;
-    }
-
-    Path {
-        x: 59px + root.knob;
-        y: 3px;
-        width: 22px;
-        height: 16px;
-        viewbox-width: 22;
-        viewbox-height: 16;
-        commands: "M 6.5 0 L 22 0 L 15.5 16 L 0 16 Z";
-        fill: root.checked ? Theme.red : Theme.text-muted;
+        checked: root.checked;
+        hovered: touch.has-hover;
     }
 
     touch := ClickArea {

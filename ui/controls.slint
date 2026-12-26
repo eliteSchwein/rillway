@@ -300,3 +300,38 @@ export component Heading inherits HorizontalLayout {
         }
     }
 }
+
+// Shows whether something is on. Whatever contains it handles the clicks.
+export component SlantedToggle inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> hovered;
+    in property <color> tint: Theme.red;
+
+    private property <length> knob: root.checked ? 24px : 0px;
+
+    width: 52px;
+    height: 22px;
+    animate knob { duration: Theme.hover-time; easing: ease-out; }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 52;
+        viewbox-height: 22;
+        commands: "M 9 0.5 L 51.5 0.5 L 43 21.5 L 0.5 21.5 Z";
+        fill: root.checked ? root.tint.mix(Theme.ink, 22%) : Theme.ink;
+        stroke: root.checked ? root.tint : root.hovered ? Theme.red : Theme.red-muted;
+        stroke-width: 1px;
+    }
+
+    Path {
+        x: 3px + root.knob;
+        y: 3px;
+        width: 22px;
+        height: 16px;
+        viewbox-width: 22;
+        viewbox-height: 16;
+        commands: "M 6.5 0 L 22 0 L 15.5 16 L 0 16 Z";
+        fill: root.checked ? root.tint : Theme.text-muted;
+    }
+}

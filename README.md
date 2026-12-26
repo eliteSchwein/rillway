@@ -95,13 +95,13 @@ With [matugen](https://github.com/InioX/matugen) 4, other applications get color
 - GTK, Qt (`qt5ct` and `qt6ct`), KDE color schemes, Hyprland, kitty, Vencord and dgop. The files are the same ones that DankMaterialShell writes, so applications that were set up for it need no changes. Hyprland's are only written if `~/.config/hypr/dms` exists
 - Your own templates in `~/.config/matugen/config.toml`, including their hooks
 
-The settings window chooses the scheme, dark or light, the contrast, and which applications are colored. Rillway writes the files when the wallpaper or a setting changes, not at every start. It keeps its own colors unless `BAR COLORS` in the wallpaper window, or `colors` in the settings, is set to those of the wallpaper.
+The settings choose the scheme, dark or light, the contrast, and which applications are colored. Rillway writes the files when the wallpaper or a setting changes, not at every start. It keeps its own colors unless `BAR COLORS` in the wallpaper window, or `colors` in the settings, is set to those of the wallpaper.
 
 The templates in `matugen/` come from DankMaterialShell and have their own license, see `matugen/LICENSE`.
 
 ## Settings
 
-Click `SETTINGS` in the control center or run `rillway settings`. It is a normal window with the app ID `rillway-settings` that floats, can be moved at its title and resized, and closes with Escape. `RESET` returns everything in this window to `deploy.cfg`.
+Click `SETTINGS` in the control center or run `rillway settings`. It is a normal window with the app ID `rillway-settings` that floats, can be moved at its title and resized, and closes with Escape. Type to search, or use the arrow keys to switch between the pages. `RESET` on the page `Config` returns everything except for the wallpaper to `deploy.cfg`.
 
 Rillway reads two files in `~/.config/rillway`:
 

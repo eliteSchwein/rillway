@@ -6,18 +6,88 @@ use slint::{Color, ModelRc};
 use toml_edit::{Array, Item, value};
 
 use crate::{
-    SchemeTile, SettingsWindow, TemplateChip,
-    config::{self, Colors, Mode, Settings, Transition},
+    SchemeTile, SettingsPage, SettingsWindow, TemplateRow,
+    config::{self, Colors, Config, Mode, Settings, Transition},
     launcher::Key,
     models,
     palette::Rgb,
     theme::{self, Preview, TEMPLATES},
 };
 
-/// The size at first. Everything fits without scrolling.
-pub(crate) const SIZE: (u32, u32) = (940, 408);
+/// The size at first, if the monitor is large enough.
+pub(crate) const SIZE: (u32, u32) = (1040, 640);
 /// Below it, the settings would no longer fit next to their names.
-pub(crate) const MIN_SIZE: (u32, u32) = (480, 300);
+pub(crate) const MIN_SIZE: (u32, u32) = (580, 380);
+struct Page {
+    title: &'static str,
+    details: &'static str,
+    /// What the search finds, besides the title.
+    settings: &'static [&'static str],
+}
+
+/// In the order of their contents in `settings.slint`.
+const PAGES: [Page; 5] = [
+    Page {
+        title: "Wallpaper",
+        details: "Image, folder, animation",
+        settings: &["Image", "Folder", "Glitch animation", "Length", "Random"],
+    },
+    Page {
+        title: "Colors",
+        details: "Dark mode, scheme, contrast",
+        settings: &[
+            "Bar colors",
+            "Dark mode",
+            "Light mode",
+            "Contrast",
+            "Scheme",
+        ],
+    },
+    Page {
+        title: "Apps",
+        details: "Which ones matugen colors",
+        settings: &[
+            "Matugen",
+            "GTK",
+            "Hyprland",
+            "Qt",
+            "KDE",
+            "Kitty",
+            "Vencord",
+            "Dgop",
+            "My templates",
+        ],
+    },
+    Page {
+        title: "Notifications",
+        details: "Do not disturb",
+        settings: &["Do not disturb"],
+    },
+    Page {
+        title: "Config",
+        details: "Files, reset, version",
+        settings: &["deploy.cfg", "user.cfg", "Reset", "Version"],
+    },
+];
+
+impl Page {
+    /// Which settings contain the text, or `None` if there is nothing. It has to be in lower case.
+    fn find(&self, text: &str) -> Option<String> {
+        let contains = |name: &str| name.to_lowercase().contains(text);
+        let found: Vec<&str> = self
+            .settings
+            .iter()
+            .copied()
+            .filter(|name| contains(name))
+            .collect();
+        if text.is_empty() || (found.is_empty() && contains(self.title)) {
+            Some(self.details.into())
+        } else {
+            (!found.is_empty()).then(|| found.join(", "))
+        }
+    }
+}
+
 /// The shortest transition and the range above it, in milliseconds.
 const DURATIONS: (f32, f32) = (200.0, 2800.0);
 
@@ -35,6 +105,8 @@ pub(crate) enum SettingsEvent {
     Glitch(bool),
     DoNotDisturb(bool),
     EditFolder,
+    /// Contains the position among all pages.
+    Page(usize),
     /// Returns to `deploy.cfg`.
     Reset,
 }
@@ -44,6 +116,8 @@ pub(crate) type Changes = Vec<(&'static [&'static str], Option<Item>)>;
 
 #[derive(Default)]
 pub(crate) struct SettingsView {
+    page: usize,
+    query: String,
     /// The folder while it is being edited.
     draft: Option<String>,
     is_draft_wrong: bool,
@@ -53,9 +127,51 @@ pub(crate) struct SettingsView {
 }
 
 impl SettingsView {
-    pub(crate) fn close(&mut self) {
+    /// Ends the editing of the folder.
+    pub(crate) fn cancel(&mut self) {
         self.draft = None;
         self.is_draft_wrong = false;
+    }
+
+    /// Returns whether there was a search to end.
+    pub(crate) fn end_search(&mut self) -> bool {
+        let was_searching = !self.query.is_empty();
+        self.query.clear();
+        was_searching
+    }
+
+    /// The pages that match the search, with what was found.
+    fn matches(&self) -> Vec<(usize, String)> {
+        let text = self.query.trim().to_lowercase();
+        PAGES
+            .iter()
+            .enumerate()
+            .filter_map(|(index, page)| Some((index, page.find(&text)?)))
+            .collect()
+    }
+
+    /// Changes the search, or moves through its results.
+    pub(crate) fn search(&mut self, key: &Key) {
+        let query = self.query.clone();
+        match key {
+            Key::Launch => self.query.clear(),
+            // Shortcuts would otherwise begin with a space.
+            Key::Text(text) if self.query.is_empty() && text.trim().is_empty() => {}
+            _ => key.edit(&mut self.query),
+        }
+        let matches = self.matches();
+        let current = matches.iter().position(|(page, _)| *page == self.page);
+        let last = matches.len().saturating_sub(1);
+        let index = match key {
+            Key::Move(rows) => current.unwrap_or(0).saturating_add_signed(*rows).min(last),
+            Key::First => 0,
+            Key::Last => last,
+            _ if self.query != query && !self.query.is_empty() => 0,
+            _ => return,
+        };
+        if let Some((page, _)) = matches.get(index) {
+            self.page = *page;
+        }
     }
 
     pub(crate) fn is_editing(&self) -> bool {
@@ -85,13 +201,13 @@ impl SettingsView {
             self.is_draft_wrong = true;
             return Vec::new();
         }
-        self.close();
+        self.cancel();
         vec![(&["wallpaper", "folder"], Some(value(folder)))]
     }
 
     pub(crate) fn handle(&mut self, event: SettingsEvent, settings: &Settings) -> Changes {
         // A click elsewhere ends it without a change.
-        self.close();
+        self.cancel();
         let (keys, value): (&'static [&'static str], Item) = match event {
             SettingsEvent::Matugen(is_on) => (&["theme", "matugen"], value(is_on)),
             SettingsEvent::Light(is_light) => {
@@ -148,6 +264,12 @@ impl SettingsView {
                 self.draft = Some(settings.wallpaper.folder.clone());
                 return Vec::new();
             }
+            SettingsEvent::Page(page) => {
+                if page < PAGES.len() {
+                    self.page = page;
+                }
+                return Vec::new();
+            }
             SettingsEvent::Reset => {
                 // The wallpaper itself stays, because it is not changed here.
                 return vec![
@@ -162,7 +284,23 @@ impl SettingsView {
         vec![(keys, Some(value))]
     }
 
-    pub(crate) fn show(&self, window: &SettingsWindow, settings: &Settings) {
+    pub(crate) fn show(&self, window: &SettingsWindow, config: &Config) {
+        let settings = config.settings();
+        let pages = self
+            .matches()
+            .into_iter()
+            .map(|(index, details)| SettingsPage {
+                index: index as i32,
+                title: PAGES[index].title.into(),
+                details: details.into(),
+                active: index == self.page,
+            })
+            .collect();
+        window.set_pages(models::update(window.get_pages(), pages));
+        window.set_page(self.page as i32);
+        window.set_page_title(PAGES[self.page].title.into());
+        window.set_query(self.query.as_str().into());
+
         let theme = &settings.theme;
         window.set_matugen(theme.matugen);
         window.set_light(theme.mode == Mode::Light);
@@ -191,20 +329,20 @@ impl SettingsView {
             .collect::<Vec<_>>();
         window.set_schemes(ModelRc::from(schemes.as_slice()));
 
-        let mut chips: Vec<TemplateChip> = TEMPLATES
+        let mut rows: Vec<TemplateRow> = TEMPLATES
             .iter()
-            .map(|template| TemplateChip {
+            .map(|template| TemplateRow {
                 name: template.title.into(),
                 active: theme.templates.iter().any(|name| name == template.name),
                 available: template.is_available(),
             })
             .collect();
-        chips.push(TemplateChip {
-            name: "MY TEMPLATES".into(),
+        rows.push(TemplateRow {
+            name: "My templates".into(),
             active: theme.user_templates,
             available: theme::has_user_templates(),
         });
-        window.set_templates(models::update(window.get_templates(), chips));
+        window.set_templates(models::update(window.get_templates(), rows));
 
         let wallpaper = &settings.wallpaper;
         window.set_glitch(wallpaper.transition == Transition::Glitch);
@@ -217,7 +355,17 @@ impl SettingsView {
         window.set_editing(self.is_editing());
         window.set_folder_wrong(self.is_draft_wrong);
         window.set_folder(self.draft.as_ref().unwrap_or(&wallpaper.folder).into());
+        let special = wallpaper
+            .monitors
+            .values()
+            .filter(|image| !image.is_empty());
+        window.set_special_monitors(special.count() as i32);
         window.set_do_not_disturb(settings.notifications.do_not_disturb);
+        let ([deployed, changed], has_deployed) = config.paths();
+        window.set_deployed_path(config::shorten(&deployed).into());
+        window.set_has_deployed(has_deployed);
+        window.set_changed_path(config::shorten(&changed).into());
+        window.set_version(env!("CARGO_PKG_VERSION").into());
     }
 }
 
@@ -289,6 +437,36 @@ mod tests {
         assert_eq!(contrast_text(-0.0), "0.0");
         assert_eq!(contrast_text(0.3), "+0.3");
         assert_eq!(contrast_text(-1.0), "-1.0");
+    }
+
+    #[test]
+    fn search_finds_settings_and_moves_through_them() {
+        let mut view = SettingsView::default();
+        let pages = |view: &SettingsView| -> Vec<usize> {
+            view.matches().iter().map(|(page, _)| *page).collect()
+        };
+        assert_eq!(pages(&view), [0, 1, 2, 3, 4]);
+        view.search(&Key::Text(" ".into()));
+        assert!(!view.end_search());
+        view.search(&Key::Text("MODE".into()));
+        assert_eq!(view.matches(), [(1, "Dark mode, Light mode".into())]);
+        assert_eq!(view.page, 1);
+        view.search(&Key::Text("x".into()));
+        assert!(pages(&view).is_empty());
+        // The page stays if there is nothing.
+        assert_eq!(view.page, 1);
+        view.search(&Key::Move(1));
+        assert_eq!(view.page, 1);
+        assert!(view.end_search());
+        view.search(&Key::Move(1));
+        assert_eq!(view.page, 2);
+        view.search(&Key::Last);
+        view.search(&Key::Move(1));
+        assert_eq!(view.page, 4);
+        // The search ends, but not the page that was found.
+        view.search(&Key::Text("wall".into()));
+        view.search(&Key::Launch);
+        assert_eq!((view.page, view.query.as_str()), (0, ""));
     }
 
     #[test]

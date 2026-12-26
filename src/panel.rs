@@ -15,7 +15,8 @@ use calloop::{
 use calloop_wayland_source::WaylandSource;
 use chrono::Local;
 use slint::{
-    ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize, VecModel,
+    ComponentHandle, Image, LogicalPosition, Model, ModelRc, PhysicalSize, Rgba8Pixel,
+    SharedPixelBuffer, VecModel,
     platform::{
         Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
         duration_until_next_timer_update, set_platform,
@@ -165,6 +166,7 @@ enum UiEvent {
     Picker(PickerEvent),
     Settings(SettingsEvent),
     MoveSettings,
+    RandomWallpaper,
     CloseSettings,
     /// Replaces the open window.
     SwitchTo(&'static str),
@@ -604,6 +606,11 @@ impl Ui {
         settings.on_edit_folder(move || edit(()));
         let reset = on(events, |()| SettingsEvent::Reset);
         settings.on_reset(move || reset(()));
+        settings.on_select_page(on(events, move |i| SettingsEvent::Page(index(i))));
+        settings.on_random_wallpaper({
+            let events = events.clone();
+            move || emit(&events, UiEvent::RandomWallpaper)
+        });
         settings.on_drag({
             let events = events.clone();
             move || emit(&events, UiEvent::MoveSettings)
@@ -782,6 +789,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         theme::start_previews(move |scheme, colors| previews.send((scheme, colors)).is_ok())?;
     let (thumbnails, thumbnail_source) = channel::channel();
     let thumbnail_requests = thumbnails::start(move |update| thumbnails.send(update).is_ok())?;
+    let (pictures, picture_source) = channel::channel();
+    let picture_requests =
+        thumbnails::start_previews(move |path, pixels| pictures.send((path, pixels)).is_ok())?;
     let default_look = Look::read(&ui.calendar.global::<Theme>());
 
     let (reports, report_source) = channel::channel();
@@ -841,6 +851,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         last_press: None,
         preview_requests,
         shown_previews: None,
+        picture_requests,
+        shown_picture: None,
         // Filled as soon as the event loop reports the outputs.
         bars: Vec::new(),
         next_bar_id: 0,
@@ -953,6 +965,20 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
                     panel.apply_look();
                 }
                 panel.show_settings();
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
+        .insert_source(picture_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg((path, pixels)) = event
+                && panel.shown_picture == Some(path)
+            {
+                let (width, height) = thumbnails::PREVIEW_SIZE;
+                let pixels =
+                    SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&pixels, width, height);
+                panel.ui.settings.set_picture(Image::from_rgba8(pixels));
+                panel.ui.settings.set_has_picture(true);
             }
         })
         .map_err(|error| error.error)?;
@@ -1100,6 +1126,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
 /// The window with the settings.
 struct SettingsSurface {
     surface: SlintSurface<XdgWindow>,
+    /// How large it begins.
+    size: (u32, u32),
     /// Whether it still pretends that its size cannot change.
     is_fixed: bool,
 }
@@ -1434,6 +1462,9 @@ struct Panel {
     last_press: Option<(wl_seat::WlSeat, u32)>,
     preview_requests: Sender<ThemeRequest>,
     shown_previews: Option<ThemeRequest>,
+    /// Reads the wallpaper for the settings.
+    picture_requests: Sender<PathBuf>,
+    shown_picture: Option<PathBuf>,
     bars: Vec<Bar>,
     next_bar_id: u32,
     /// The control center or a tray menu; only one is open at a time.
@@ -1858,6 +1889,14 @@ impl Panel {
                 UiEvent::Picker(event) => self.handle_picker(event),
                 UiEvent::Settings(event) => self.handle_settings(event),
                 UiEvent::MoveSettings => self.move_settings(),
+                UiEvent::RandomWallpaper => {
+                    let result = self
+                        .random_wallpaper()
+                        .and_then(|image| self.set_wallpaper(&image, None));
+                    if let Err(error) = result {
+                        eprintln!("rillway: could not change the wallpaper: {error}");
+                    }
+                }
                 UiEvent::CloseSettings => self.close_settings(),
                 UiEvent::SwitchTo(window) => {
                     // The settings can open another window, too.
@@ -2310,6 +2349,15 @@ impl Panel {
     /// Opens the window on the current workspace, even if it is already open elsewhere.
     fn open_settings(&mut self) {
         self.close_settings();
+        let (scale, size) = self.focused_bar().map_or((1, settings_ui::SIZE), |bar| {
+            let (width, height) = settings_ui::SIZE;
+            let available = bar.surface.logical_size.map_or(width, |(width, _)| width);
+            let size = (
+                width.min(available * 9 / 10),
+                self.limit_height(bar, height),
+            );
+            (bar.surface.scale, size)
+        });
         let surface = self.compositor.create_surface(&self.qh);
         let window =
             self.xdg_shell
@@ -2317,13 +2365,14 @@ impl Panel {
         window.set_title("Rillway settings");
         window.set_app_id("rillway-settings");
         // Tiling compositors let windows float whose size cannot change.
-        window.set_min_size(Some(settings_ui::SIZE));
-        window.set_max_size(Some(settings_ui::SIZE));
+        window.set_min_size(Some(size));
+        window.set_max_size(Some(size));
         window.commit();
         let mut surface = SlintSurface::new(window, self.ui.settings_window.clone());
-        surface.scale = self.focused_bar().map_or(1, |bar| bar.surface.scale);
+        surface.scale = scale;
         self.settings_surface = Some(SettingsSurface {
             surface,
+            size,
             is_fixed: true,
         });
         self.ui.settings.set_reset_armed(false);
@@ -2331,7 +2380,8 @@ impl Panel {
     }
 
     fn close_settings(&mut self) {
-        self.settings.close();
+        self.settings.cancel();
+        self.settings.end_search();
         self.is_settings_focused = false;
         if let Some(settings) = self.settings_surface.take() {
             settings
@@ -2358,18 +2408,23 @@ impl Panel {
     }
 
     fn press_settings_key(&mut self, event: &KeyEvent) {
-        if !self.settings.is_editing() {
-            if event.keysym == Keysym::Escape {
+        if event.keysym == Keysym::Escape {
+            if self.settings.is_editing() {
+                self.settings.cancel();
+            } else if !self.settings.end_search() {
                 self.close_settings();
             }
-        } else if event.keysym == Keysym::Escape {
-            self.settings.close();
             self.show_settings();
         } else if let Some(key) =
             LauncherKey::read(event.keysym, event.utf8.as_deref(), self.is_ctrl_pressed)
         {
-            let changes = self.settings.press(&key);
-            self.save_settings(&changes);
+            if self.settings.is_editing() {
+                let changes = self.settings.press(&key);
+                self.save_settings(&changes);
+            } else {
+                self.settings.search(&key);
+                self.show_settings();
+            }
         }
     }
 
@@ -2392,8 +2447,18 @@ impl Panel {
             return;
         }
         let settings = self.config.settings();
-        self.settings.show(&self.ui.settings, settings);
-        let Some(image) = self.shown_wallpapers.main_image() else {
+        self.settings.show(&self.ui.settings, &self.config);
+        let image = self.shown_wallpapers.main_image();
+        if self.shown_picture.as_deref() != image {
+            self.shown_picture = image.map(Path::to_path_buf);
+            self.ui.settings.set_has_picture(false);
+            if let Some(image) = image
+                && self.picture_requests.send(image.into()).is_err()
+            {
+                eprintln!("rillway: the picture in the settings is no longer updated");
+            }
+        }
+        let Some(image) = image else {
             return;
         };
         // Only what changes how the schemes look like.
@@ -3289,9 +3354,9 @@ impl WindowHandler for Panel {
         let Some(settings) = self.settings_surface(window.wl_surface()) else {
             return;
         };
-        let current = settings.surface.logical_size.unwrap_or(settings_ui::SIZE);
+        let current = settings.surface.logical_size.unwrap_or(settings.size);
         let size = if settings.is_fixed {
-            settings_ui::SIZE
+            settings.size
         } else {
             let (width, height) = configure.new_size;
             (
@@ -3986,32 +4051,57 @@ mod tests {
         ui.connect(&sender);
         let (width, height) = settings_ui::SIZE;
         let window = &ui.settings_window.window;
-        SettingsView::default().show(&ui.settings, &Settings::default());
+        // There are no files, so everything has its default.
+        let config = Config::load("/does/not/exist".into());
+        let mut view = SettingsView::default();
+        view.show(&ui.settings, &config);
         render(window, width, height);
         let clicked = |x, y| {
             click(window, x, y);
             events.try_iter().collect::<Vec<_>>()
         };
         let event = |event| [UiEvent::Settings(event)];
-        assert_eq!(clicked(320.0, 78.0), event(SettingsEvent::Matugen(false)));
-        assert_eq!(clicked(410.0, 142.0), event(SettingsEvent::Light(true)));
-        assert_eq!(clicked(80.0, 212.0), event(SettingsEvent::Scheme(0)));
-        assert_eq!(clicked(400.0, 304.0), event(SettingsEvent::Scheme(8)));
-        assert_eq!(clicked(880.0, 185.0), [UiEvent::SwitchTo(WALLPAPERS)]);
         assert_eq!(clicked(300.0, 15.0), [UiEvent::MoveSettings]);
-        assert_eq!(clicked(910.0, 15.0), [UiEvent::CloseSettings]);
+        assert_eq!(clicked(1010.0, 15.0), [UiEvent::CloseSettings]);
+        assert_eq!(clicked(765.0, 308.0), [UiEvent::RandomWallpaper]);
+        assert_eq!(clicked(765.0, 280.0), [UiEvent::SwitchTo(WALLPAPERS)]);
+        assert_eq!(clicked(900.0, 370.0), event(SettingsEvent::EditFolder));
+        assert_eq!(clicked(400.0, 460.0), event(SettingsEvent::Glitch(false)));
+
+        let mut open = |page: usize| {
+            assert_eq!(
+                clicked(100.0, 110.0 + page as f32 * 56.0),
+                event(SettingsEvent::Page(page))
+            );
+            view.handle(SettingsEvent::Page(page), config.settings());
+            view.show(&ui.settings, &config);
+            render(window, width, height);
+        };
+        open(1);
+        assert_eq!(
+            clicked(950.0, 113.0),
+            event(SettingsEvent::WallpaperColors(true))
+        );
+        assert_eq!(clicked(400.0, 169.0), event(SettingsEvent::Light(true)));
+        assert_eq!(clicked(400.0, 320.0), event(SettingsEvent::Scheme(0)));
+        assert_eq!(clicked(940.0, 412.0), event(SettingsEvent::Scheme(8)));
+        open(2);
+        assert_eq!(clicked(400.0, 113.0), event(SettingsEvent::Matugen(false)));
+        open(3);
+        assert_eq!(
+            clicked(400.0, 113.0),
+            event(SettingsEvent::DoNotDisturb(true))
+        );
+        open(4);
         // Only the second click counts.
-        let bottom = height as f32 - 23.0;
-        assert_eq!(clicked(890.0, bottom), []);
-        assert_eq!(clicked(890.0, bottom), event(SettingsEvent::Reset));
-        // Everything fits without scrolling.
-        let content = ui.settings.get_content_height();
-        assert!(content <= height as f32 - 82.0, "{content}");
-        // The columns are below each other in a narrow window.
+        assert_eq!(clicked(970.0, 225.0), []);
+        assert_eq!(clicked(970.0, 225.0), event(SettingsEvent::Reset));
+
+        // Narrow windows only show the icons of the pages.
         let (width, height) = settings_ui::MIN_SIZE;
         render(window, width, height);
-        assert!(ui.settings.get_content_height() > content);
-        assert_eq!(clicked(320.0, 78.0), event(SettingsEvent::Matugen(false)));
+        assert_eq!(clicked(40.0, 110.0), event(SettingsEvent::Page(0)));
+        assert_eq!(clicked(75.0, 110.0), []);
         Ok(())
     }
 

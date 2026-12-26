@@ -20,6 +20,8 @@ use crate::config;
 pub(crate) const SIZE: (u32, u32) = (208, 117);
 /// Large images need much memory while they are read, so there are only some at a time.
 const WORKERS: usize = 4;
+/// The size of the picture in the settings.
+pub(crate) const PREVIEW_SIZE: (u32, u32) = (832, 468);
 
 pub(crate) enum Update {
     /// All images, before any thumbnail is ready.
@@ -46,6 +48,31 @@ pub(crate) fn start(
                     return;
                 }
                 read_all(images, &publish);
+            }
+        })?;
+    Ok(sender)
+}
+
+/// Publishes a larger version of each image that is sent, as RGBA.
+pub(crate) fn start_previews(
+    publish: impl Fn(PathBuf, Vec<u8>) -> bool + Send + 'static,
+) -> io::Result<Sender<PathBuf>> {
+    let (sender, images) = mpsc::channel::<PathBuf>();
+    thread::Builder::new()
+        .name("preview".into())
+        .spawn(move || {
+            while let Ok(image) = images.recv() {
+                let image = images.try_iter().last().unwrap_or(image);
+                match read(&image, PREVIEW_SIZE, "previews") {
+                    Ok(pixels) => {
+                        if !publish(image, pixels) {
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("rillway: could not read {}: {error}", image.display());
+                    }
+                }
             }
         })?;
     Ok(sender)
@@ -78,7 +105,7 @@ fn read_all(images: Vec<PathBuf>, publish: &(impl Fn(Update) -> bool + Sync)) {
         for _ in 0..WORKERS {
             scope.spawn(|| {
                 while let Some(path) = next() {
-                    match read(&path) {
+                    match read(&path, SIZE, "thumbnails") {
                         Ok(pixels) => {
                             if !publish(Update::Thumbnail(path, pixels)) {
                                 return;
@@ -94,16 +121,17 @@ fn read_all(images: Vec<PathBuf>, publish: &(impl Fn(Update) -> bool + Sync)) {
     });
 }
 
-fn read(path: &Path) -> image::ImageResult<Vec<u8>> {
-    let cached = cache_path(path)?;
+/// Keeps the small version in the given directory of the cache.
+fn read(path: &Path, size: (u32, u32), directory: &str) -> image::ImageResult<Vec<u8>> {
+    let cached = cache_path(path, directory)?;
     if let Some(cached) = &cached
         && let Ok(image) = image::open(cached)
-        && (image.width(), image.height()) == SIZE
+        && (image.width(), image.height()) == size
     {
         return Ok(image.into_rgba8().into_raw());
     }
     let image = ImageReader::open(path)?.with_guessed_format()?.decode()?;
-    let image = image.resize_to_fill(SIZE.0, SIZE.1, FilterType::Triangle);
+    let image = image.resize_to_fill(size.0, size.1, FilterType::Triangle);
     let image = DynamicImage::ImageRgb8(image.into_rgb8());
     // It works without the cache, too, only slower.
     if let Some(cached) = cached
@@ -115,11 +143,11 @@ fn read(path: &Path) -> image::ImageResult<Vec<u8>> {
 }
 
 /// The name changes together with the image.
-fn cache_path(path: &Path) -> io::Result<Option<PathBuf>> {
+fn cache_path(path: &Path, directory: &str) -> io::Result<Option<PathBuf>> {
     let metadata = fs::metadata(path)?;
     let mut hasher = DefaultHasher::new();
     (path, metadata.modified()?, metadata.len()).hash(&mut hasher);
-    let name = format!("rillway/thumbnails/{:016x}.png", hasher.finish());
+    let name = format!("rillway/{directory}/{:016x}.png", hasher.finish());
     Ok(config::cache_home().map(|cache| cache.join(name)))
 }
 

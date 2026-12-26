@@ -96,21 +96,21 @@ pub(crate) const TEMPLATES: &[Template] = &[
     },
     Template {
         name: "hyprland",
-        title: "HYPRLAND",
+        title: "Hyprland",
         base: Base::Config,
         directory: "hypr/dms",
         files: &[file!("hypr-colors.lua", "hypr/dms/colors.lua")],
     },
     Template {
         name: "qt5ct",
-        title: "QT 5",
+        title: "Qt 5",
         base: Base::Config,
         directory: "qt5ct",
         files: &[file!("qtct-colors.conf", "qt5ct/colors/matugen.conf")],
     },
     Template {
         name: "qt6ct",
-        title: "QT 6",
+        title: "Qt 6",
         base: Base::Config,
         directory: "qt6ct",
         files: &[file!("qtct-colors.conf", "qt6ct/colors/matugen.conf")],
@@ -134,7 +134,7 @@ pub(crate) const TEMPLATES: &[Template] = &[
     },
     Template {
         name: "kitty",
-        title: "KITTY",
+        title: "Kitty",
         base: Base::Config,
         directory: "kitty",
         files: &[
@@ -144,14 +144,14 @@ pub(crate) const TEMPLATES: &[Template] = &[
     },
     Template {
         name: "vencord",
-        title: "VENCORD",
+        title: "Vencord",
         base: Base::Config,
         directory: "Vencord",
         files: &[file!("vesktop.css", "Vencord/themes/dank-discord.css")],
     },
     Template {
         name: "dgop",
-        title: "DGOP",
+        title: "Dgop",
         base: Base::Config,
         directory: "dgop",
         files: &[file!("dgop.json", "dgop/colors.json")],
