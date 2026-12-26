@@ -4,7 +4,9 @@ use std::{collections::HashMap, time::Duration};
 
 use serde::{Serialize, de::DeserializeOwned};
 use zbus::{
-    blocking::{Connection, connection::Builder},
+    Message,
+    blocking::{Connection, MessageIterator, connection::Builder, fdo::DBusProxy},
+    message::Type as MessageType,
     zvariant::{DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Type, Value},
 };
 
@@ -66,4 +68,40 @@ pub(crate) fn set<'a>(
 /// Returns `None` if the property is missing or has another type.
 pub(crate) fn get<T: TryFrom<OwnedValue>>(properties: &Properties, name: &str) -> Option<T> {
     T::try_from(properties.get(name)?.try_clone().ok()?).ok()
+}
+
+/// The signals of a service that match one of the rules, from now on. Ends when the connection
+/// does.
+pub(crate) fn signals(
+    connection: &Connection,
+    service: &'static str,
+    rules: &[String],
+) -> zbus::Result<impl Iterator<Item = Message> + use<>> {
+    let messages = MessageIterator::from(connection);
+    let bus = DBusProxy::new(connection)?;
+    for rule in rules {
+        bus.add_match_rule(rule.as_str().try_into()?)?;
+    }
+    let connection = connection.clone();
+    Ok(messages.flatten().filter(move |message| {
+        message.message_type() == MessageType::Signal && is_from(&connection, message, service)
+    }))
+}
+
+/// Every program can send a signal directly to another one, whatever its rules are. The bus
+/// adds the true sender.
+fn is_from(connection: &Connection, message: &Message, service: &str) -> bool {
+    let header = message.header();
+    let Some(sender) = header.sender() else {
+        return false;
+    };
+    let owner: zbus::Result<String> = call(
+        connection,
+        "org.freedesktop.DBus",
+        &ObjectPath::from_static_str_unchecked("/org/freedesktop/DBus"),
+        "org.freedesktop.DBus",
+        "GetNameOwner",
+        &(service,),
+    );
+    owner.is_ok_and(|owner| owner == sender.as_str())
 }

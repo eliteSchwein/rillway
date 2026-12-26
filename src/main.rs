@@ -14,6 +14,7 @@ mod center_ui;
 mod config;
 mod controls;
 mod file_dialog;
+mod fingerprint;
 mod focus;
 mod gpu;
 mod guard;

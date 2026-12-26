@@ -87,6 +87,7 @@ Networks need NetworkManager and Bluetooth needs BlueZ.
 `loginctl lock-session`, the button in the control center and `rillway lock` lock all monitors. The desktop tilts and comes apart into its layers: the wallpaper, each window, and the bar. Unlocking puts it together again. The windows are shown as they were when the screen was locked. Those with the `no_screen_share` rule, or all of them with `window-pictures = false`, appear as locked. The picture of the user is `~/.face` or the one from AccountsService.
 
 - Enter checks the password, Escape or Ctrl+U deletes it. An empty one is not checked, so accounts without a password can only be unlocked with `loginctl`
+- With a fingerprint reader that `fprintd` supports and a finger enrolled with `fprintd-enroll`, the field shows a fingerprint. Touch the reader at any time instead of typing the password; no PAM rules are needed for that. After five wrong fingers, only the password works. `fingerprint = false` turns it off
 - `loginctl unlock-session` unlocks without a password, for example from another terminal (Ctrl+Alt+F3)
 - While Rillway is running, it reacts to the signals of `loginctl` and locks before the computer sleeps, which waits until the desktop is hidden. `before-sleep = false` turns that off. Other programs see the state in the `LockedHint` of the session
 - To lock after some time, use a program such as `hypridle` with `on-timeout = loginctl lock-session`

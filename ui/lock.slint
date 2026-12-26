@@ -10,6 +10,16 @@ export enum LockIcon {
     battery-charging,
 }
 
+// What the fingerprint reader is doing.
+export enum LockFinger {
+    absent,
+    waiting,
+    unclear,
+    wrong,
+    blocked,
+    accepted,
+}
+
 export struct LockTile {
     icon: LockIcon,
     text: string,
@@ -138,10 +148,18 @@ component PasswordField inherits Rectangle {
     in property <bool> accepted;
     // Shown instead of the hint until something is typed.
     in property <string> problem;
+    in property <LockFinger> finger;
+    in property <string> finger-hint;
+    // From 0 to 1 and back while the reader waits.
+    in property <float> pulse;
 
     private property <bool> is-wrong: root.problem != "" && root.length == 0 && !root.checking;
     private property <color> tint: root.accepted ? Theme.cyan : root.is-wrong ? Alarm.red : root.length > 0 ? Theme.cyan : Theme.red-muted;
-    private property <int> visible-marks: min(root.length, 24);
+    private property <bool> has-finger: root.finger != LockFinger.absent;
+    private property <bool> finger-failed: root.finger == LockFinger.wrong || root.finger == LockFinger.blocked;
+    // Tells what is wrong with the finger, unless there is something newer.
+    private property <bool> shows-finger: root.finger-failed || root.finger == LockFinger.unclear;
+    private property <int> visible-marks: min(root.length, root.has-finger ? 21 : 24);
 
     height: 56px;
 
@@ -177,8 +195,8 @@ component PasswordField inherits Rectangle {
     BarText {
         x: 56px;
         width: root.width - 76px;
-        text: root.accepted ? "ACCESS GRANTED" : root.checking ? "CHECKING" : root.is-wrong ? "ACCESS DENIED" : "ENTER PASSWORD";
-        color: root.accepted ? Theme.cyan : root.is-wrong ? Alarm.red : Theme.text-muted;
+        text: root.accepted ? "ACCESS GRANTED" : root.checking ? "CHECKING" : root.shows-finger ? root.finger-hint : root.is-wrong ? "ACCESS DENIED" : root.finger == LockFinger.waiting ? "PASSWORD OR FINGERPRINT" : "ENTER PASSWORD";
+        color: root.accepted ? Theme.cyan : !root.checking && (root.is-wrong || root.finger-failed) ? Alarm.red : Theme.text-muted;
         font-size: 20px;
         letter-spacing: 1.5px;
         visible: root.accepted || root.checking || root.length == 0;
@@ -199,8 +217,17 @@ component PasswordField inherits Rectangle {
         }
     }
 
+    if root.has-finger: Icon {
+        x: root.width - self.width - 20px;
+        width: 30px;
+        commands: Icons.fingerprint;
+        stroke: root.finger-failed ? Alarm.red : root.finger == LockFinger.unclear ? Theme.yellow : Theme.cyan;
+        stroke-width: 1.8px;
+        opacity: root.finger == LockFinger.waiting && !root.accepted ? 0.35 + 0.65 * root.pulse : 1;
+    }
+
     if root.caps-lock && !root.accepted: Tag {
-        x: root.width - self.width - 16px;
+        x: root.width - self.width - (root.has-finger ? 66px : 16px);
         y: -7px;
         text: "CAPS LOCK";
         fill: Theme.yellow;
@@ -225,6 +252,9 @@ export component LockPanel inherits Window {
     // Shakes the field every time it grows.
     in property <int> failures;
     in property <[LockTile]> tiles;
+    in property <LockFinger> finger;
+    in property <string> finger-hint;
+    in property <float> pulse;
 
     private property <float> shake: root.failures;
     private property <float> shake-left: root.failures - root.shake;
@@ -337,6 +367,9 @@ export component LockPanel inherits Window {
             caps-lock: root.caps-lock;
             accepted: root.accepted;
             problem: root.problem;
+            finger: root.finger;
+            finger-hint: root.finger-hint;
+            pulse: root.pulse;
         }
 
         HorizontalLayout {

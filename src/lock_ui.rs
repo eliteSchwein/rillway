@@ -20,10 +20,11 @@ use slint::{
 };
 
 use crate::{
-    LockIcon, LockLabel, LockPanel, LockPlate, LockTile, Theme,
+    LockFinger, LockIcon, LockLabel, LockPanel, LockPlate, LockTile, Theme,
     auth::User,
     battery::State as BatteryState,
     config::{self, Colors as ColorSource, Settings},
+    fingerprint::Finger,
     hyprland::{self, State},
     lock_gl::{Colors, Content, Layer, Painter},
     lock_scene::{self, Area, LABEL_SIZE, PANEL_SIZE, WINDOW_LEVELS},
@@ -188,6 +189,9 @@ pub(crate) struct Facts {
     pub(crate) problem: String,
     pub(crate) failures: i32,
     pub(crate) tiles: Vec<LockTile>,
+    pub(crate) finger: Finger,
+    /// From 0 to 1, for the reader that waits.
+    pub(crate) pulse: f32,
 }
 
 /// The panel in one resolution, for all screens that need it.
@@ -295,6 +299,17 @@ impl Panel {
         ui.set_problem(facts.problem.as_str().into());
         ui.set_failures(facts.failures);
         models::update(ui.get_tiles(), facts.tiles.clone());
+        let (finger, hint) = match facts.finger {
+            Finger::Absent => (LockFinger::Absent, ""),
+            Finger::Waiting => (LockFinger::Waiting, ""),
+            Finger::Unclear(hint) => (LockFinger::Unclear, hint),
+            Finger::Wrong => (LockFinger::Wrong, "UNKNOWN FINGER"),
+            Finger::Blocked => (LockFinger::Blocked, "USE THE PASSWORD"),
+            Finger::Accepted => (LockFinger::Accepted, ""),
+        };
+        ui.set_finger(finger);
+        ui.set_finger_hint(hint.into());
+        ui.set_pulse(facts.pulse);
     }
 }
 

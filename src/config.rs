@@ -153,6 +153,8 @@ pub(crate) struct Lock {
     pub(crate) before_sleep: bool,
     /// Whether to show the contents of the windows.
     pub(crate) window_pictures: bool,
+    /// Whether a finger can replace the password.
+    pub(crate) fingerprint: bool,
 }
 
 impl Default for Lock {
@@ -160,6 +162,7 @@ impl Default for Lock {
         Self {
             before_sleep: true,
             window_pictures: true,
+            fingerprint: true,
         }
     }
 }

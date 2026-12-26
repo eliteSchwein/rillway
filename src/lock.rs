@@ -51,6 +51,7 @@ use zeroize::Zeroizing;
 use crate::{
     auth::{self, Password, User, Verdict},
     config::{self, Config, Settings},
+    fingerprint::{self, Event as FingerEvent, Finger},
     guard,
     launcher::Key,
     lock_gl::{Layer, Painter, Scene},
@@ -75,6 +76,11 @@ const STABLE_TIME: Duration = Duration::from_secs(10);
 const MAX_PASSWORD: usize = 512;
 /// The warnings move in steps, because redrawing at the rate of a fast screen is expensive.
 const WARNING_STEP: Duration = Duration::from_millis(33);
+/// The symbol for fingerprints pulses even more slowly, because the processor draws it.
+const PULSE_STEP: Duration = Duration::from_millis(100);
+const PULSE_TIME: Duration = Duration::from_millis(2400);
+/// How long a problem with a finger is shown.
+const FINGER_HINT_TIME: Duration = Duration::from_millis(2500);
 /// How long a frame gets to appear before the session is unlocked.
 const LAST_FRAME: Duration = Duration::from_millis(40);
 
@@ -160,6 +166,15 @@ pub(crate) fn run_screen(is_locked: bool) -> Result<(), Box<dyn Error>> {
         })
         .transpose()?;
 
+    let (fingers, finger_source) = channel::channel();
+    let finger_events = if settings.lock.fingerprint {
+        Some(fingerprint::start(move |finger| {
+            fingers.send(finger).is_ok()
+        })?)
+    } else {
+        None
+    };
+
     let studio = Studio::new(&settings)?;
     let renderer = Renderer::new(&connection)?;
     let painter = Painter::new(&renderer, studio.colors()?)?;
@@ -186,6 +201,8 @@ pub(crate) fn run_screen(is_locked: bool) -> Result<(), Box<dyn Error>> {
         settings,
         session,
         passwords,
+        finger_events,
+        finger_changed: Instant::now(),
         password: empty_password(),
         facts: Facts {
             now,
@@ -224,8 +241,15 @@ pub(crate) fn run_screen(is_locked: bool) -> Result<(), Box<dyn Error>> {
         .map_err(|error| error.error)?;
     handle
         .insert_source(signal_source, |event, _, locker: &mut Locker| {
-            if let ChannelEvent::Msg(Signal::Unlock) = event {
-                locker.unlock();
+            if let ChannelEvent::Msg(signal) = event {
+                locker.handle_signal(signal);
+            }
+        })
+        .map_err(|error| error.error)?;
+    handle
+        .insert_source(finger_source, |event, _, locker: &mut Locker| {
+            if let ChannelEvent::Msg(finger) = event {
+                locker.show_finger(finger);
             }
         })
         .map_err(|error| error.error)?;
@@ -312,6 +336,9 @@ struct Locker {
     settings: Settings,
     session: Option<Session>,
     passwords: std::sync::mpsc::Sender<Password>,
+    /// `None` if fingers do not matter.
+    finger_events: Option<std::sync::mpsc::Sender<FingerEvent>>,
+    finger_changed: Instant,
     password: Password,
     facts: Facts,
     stage: Stage,
@@ -465,11 +492,15 @@ impl Locker {
             return Some(ANIMATION_STEP);
         }
         // Screens that are off do not ask for frames, so nothing has to move there.
-        let has_warnings = self.screens.iter().any(|screen| {
-            !screen.frame_pending && screen.view.as_ref().is_some_and(View::has_warnings)
-        });
-        if has_warnings {
+        let mut visible = self.screens.iter().filter(|screen| !screen.frame_pending);
+        if visible
+            .clone()
+            .any(|screen| screen.view.as_ref().is_some_and(View::has_warnings))
+        {
             return Some(WARNING_STEP);
+        }
+        if self.facts.finger == Finger::Waiting && visible.next().is_some() {
+            return Some(PULSE_STEP);
         }
         // The clock shows seconds.
         let past = Local::now().timestamp_subsec_millis() % 1000;
@@ -484,6 +515,7 @@ impl Locker {
             self.facts.now = time;
             self.panels.show(&self.facts);
         }
+        self.update_finger();
         let has_changed = self.panels.update(&self.renderer)?;
         let now = Instant::now();
         let is_moving = self.stage.is_moving(now);
@@ -501,11 +533,10 @@ impl Locker {
             if !screen.needs_frame || screen.frame_pending {
                 continue;
             }
-            if is_moving || has_warnings {
-                let surface = screen.surface.wl_surface();
-                surface.frame(&self.qh, surface.clone());
-                screen.frame_pending = true;
-            }
+            // Nothing more is drawn until the screen has shown this. One that is off never does.
+            let surface = screen.surface.wl_surface();
+            surface.frame(&self.qh, surface.clone());
+            screen.frame_pending = true;
             let scene = Scene {
                 layout: &view.layout,
                 pose,
@@ -521,6 +552,59 @@ impl Locker {
             screen.needs_frame = is_moving;
         }
         Ok(())
+    }
+
+    /// Lets the symbol pulse, and removes problems after a while.
+    fn update_finger(&mut self) {
+        let since = self.finger_changed.elapsed();
+        let pulse = match self.facts.finger {
+            Finger::Waiting => {
+                let step = since.as_millis() / PULSE_STEP.as_millis();
+                let turn = step as f32 * PULSE_STEP.div_duration_f32(PULSE_TIME);
+                0.5 + 0.5 * (turn * std::f32::consts::TAU).cos()
+            }
+            Finger::Unclear(_) | Finger::Wrong if since > FINGER_HINT_TIME => {
+                self.show_finger(Finger::Waiting);
+                return;
+            }
+            _ => return,
+        };
+        if pulse != self.facts.pulse {
+            self.facts.pulse = pulse;
+            self.panels.show(&self.facts);
+        }
+    }
+
+    fn show_finger(&mut self, finger: Finger) {
+        if self.facts.is_accepted {
+            return;
+        }
+        self.finger_changed = Instant::now();
+        self.facts.finger = finger;
+        // The hint about the finger takes its place.
+        if finger == Finger::Wrong {
+            self.facts.problem.clear();
+        }
+        self.panels.show(&self.facts);
+        if finger == Finger::Accepted {
+            self.unlock();
+        }
+    }
+
+    fn handle_signal(&mut self, signal: Signal) {
+        let event = match signal {
+            Signal::Unlock => {
+                self.unlock();
+                return;
+            }
+            Signal::Sleep => FingerEvent::Sleep,
+            Signal::Wake => FingerEvent::Wake,
+            Signal::Lock => return,
+        };
+        if let Some(events) = &self.finger_events {
+            // Nobody listens anymore after too many wrong fingers.
+            let _ = events.send(event);
+        }
     }
 
     fn redraw(&mut self) {
@@ -560,6 +644,10 @@ impl Locker {
     }
 
     fn judge(&mut self, verdict: Verdict) {
+        if self.facts.is_accepted {
+            // A finger was faster.
+            return;
+        }
         self.facts.is_checking = false;
         match verdict {
             Ok(()) => self.unlock(),

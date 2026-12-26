@@ -4,8 +4,7 @@ use std::time::Duration;
 
 use zbus::{
     Message,
-    blocking::{Connection, MessageIterator, fdo::DBusProxy},
-    message::Type,
+    blocking::Connection,
     zvariant::{ObjectPath, OwnedFd, OwnedObjectPath, OwnedValue},
 };
 
@@ -86,9 +85,7 @@ impl Session {
 
     /// Everything that happens from now on. Ends when the connection does.
     pub(crate) fn signals(&self) -> zbus::Result<impl Iterator<Item = Signal> + use<>> {
-        let messages = MessageIterator::from(&self.connection);
-        let bus = DBusProxy::new(&self.connection)?;
-        for rule in [
+        let rules = [
             format!(
                 "type='signal',sender='{SERVICE}',interface='{SESSION}',path='{}'",
                 self.path.as_str()
@@ -96,21 +93,20 @@ impl Session {
             format!(
                 "type='signal',sender='{SERVICE}',interface='{MANAGER}',member='PrepareForSleep'"
             ),
-        ] {
-            bus.add_match_rule(rule.as_str().try_into()?)?;
-        }
-        Ok(messages
-            .flatten()
-            .filter_map(|message| Signal::read(&message)))
+        ];
+        let path = self.path.clone();
+        Ok(bus::signals(&self.connection, SERVICE, &rules)?
+            .filter_map(move |message| Signal::read(&message, &path)))
     }
 }
 
 impl Signal {
-    fn read(message: &Message) -> Option<Self> {
-        if message.message_type() != Type::Signal {
+    /// Those about other sessions do not count.
+    fn read(message: &Message, session: &ObjectPath) -> Option<Self> {
+        let header = message.header();
+        if header.interface()?.as_str() == SESSION && header.path()? != session {
             return None;
         }
-        let header = message.header();
         match (header.interface()?.as_str(), header.member()?.as_str()) {
             (SESSION, "Lock") => Some(Self::Lock),
             (SESSION, "Unlock") => Some(Self::Unlock),
@@ -130,14 +126,18 @@ mod tests {
 
     #[test]
     fn signals_are_told_apart() {
-        let read = |interface, member, sleeps: Option<bool>| {
-            let message = Message::signal("/org/freedesktop/login1", interface, member).unwrap();
+        let session = ObjectPath::from_static_str_unchecked("/org/freedesktop/login1/session/_31");
+        let read_at = |path: &str, interface, member, sleeps: Option<bool>| {
+            let message = Message::signal(path, interface, member).unwrap();
             let message = match sleeps {
                 Some(sleeps) => message.build(&sleeps),
                 None => message.build(&()),
             };
-            Signal::read(&message.unwrap())
+            Signal::read(&message.unwrap(), &session)
         };
+        let read = |interface, member, sleeps| read_at(&session, interface, member, sleeps);
+        let other = "/org/freedesktop/login1/session/_32";
+        assert_eq!(read_at(other, SESSION, "Unlock", None), None);
         assert_eq!(read(SESSION, "Lock", None), Some(Signal::Lock));
         assert_eq!(read(SESSION, "Unlock", None), Some(Signal::Unlock));
         let sleep = |sleeps| read(MANAGER, "PrepareForSleep", sleeps);
