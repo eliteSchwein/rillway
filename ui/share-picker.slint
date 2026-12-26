@@ -1,0 +1,473 @@
+import { BarText, ClickArea, Icon, Theme } from "common.slint";
+import { SlantedButton, SlantedTabs } from "controls.slint";
+import { TileClock } from "desktop-tiles.slint";
+import { LockedWindow } from "locked-window.slint";
+import { PopupFrame, Unfold } from "popup.slint";
+
+export struct ShareTile {
+    title: string,
+    has-icon: bool,
+    icon: image,
+    has-picture: bool,
+    picture: image,
+    // Whether there will be no picture.
+    locked: bool,
+    selected: bool,
+}
+
+component Tile inherits Rectangle {
+    in property <ShareTile> tile;
+    in property <duration> time;
+    callback clicked;
+    // Receives the position of the pointer.
+    callback pointed(length, length);
+
+    width: 240px;
+    height: 163px;
+
+    Rectangle {
+        y: 0px;
+        height: 135px;
+        background: Theme.ink;
+
+        if root.tile.locked: LockedWindow {
+            width: 100%;
+            height: 100%;
+            // Keeps neighbouring tiles from moving in step.
+            time: root.time + root.x / 1px * 7ms + root.y / 1px * 3ms;
+        }
+
+        if root.tile.has-picture: Image {
+            width: 100%;
+            height: 100%;
+            image-fit: contain;
+            source: root.tile.picture;
+            opacity: root.tile.selected ? 1 : 0.72;
+            animate opacity { duration: Theme.hover-time; }
+        }
+
+        if !root.tile.has-picture && !root.tile.locked: BarText {
+            horizontal-alignment: center;
+            text: "LOADING";
+            color: Theme.outline;
+            font-size: 14px;
+            letter-spacing: 3px;
+        }
+
+        // Cuts the corner off.
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 239;
+            viewbox-height: 134;
+            commands: "M 240 119 L 240 135 L 224 135 Z";
+            fill: Theme.surface;
+            stroke: Theme.surface;
+            stroke-width: 1px;
+        }
+
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 239;
+            viewbox-height: 134;
+            commands: "M 0 0 L 239 0 L 239 120 L 225 134 L 0 134 Z";
+            stroke: root.tile.selected ? Theme.red : Theme.outline;
+            stroke-width: root.tile.selected ? 2px : 1px;
+            animate stroke { duration: Theme.hover-time; }
+        }
+
+        // The heavy edge along the cut corner, as on the windows.
+        if root.tile.selected: Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 239;
+            viewbox-height: 134;
+            commands: "M 239 110 L 239 120 L 225 134 L 215 134 Z";
+            fill: Theme.red;
+        }
+    }
+
+    if root.tile.has-icon: Image {
+        x: 0px;
+        y: 141px;
+        width: 18px;
+        height: 18px;
+        image-fit: contain;
+        source: root.tile.icon;
+    }
+
+    BarText {
+        x: root.tile.has-icon ? 25px : 1px;
+        y: 139px;
+        width: root.width - self.x;
+        height: 22px;
+        text: root.tile.title;
+        overflow: elide;
+        color: root.tile.selected ? Theme.text : Theme.text-muted;
+        font-size: 14px;
+        animate color { duration: Theme.hover-time; }
+    }
+
+    area := ClickArea {
+        accessible-label: root.tile.title;
+        clicked => { root.clicked(); }
+        moved-over => { root.pointed(root.x + self.mouse-x, root.y + self.mouse-y); }
+    }
+}
+
+// Asks what a program may record. The panel handles the keyboard.
+export component ShareWindow inherits Window {
+    in property <bool> screens-open;
+    in property <int> window-count;
+    in property <int> screen-count;
+    // Only the visible ones, four in a row.
+    in property <[ShareTile]> tiles;
+    in property <string> query;
+    in property <string> position;
+    in property <int> first-row;
+    in property <int> visible-rows;
+    in property <int> all-rows;
+    in property <float> reveal: 1;
+    // Receive the position among the visible ones.
+    callback picked(int);
+    callback pointed(int);
+    callback scrolled(int);
+    callback show-screens(bool);
+    callback select-region;
+    callback canceled;
+
+    private property <bool> pointer-known;
+    private property <length> pointer-x;
+    private property <length> pointer-y;
+
+    title: "Rillway share picker";
+    background: transparent;
+
+    // The pointer may rest somewhere else when it opens again.
+    public function forget-pointer() {
+        root.pointer-known = false;
+    }
+
+    clock := TileClock {
+        running: root.reveal > 0 && root.tiles.length > 0;
+    }
+
+    Unfold {
+        width: 100%;
+        height: 100%;
+        reveal: root.reveal;
+
+        PopupFrame {
+            width: 100%;
+            height: 100%;
+            cut: 16px;
+            popup-title: "SHARE SCREEN";
+
+            tabs := SlantedTabs {
+                x: 16px;
+                y: 42px;
+                width: 290px;
+                tabs: ["WINDOWS " + root.window-count, "SCREENS " + root.screen-count];
+                current: root.screens-open ? 1 : 0;
+                selected(i) => { root.show-screens(i == 1); }
+            }
+
+            if root.screen-count > 0: SlantedButton {
+                x: 318px;
+                y: 43px;
+                text: "SELECT REGION";
+                clicked => { root.select-region(); }
+            }
+
+            if !root.screens-open: Rectangle {
+                x: root.width - self.width - 16px;
+                y: 42px;
+                width: 300px;
+                height: 24px;
+
+                Path {
+                    width: 100%;
+                    height: 100%;
+                    viewbox-width: 299;
+                    viewbox-height: 23;
+                    commands: "M 10 0 L 299 0 L 289 23 L 0 23 Z";
+                    fill: Theme.ink;
+                    stroke: Theme.red-muted;
+                    stroke-width: 1px;
+                }
+
+                Icon {
+                    x: 16px;
+                    width: 13px;
+                    commands: "M 9 5.5 A 3.5 3.5 0 1 1 2 5.5 A 3.5 3.5 0 1 1 9 5.5 M 8 8 L 12.5 12.5";
+                    stroke: Theme.red;
+                }
+
+                Rectangle {
+                    x: 38px;
+                    width: parent.width - 54px;
+                    clip: true;
+
+                    typed := BarText {
+                        // Keeps the end visible.
+                        x: min(0px, parent.width - self.width - 4px);
+                        width: self.preferred-width;
+                        height: 100%;
+                        text: root.query;
+                        color: Theme.text;
+                        font-size: 14px;
+                    }
+
+                    if root.query == "": BarText {
+                        x: 6px;
+                        height: 100%;
+                        text: "TYPE TO SEARCH";
+                        color: Theme.text-muted.with-alpha(45%);
+                        font-size: 13px;
+                        letter-spacing: 1px;
+                    }
+
+                    Rectangle {
+                        x: typed.x + typed.width + 1px;
+                        width: 2px;
+                        height: 14px;
+                        background: Theme.cyan;
+                    }
+                }
+            }
+
+            grid := TouchArea {
+                // Touchpads send many small steps.
+                private property <length> scrolled;
+
+                x: 16px;
+                y: 78px;
+                width: root.width - 32px;
+                height: root.visible-rows * 173px;
+                scroll-event(event) => {
+                    self.scrolled += event.delta-y;
+                    if abs(self.scrolled / 1px) >= 15 {
+                        root.scrolled(self.scrolled > 0px ? -1 : 1);
+                        self.scrolled = 0px;
+                    }
+                    return EventResult.accept;
+                }
+
+                for tile[i] in root.tiles: Tile {
+                    x: mod(i, 4) * 250px;
+                    y: floor(i / 4) * 173px;
+                    tile: tile;
+                    time: clock.time;
+                    clicked => { root.picked(i); }
+                    pointed(x, y) => {
+                        // A pointer that rests where the window opens must not change what
+                        // Enter shares.
+                        if root.pointer-known && (x != root.pointer-x || y != root.pointer-y) {
+                            root.pointed(i);
+                        }
+                        root.pointer-known = true;
+                        root.pointer-x = x;
+                        root.pointer-y = y;
+                    }
+                }
+
+                if root.tiles.length == 0: BarText {
+                    text: "NO SIGNAL";
+                    horizontal-alignment: center;
+                    color: Theme.outline;
+                    font-size: 18px;
+                    letter-spacing: 4px;
+                }
+            }
+
+            // Shows the position while there is more than fits.
+            if root.all-rows > root.visible-rows: Rectangle {
+                x: root.width - 9px;
+                y: grid.y + (grid.height - 10px) * root.first-row / root.all-rows;
+                width: 3px;
+                height: (grid.height - 10px) * root.visible-rows / root.all-rows;
+                background: Theme.red;
+            }
+
+            BarText {
+                // Kept clear of the cut corner.
+                x: 24px;
+                y: root.height - 31px;
+                height: 22px;
+                text: root.position;
+                color: Theme.cyan;
+                font-size: 15px;
+            }
+
+            SlantedButton {
+                x: root.width - self.width - 16px;
+                y: root.height - 32px;
+                text: "CANCEL";
+                clicked => { root.canceled(); }
+            }
+        }
+    }
+}
+
+// Covers a monitor while a part of it is selected.
+export component RegionWindow inherits Window {
+    in property <string> monitor;
+    // Receives the position and the size.
+    callback selected(int, int, int, int);
+    callback canceled;
+
+    // Whether there is a selection.
+    private property <bool> active;
+    private property <length> start-x;
+    private property <length> start-y;
+    private property <length> end-x;
+    private property <length> end-y;
+    private property <length> left: root.active ? min(root.start-x, root.end-x) : 0px;
+    private property <length> top: root.active ? min(root.start-y, root.end-y) : 0px;
+    private property <length> wide: root.active ? abs(root.end-x - root.start-x) : 0px;
+    private property <length> high: root.active ? abs(root.end-y - root.start-y) : 0px;
+    private property <color> shade: #06080ab0;
+
+    title: "Rillway region";
+    background: transparent;
+
+    // Everything around the selection.
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: root.top;
+        background: root.shade;
+    }
+
+    Rectangle {
+        x: 0px;
+        y: root.top + root.high;
+        width: 100%;
+        height: root.height - self.y;
+        background: root.shade;
+    }
+
+    Rectangle {
+        x: 0px;
+        y: root.top;
+        width: root.left;
+        height: root.high;
+        background: root.shade;
+    }
+
+    Rectangle {
+        x: root.left + root.wide;
+        y: root.top;
+        width: root.width - self.x;
+        height: root.high;
+        background: root.shade;
+    }
+
+    if root.active: Rectangle {
+        x: root.left;
+        y: root.top;
+        width: root.wide;
+        height: root.high;
+        border-width: 1px;
+        border-color: Theme.cyan;
+    }
+
+    // Heavy corners.
+    for corner in 4: Rectangle {
+        private property <bool> is-right: mod(corner, 2) == 1;
+        private property <bool> is-bottom: corner >= 2;
+        private property <length> arm: min(18px, root.wide / 2, root.high / 2);
+
+        x: root.left + (self.is-right ? root.wide - self.arm : 0px);
+        y: root.top + (self.is-bottom ? root.high - self.arm : 0px);
+        width: self.arm;
+        height: self.arm;
+        visible: root.active;
+
+        Rectangle {
+            x: 0px;
+            y: parent.is-bottom ? parent.height - self.height : 0px;
+            width: 100%;
+            height: min(3px, parent.height);
+            background: Theme.red;
+        }
+
+        Rectangle {
+            x: parent.is-right ? parent.width - self.width : 0px;
+            y: 0px;
+            width: min(3px, parent.width);
+            height: 100%;
+            background: Theme.red;
+        }
+    }
+
+    label := Rectangle {
+        private property <float> w: self.width / 1px;
+
+        // Below the selection, or inside of it at the edge of the screen.
+        x: root.active ? clamp(root.left, 0px, root.width - self.width) : (root.width - self.width) / 2;
+        y: root.active ? min(root.top + root.high + 8px, root.height - self.height - 8px) : root.height / 2 - 40px;
+        width: text.preferred-width + 40px;
+        height: 28px;
+
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: label.w;
+            viewbox-height: 28;
+            commands: "M 10 0 L " + label.w + " 0 L " + (label.w - 10) + " 28 L 0 28 Z";
+            fill: Theme.ink;
+        }
+
+        text := BarText {
+            x: 20px;
+            width: self.preferred-width;
+            height: 100%;
+            text: root.active ? round(root.wide / 1px) + " × " + round(root.high / 1px) : "DRAG TO SELECT ON " + root.monitor;
+            color: root.active ? Theme.cyan : Theme.text;
+            font-size: 15px;
+            letter-spacing: 1px;
+        }
+    }
+
+    if !root.active: BarText {
+        y: label.y + 38px;
+        height: 20px;
+        horizontal-alignment: center;
+        text: "ESC TO GO BACK";
+        color: Theme.text-muted;
+        font-size: 13px;
+        letter-spacing: 1px;
+    }
+
+    area := TouchArea {
+        width: 100%;
+        height: 100%;
+        moved => {
+            // Whole pixels, so that the rounded size never reaches beyond the edge.
+            root.end-x = round(clamp(self.mouse-x, 0px, root.width) / 1px) * 1px;
+            root.end-y = round(clamp(self.mouse-y, 0px, root.height) / 1px) * 1px;
+            root.active = true;
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                if event.button == PointerEventButton.right {
+                    root.canceled();
+                } else if event.button == PointerEventButton.left {
+                    root.start-x = round(self.mouse-x / 1px) * 1px;
+                    root.start-y = round(self.mouse-y / 1px) * 1px;
+                    root.active = false;
+                }
+            } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.active {
+                // A click without a real movement is a mistake.
+                if root.wide >= 16px && root.high >= 16px {
+                    root.selected(round(root.left / 1px), round(root.top / 1px), round(root.wide / 1px), round(root.high / 1px));
+                } else {
+                    root.active = false;
+                }
+            }
+        }
+    }
+}

@@ -76,8 +76,8 @@ use wayland_client::{
 
 use crate::{
     ActivityWindow, AppLauncher, CalendarWindow, ControlCenter, Cursor, DesktopOverview,
-    DesktopPreview, NotificationCenter, RadioWindow, SettingsWindow, SystemWindow, Theme,
-    ToastWindow, TopBar, TrayMenu, TrayWindow, WallpaperPicker, activity,
+    DesktopPreview, NotificationCenter, RadioWindow, RegionWindow, SettingsWindow, ShareWindow,
+    SystemWindow, Theme, ToastWindow, TopBar, TrayMenu, TrayWindow, WallpaperPicker, activity,
     activity_ui::{self, ActivityView},
     agenda::{self, Request as AgendaRequest},
     bar_layout::{Arrangement, Layout as BarLayout, Side},
@@ -95,6 +95,7 @@ use crate::{
     config::{self, Colors, Config, Element, Settings},
     controls, file_dialog,
     focus::FocusView,
+    grid::GridKey,
     guard,
     hyprland::{self, State},
     ipc::{self, Call, MediaKey, PanelCommand},
@@ -107,6 +108,7 @@ use crate::{
     preview::{OverviewView, Picture, PreviewView, Tile},
     radio,
     settings_ui::{self, SettingsEvent, SettingsView},
+    share_picker::{self, Page, ScreenRegion, ShareEvent, ShareKey, SharePicker},
     status::Status,
     system::{self, Action, Snapshot},
     theme::{self, Request as ThemeRequest, Scheme},
@@ -116,7 +118,7 @@ use crate::{
     tray_ui::{self, MENU_WIDTH, MenuView},
     updates, visualizer,
     wallpaper::{self, Wallpapers},
-    wallpaper_ui::{self, Picker, PickerEvent, PickerKey},
+    wallpaper_ui::{self, Picker, PickerEvent},
 };
 
 pub(crate) const BAR_HEIGHT: u32 = 34;
@@ -130,6 +132,7 @@ const NOTIFICATIONS: &str = "NOTIFICATIONS";
 const RADIO: &str = "RADIO";
 const WALLPAPERS: &str = "WALLPAPERS";
 const CLIPBOARD: &str = "CLIPBOARD";
+const SHARE: &str = "SHARE";
 const TRAY: &str = "TRAY";
 const SETTINGS: &str = "SETTINGS";
 const NOTIFICATIONS_SIZE: (u32, u32) = (460, 600);
@@ -189,6 +192,7 @@ enum UiEvent {
     Center(CenterEvent),
     Calendar(CalendarEvent),
     Picker(PickerEvent),
+    Share(ShareEvent),
     Clipboard(ClipboardEvent),
     Settings(SettingsEvent),
     MoveSettings,
@@ -390,6 +394,8 @@ struct Ui {
     toasts_window: UiWindow,
     picker: WallpaperPicker,
     picker_window: UiWindow,
+    share: ShareWindow,
+    share_window: UiWindow,
     settings: SettingsWindow,
     settings_window: UiWindow,
 }
@@ -428,6 +434,8 @@ impl Ui {
         let toasts_window = UiWindow::new(&toasts, &windows)?;
         let picker = WallpaperPicker::new()?;
         let picker_window = UiWindow::new(&picker, &windows)?;
+        let share = ShareWindow::new()?;
+        let share_window = UiWindow::new(&share, &windows)?;
         let settings = SettingsWindow::new()?;
         let settings_window = UiWindow::new(&settings, &windows)?;
         Ok(Self {
@@ -460,6 +468,8 @@ impl Ui {
             toasts_window,
             picker,
             picker_window,
+            share,
+            share_window,
             settings,
             settings_window,
         })
@@ -481,6 +491,7 @@ impl Ui {
         look.apply(&self.system.global::<Theme>());
         look.apply(&self.toasts.global::<Theme>());
         look.apply(&self.picker.global::<Theme>());
+        look.apply(&self.share.global::<Theme>());
         look.apply(&self.settings.global::<Theme>());
     }
 
@@ -566,6 +577,7 @@ impl Ui {
         });
         self.connect_center(events);
         self.connect_picker(events);
+        self.connect_share(events);
         self.connect_tray(events);
         self.connect_settings(events);
         let on_row = |event: fn(usize) -> UiEvent| {
@@ -628,6 +640,77 @@ impl Ui {
             let events = events.clone();
             move || emit(&events, UiEvent::ToggleTrayIcon)
         });
+    }
+
+    fn connect_share(&self, events: &Sender<UiEvent>) {
+        let on_tile = |event: fn(usize) -> ShareEvent| {
+            let events = events.clone();
+            move |tile| {
+                if let Ok(tile) = usize::try_from(tile) {
+                    emit(&events, UiEvent::Share(event(tile)));
+                }
+            }
+        };
+        self.share.on_picked(on_tile(ShareEvent::Pick));
+        self.share.on_pointed(on_tile(ShareEvent::Point));
+        self.share.on_scrolled({
+            let events = events.clone();
+            move |rows| emit(&events, UiEvent::Share(ShareEvent::Scroll(rows)))
+        });
+        self.share.on_show_screens({
+            let events = events.clone();
+            move |screens| {
+                let page = if screens {
+                    Page::Screens
+                } else {
+                    Page::Windows
+                };
+                emit(&events, UiEvent::Share(ShareEvent::Open(page)));
+            }
+        });
+        self.share.on_select_region({
+            let events = events.clone();
+            move || emit(&events, UiEvent::Share(ShareEvent::SelectRegion))
+        });
+        self.share.on_canceled({
+            let events = events.clone();
+            move || emit(&events, UiEvent::ClosePopup)
+        });
+    }
+
+    /// Creates the window that covers a monitor while a part of it is selected. `index` is its
+    /// position among them.
+    fn new_region(
+        &self,
+        index: usize,
+        monitor: &str,
+        look: &Look,
+        events: &Sender<UiEvent>,
+    ) -> Result<(RegionWindow, UiWindow), Box<dyn Error>> {
+        let region = RegionWindow::new()?;
+        let window = UiWindow::new(&region, &self.windows)?;
+        look.apply(&region.global::<Theme>());
+        region.set_monitor(monitor.into());
+        region.on_selected({
+            let events = events.clone();
+            move |x, y, width, height| {
+                let region = ScreenRegion {
+                    x,
+                    y,
+                    width,
+                    height,
+                };
+                emit(
+                    &events,
+                    UiEvent::Share(ShareEvent::PickRegion(index, region)),
+                );
+            }
+        });
+        region.on_canceled({
+            let events = events.clone();
+            move || emit(&events, UiEvent::Share(ShareEvent::CancelRegion))
+        });
+        Ok((region, window))
     }
 
     fn connect_picker(&self, events: &Sender<UiEvent>) {
@@ -921,6 +1004,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     ui.radio.set_levels(ModelRc::from(levels.clone()));
     let small_levels = Rc::new(VecModel::from(vec![0; visualizer::SMALL_BARS]));
 
+    let (share_updates, share_source) = channel::channel();
+
     let mut panel = Panel {
         connection: connection.clone(),
         registry: RegistryState::new(&globals),
@@ -961,6 +1046,10 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         look: default_look.clone(),
         default_look,
         picker: Picker::default(),
+        share: None,
+        share_number: 0,
+        share_updates,
+        regions: None,
         thumbnail_requests,
         settings: SettingsView::default(),
         settings_surface: None,
@@ -1139,6 +1228,14 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         .map_err(|error| error.error)?;
     event_loop
         .handle()
+        .insert_source(share_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg((number, update)) = event {
+                panel.update_share(number, update);
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
         .insert_source(agenda_source, |event, _, panel: &mut Panel| {
             if let ChannelEvent::Msg(events) = event {
                 panel.calendar.update_events(events);
@@ -1176,9 +1273,15 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     event_loop
         .handle()
         .insert_source(call_source, |event, _, panel: &mut Panel| {
-            if let ChannelEvent::Msg(Call { command, reply }) = event {
-                // The caller may have given up.
-                let _ = reply.send(panel.perform(command));
+            match event {
+                ChannelEvent::Msg(Call::Command(command, reply)) => {
+                    // The caller may have given up.
+                    let _ = reply.send(panel.perform(command));
+                }
+                ChannelEvent::Msg(Call::Share(request, reply)) => {
+                    panel.ask_what_to_share(SharePicker::new(request, reply));
+                }
+                ChannelEvent::Closed => {}
             }
         })
         .map_err(|error| error.error)?;
@@ -1593,6 +1696,34 @@ impl Drop for ClickCatcher {
     }
 }
 
+/// The surfaces for selecting a part of a monitor.
+struct Regions {
+    screens: Vec<RegionScreen>,
+    /// They cover whole monitors, and the memory of a pool is only released with it.
+    pool: SlotPool,
+}
+
+struct RegionScreen {
+    monitor: String,
+    ui: RegionWindow,
+    surface: SlintSurface,
+}
+
+impl Regions {
+    fn surfaces(&mut self) -> impl Iterator<Item = &mut SlintSurface> {
+        self.screens.iter_mut().map(|region| &mut region.surface)
+    }
+}
+
+impl Drop for RegionScreen {
+    fn drop(&mut self) {
+        // Slint keeps shown components alive.
+        if let Err(error) = self.ui.hide() {
+            eprintln!("rillway: could not release the selection of a region: {error}");
+        }
+    }
+}
+
 struct Pointer {
     pointer: wl_pointer::WlPointer,
     shapes: Option<WpCursorShapeDeviceV1>,
@@ -1667,6 +1798,13 @@ struct Panel {
     look: Look,
     default_look: Look,
     picker: Picker,
+    /// The question what to share while it is open.
+    share: Option<SharePicker>,
+    /// Counts the questions, because pictures for a previous one can still arrive.
+    share_number: u32,
+    share_updates: channel::Sender<(u32, share_picker::Update)>,
+    /// Set instead of `popup` while a part of a monitor is selected.
+    regions: Option<Regions>,
     thumbnail_requests: Sender<PathBuf>,
     settings: SettingsView,
     settings_surface: Option<SettingsSurface>,
@@ -1850,6 +1988,11 @@ impl Panel {
         if let Some(settings) = &mut self.settings_surface {
             settings.surface.draw(&mut self.pool, &self.qh)?;
         }
+        if let Some(regions) = &mut self.regions {
+            for region in &mut regions.screens {
+                region.surface.draw(&mut regions.pool, &self.qh)?;
+            }
+        }
         Ok(())
     }
 
@@ -1899,6 +2042,10 @@ impl Panel {
         if is_overview_gone && self.ui.overview.get_desktops().row_count() > 0 {
             // Stops the animation of locked windows and frees the pictures.
             self.ui.overview.set_desktops(ModelRc::default());
+        }
+        let is_share_gone = self.overlay != Some(SHARE) && self.closing.is_none();
+        if is_share_gone && self.ui.share.get_tiles().row_count() > 0 {
+            self.ui.share.set_tiles(ModelRc::default());
         }
     }
 
@@ -2030,6 +2177,7 @@ impl Panel {
         self.ui.activity.set_reveal(visible);
         self.ui.system.set_reveal(visible);
         self.ui.picker.set_reveal(visible);
+        self.ui.share.set_reveal(visible);
     }
 
     fn handle_ui_events(&mut self) {
@@ -2117,6 +2265,7 @@ impl Panel {
                 UiEvent::ClosePopup => self.close_popup(),
                 UiEvent::Calendar(event) => self.change_calendar(event),
                 UiEvent::Picker(event) => self.handle_picker(event),
+                UiEvent::Share(event) => self.handle_share(event),
                 UiEvent::Clipboard(event) => {
                     let content = self.copied.handle(event);
                     self.copy(content);
@@ -2449,7 +2598,11 @@ impl Panel {
     }
 
     fn press_key(&mut self, event: &KeyEvent) {
-        if self.is_settings_focused {
+        if self.regions.is_some() {
+            if event.keysym == Keysym::Escape {
+                self.handle_share(ShareEvent::CancelRegion);
+            }
+        } else if self.is_settings_focused {
             self.press_settings_key(event);
         } else if let Some(reply) = &mut self.reply {
             if event.keysym == Keysym::Escape {
@@ -2481,8 +2634,14 @@ impl Panel {
                 self.change_calendar(event);
             }
         } else if self.overlay == Some(WALLPAPERS) {
-            if let Some(key) = PickerKey::read(event.keysym) {
+            if let Some(key) = GridKey::read(event.keysym) {
                 self.handle_picker(PickerEvent::Key(key));
+            }
+        } else if self.overlay == Some(SHARE) {
+            let key = ShareKey::read(event.keysym, event.utf8.as_deref(), self.is_ctrl_pressed);
+            if let (Some(key), Some(share)) = (key, &mut self.share) {
+                let choice = share.press(key);
+                self.finish_share(choice);
             }
         } else if self.overlay == Some(CLIPBOARD) {
             if event.keysym == Keysym::Delete {
@@ -2537,6 +2696,192 @@ impl Panel {
         );
     }
 
+    /// Opens the window as soon as there are pictures of the monitors, which it would cover.
+    fn ask_what_to_share(&mut self, share: SharePicker) {
+        let Some(bar) = self.focused_bar() else {
+            share.fail("there is no bar");
+            return;
+        };
+        let scale = bar.surface.scale;
+        self.close_popup();
+        // Some programs ask twice in a row, and the pictures of the monitors would show the
+        // previous window folding up.
+        self.closing = None;
+        if let Err(error) = self.connection.flush() {
+            eprintln!("rillway: could not hide the previous window: {error}");
+        }
+        self.share_number = self.share_number.wrapping_add(1);
+        let number = self.share_number;
+        let updates = self.share_updates.clone();
+        let publish = move |update| updates.send((number, update)).is_ok();
+        match share_picker::take_pictures(share.request.clone(), scale, publish) {
+            Ok(()) => self.share = Some(share),
+            Err(error) => share.fail(&error.to_string()),
+        }
+    }
+
+    fn update_share(&mut self, number: u32, update: share_picker::Update) {
+        let scale = self.focused_bar().map_or(1, |bar| bar.surface.scale);
+        let is_first = matches!(update, share_picker::Update::Screens(..));
+        let Some(share) = self.share.as_mut().filter(|_| number == self.share_number) else {
+            return;
+        };
+        share.update(update, scale);
+        if is_first {
+            self.open_share();
+        } else {
+            self.show_share();
+        }
+    }
+
+    fn open_share(&mut self) {
+        // Something else may have opened while the pictures were taken.
+        if let Some(share) = self.share.take() {
+            self.close_popup();
+            self.share = Some(share);
+        }
+        let Some(bar) = self.focused_bar() else {
+            self.share = None;
+            return;
+        };
+        let (id, room) = (bar.id, self.limit_height(bar, u32::MAX));
+        let Some(share) = &mut self.share else {
+            return;
+        };
+        let size = share.size(room);
+        self.overlay = Some(SHARE);
+        self.ui.share.invoke_forget_pointer();
+        // No part of the bar belongs to it.
+        self.open_popup(
+            id,
+            self.ui.share_window.clone(),
+            size,
+            Placement::Center,
+            "rillway-share-picker",
+        );
+        self.show_share();
+    }
+
+    fn show_share(&self) {
+        if let (Some(SHARE), Some(share)) = (self.overlay, &self.share) {
+            share.show(&self.ui.share);
+        }
+    }
+
+    /// Answers with what was chosen, if anything was, and updates the window otherwise.
+    fn finish_share(&mut self, choice: Option<String>) {
+        if let Some(choice) = choice {
+            let share = self.share.take();
+            self.close_popup();
+            if let Some(share) = share {
+                share.answer(choice);
+            }
+            return;
+        }
+        let bar = self.popup_bar.and_then(|id| self.bar(id));
+        let room = bar.map(|bar| self.limit_height(bar, u32::MAX));
+        if let (Some(share), Some(popup), Some(room)) = (&mut self.share, &self.popup, room) {
+            // The pages have different numbers of rows.
+            let (width, height) = share.size(room);
+            popup.layer.set_size(width, height);
+            popup.layer.commit();
+        }
+        self.show_share();
+    }
+
+    fn handle_share(&mut self, event: ShareEvent) {
+        let Some(share) = &mut self.share else {
+            return;
+        };
+        let choice = match event {
+            ShareEvent::Pick(tile) => share.pick(tile),
+            ShareEvent::Point(tile) => {
+                share.point_at(tile);
+                None
+            }
+            ShareEvent::Scroll(rows) => {
+                share.scroll(rows);
+                self.show_share();
+                return;
+            }
+            ShareEvent::Open(page) => {
+                share.open(page);
+                None
+            }
+            ShareEvent::SelectRegion => {
+                if let Err(error) = self.select_region() {
+                    eprintln!("rillway: could not select a region: {error}");
+                    self.open_share();
+                }
+                return;
+            }
+            ShareEvent::PickRegion(index, region) => {
+                let regions = self.regions.as_ref();
+                let screen = regions.and_then(|regions| regions.screens.get(index));
+                let Some(choice) = screen.map(|screen| region.choice(&screen.monitor)) else {
+                    return;
+                };
+                Some(choice)
+            }
+            ShareEvent::CancelRegion => {
+                self.regions = None;
+                self.open_share();
+                return;
+            }
+        };
+        self.finish_share(choice);
+    }
+
+    /// Covers all monitors that can be shared, until a part of one is selected.
+    fn select_region(&mut self) -> Result<(), Box<dyn Error>> {
+        let Some(share) = self.share.take() else {
+            return Ok(());
+        };
+        self.close_popup();
+        let shared = self
+            .bars
+            .iter()
+            .filter(|bar| share.request.has_screen(&bar.output_name))
+            .enumerate();
+        let screens = shared
+            .map(|(index, bar)| self.cover_with_region(index, bar))
+            .collect::<Result<Vec<_>, _>>();
+        self.share = Some(share);
+        let screens = screens?;
+        if screens.is_empty() {
+            return Err("no monitor can be shared".into());
+        }
+        let pool = SlotPool::new(1, &self.shm)?;
+        self.regions = Some(Regions { screens, pool });
+        Ok(())
+    }
+
+    fn cover_with_region(&self, index: usize, bar: &Bar) -> Result<RegionScreen, Box<dyn Error>> {
+        let (ui, window) =
+            self.ui
+                .new_region(index, &bar.output_name, &self.look, &self.ui_event_sender)?;
+        let layer = self.layer_shell.create_layer_surface(
+            &self.qh,
+            self.compositor.create_surface(&self.qh),
+            Layer::Overlay,
+            Some("rillway-region"),
+            Some(&bar.output),
+        );
+        layer.set_anchor(Anchor::all());
+        // Covers the bar, too.
+        layer.set_exclusive_zone(-1);
+        // Needed so that Escape works on every monitor.
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        layer.commit();
+        let mut surface = SlintSurface::new(layer, window);
+        surface.scale = bar.surface.scale;
+        Ok(RegionScreen {
+            monitor: bar.output_name.clone(),
+            ui,
+            surface,
+        })
+    }
+
     fn show_picker(&self) {
         if self.overlay != Some(WALLPAPERS) {
             return;
@@ -2556,7 +2901,7 @@ impl Panel {
         let picked = match event {
             PickerEvent::Pick(tile) => {
                 self.picker.point_at(tile);
-                self.picker.press(PickerKey::Pick).map(Ok)
+                self.picker.press(GridKey::Pick).map(Ok)
             }
             PickerEvent::Key(key) => self.picker.press(key).map(Ok),
             PickerEvent::Random => Some(self.random_wallpaper()),
@@ -3569,6 +3914,9 @@ impl Panel {
             _ => {}
         }
         self.overview = None;
+        // The program that asked is told that nothing was chosen.
+        self.share = None;
+        self.regions = None;
         if let Some(bar) = self.popup_bar.take().and_then(|id| self.bar(id)) {
             bar.ui.set_open_overlay("".into());
         }
@@ -3627,7 +3975,16 @@ impl Panel {
             .chain(&mut self.popup)
             .chain(&mut self.toast_surface)
             .chain(self.preview.iter_mut().map(|preview| &mut preview.surface))
+            .chain(self.regions.iter_mut().flat_map(Regions::surfaces))
             .find(|candidate| candidate.layer.wl_surface() == surface)
+    }
+
+    fn region_of(&self, surface: &wl_surface::WlSurface) -> Option<&RegionScreen> {
+        self.regions
+            .as_ref()?
+            .screens
+            .iter()
+            .find(|region| region.surface.layer.wl_surface() == surface)
     }
 
     fn click_catcher(&self, surface: &wl_surface::WlSurface) -> Option<usize> {
@@ -3729,6 +4086,7 @@ impl CompositorHandler for Panel {
             .chain(&mut self.toast_surface)
             .chain(&mut self.closing)
             .chain(self.preview.iter_mut().map(|preview| &mut preview.surface))
+            .chain(self.regions.iter_mut().flat_map(Regions::surfaces))
             .find(|candidate| candidate.layer.wl_surface() == surface);
         if let Some(surface) = surface {
             surface.frame_pending = false;
@@ -3792,6 +4150,8 @@ impl LayerShellHandler for Panel {
             self.closing = None;
         } else if is_shown(&self.toast_surface) {
             self.close_toasts();
+        } else if self.region_of(surface).is_some() {
+            self.handle_share(ShareEvent::CancelRegion);
         } else {
             self.preview
                 .take_if(|preview| preview.surface.layer.wl_surface() == surface);
@@ -3956,7 +4316,12 @@ impl PointerHandler for Panel {
                 }
                 Shape::Default
             } else if let Some(surface) = self.slint_surface(&event.surface) {
-                surface.pointer_event(event)
+                let shape = surface.pointer_event(event);
+                if self.region_of(&event.surface).is_some() {
+                    Shape::Crosshair
+                } else {
+                    shape
+                }
             } else if let Some(settings) = self.settings_surface(&event.surface) {
                 settings.surface.pointer_event(event)
             } else {
@@ -4523,6 +4888,99 @@ mod tests {
         assert_eq!(frame_height(&view), empty + 24);
         view.update_events(None);
         assert!(frame_height(&view) < empty);
+        Ok(())
+    }
+
+    #[test]
+    fn windows_and_screens_can_be_shared() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
+        let window = &ui.share_window.window;
+        let (reply, _answer) = mpsc::channel();
+        let mut share = SharePicker::new(share_picker::tests::request(), reply);
+        let (width, height) = share.size(1000);
+        share.show(&ui.share);
+        render(window, width, height);
+        let clicked = |x, y| {
+            click(window, x, y);
+            events.try_iter().collect::<Vec<_>>()
+        };
+        let share_event = |event| vec![UiEvent::Share(event)];
+        // The first position of the pointer does not change the selection.
+        assert_eq!(clicked(60.0, 120.0), share_event(ShareEvent::Pick(0)));
+        assert_eq!(
+            clicked(300.0, 120.0),
+            [ShareEvent::Point(1), ShareEvent::Pick(1)].map(UiEvent::Share)
+        );
+        // There are only two windows.
+        assert_eq!(clicked(600.0, 120.0), []);
+        assert_eq!(
+            clicked(240.0, 54.0),
+            share_event(ShareEvent::Open(Page::Screens))
+        );
+        assert_eq!(clicked(370.0, 54.0), share_event(ShareEvent::SelectRegion));
+        assert_eq!(
+            clicked(width as f32 - 50.0, height as f32 - 20.0),
+            [UiEvent::ClosePopup]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn regions_are_selected_by_dragging() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        let look = Look::read(&ui.share.global::<Theme>());
+        let (_region, window) = ui.new_region(2, "DP-1", &look, &sender)?;
+        let window = &window.window;
+        render(window, 800, 600);
+        let drag = |from: (f32, f32), to: (f32, f32)| {
+            let position = |(x, y)| LogicalPosition::new(x, y);
+            let button = PointerEventButton::Left;
+            for event in [
+                WindowEvent::PointerMoved {
+                    position: position(from),
+                },
+                WindowEvent::PointerPressed {
+                    position: position(from),
+                    button,
+                },
+                WindowEvent::PointerMoved {
+                    position: position(to),
+                },
+                WindowEvent::PointerReleased {
+                    position: position(to),
+                    button,
+                },
+            ] {
+                window.dispatch_event(event);
+            }
+            events.try_iter().collect::<Vec<_>>()
+        };
+        let picked = |x, y, width, height| {
+            let region = ScreenRegion {
+                x,
+                y,
+                width,
+                height,
+            };
+            [UiEvent::Share(ShareEvent::PickRegion(2, region))]
+        };
+        assert_eq!(drag((100.0, 50.0), (300.0, 90.0)), picked(100, 50, 200, 40));
+        // Backwards, and beyond the edge of the monitor.
+        assert_eq!(drag((300.4, 90.6), (-50.0, -9.0)), picked(0, 0, 300, 91));
+        assert_eq!(
+            drag((700.0, 500.0), (900.0, 900.0)),
+            picked(700, 500, 100, 100)
+        );
+        // Too small to be on purpose.
+        assert_eq!(drag((100.0, 100.0), (105.0, 300.0)), []);
+        click_with(window, 100.0, 100.0, PointerEventButton::Right);
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [UiEvent::Share(ShareEvent::CancelRegion)]
+        );
         Ok(())
     }
 

@@ -18,6 +18,7 @@ mod file_dialog;
 mod fingerprint;
 mod focus;
 mod gpu;
+mod grid;
 mod guard;
 mod history;
 mod hyprland;
@@ -43,6 +44,7 @@ mod power;
 mod preview;
 mod radio;
 mod settings_ui;
+mod share_picker;
 mod snapshot;
 mod status;
 mod streams;
@@ -59,7 +61,7 @@ mod wallpaper;
 mod wallpaper_gl;
 mod wallpaper_ui;
 
-use std::{error::Error, process::ExitCode, time::Duration};
+use std::{error::Error, path::Path, process::ExitCode, time::Duration};
 
 use status::Status;
 
@@ -76,11 +78,17 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let mut arguments = std::env::args();
+    let program = arguments.next().unwrap_or_default();
+    let arguments: Vec<String> = arguments.collect();
+    if Path::new(&program).ends_with(share_picker::PROGRAM) {
+        return share_picker::run(&arguments);
+    }
     match arguments.first().map(String::as_str) {
         None => panel::run(),
         Some("--preview") => preview(),
         Some("lock") if arguments.len() == 1 => lock::run(),
+        Some("share-picker") => share_picker::run(&arguments[1..]),
         // Only used by the lock screen itself.
         Some(lock::SCREEN_ARGUMENT) => lock::run_screen(
             arguments

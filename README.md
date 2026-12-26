@@ -175,6 +175,26 @@ Applications come from the desktop entries, including newly installed ones. With
 
 The history is only kept in memory, so it is empty after a restart. Passwords are left out if the password manager marks them, as KeePassXC does. Texts over 1 MiB and images over 32 MiB are left out, too. This needs a compositor with `ext-data-control-v1`.
 
+## Screen sharing
+
+Rillway can ask what a program may record, instead of the picker of `xdg-desktop-portal-hyprland`. Set this in `~/.config/hypr/xdph.conf`, and restart the portal with `systemctl --user restart xdg-desktop-portal-hyprland`:
+
+```
+screencopy {
+  custom_picker_binary = rillway-share-picker
+}
+```
+
+`rillway-share-picker` is a link to `rillway`, which `scripts/install.sh` creates because the portal cannot pass arguments.
+
+- One click, or the arrow keys and Enter, shares a window or a whole monitor. Tab switches between the two, and typing searches the windows
+- `SELECT REGION` darkens all monitors to drag a rectangle on one of them. Escape or a right click goes back
+- Windows with the `no_screen_share` rule appear as locked. They can be chosen, but the compositor only shares a black picture while the rule applies
+- Escape, `CANCEL` or a click elsewhere shares nothing
+- With `allow_token_by_default = true`, programs may share the same thing again without asking
+
+Without a running bar, the picker of the portal opens instead.
+
 ## Commands
 
 `rillway <command>` controls the running bar, for example from the key bindings of the compositor:
@@ -191,6 +211,7 @@ The history is only kept in memory, so it is empty after a restart. Passwords ar
 | `wallpaper <image>`, `wallpaper random` | change the wallpaper of all monitors |
 | `media toggle\|next\|previous` | the player that is shown in the bar |
 | `lock` | lock the screen and wait until it is unlocked; also works without the bar |
+| `share-picker` | ask what to share; only for the desktop portal of Hyprland |
 
 With Hyprland's Lua configuration:
 

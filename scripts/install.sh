@@ -37,11 +37,15 @@ if [[ -n "$destination" ]]; then
   as_root=()
 fi
 program="$destination$prefix/bin/rillway"
+share_picker="$destination$prefix/bin/rillway-share-picker"
 unit="$destination$prefix/lib/systemd/user/rillway.service"
 # Replaces the file instead of writing into it, so Rillway may be running.
 "${as_root[@]}" install -Dm755 target/release/rillway "$program"
+# The desktop portal starts Rillway under this name.
+"${as_root[@]}" ln -sfn rillway "$share_picker"
 "${as_root[@]}" install -Dm644 "$service" "$unit"
 echo "Installed $program"
+echo "Installed $share_picker"
 echo "Installed $unit"
 
 if [[ -z "$destination" ]]; then

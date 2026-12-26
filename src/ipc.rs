@@ -12,7 +12,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::system::{self, Action};
+use crate::{
+    share_picker,
+    system::{self, Action},
+};
 
 pub(crate) const HELP: &str = "\
 Usage: rillway [command]
@@ -34,14 +37,15 @@ Without a command, Rillway starts the bar. The commands control the running one:
 These work without the bar:
 
   lock                lock the screen, and wait until it is unlocked
+  share-picker        ask what to share; only for the desktop portal of Hyprland
   --preview           show the bar in a normal window
   --help              show this text";
 
 /// How far a volume or brightness key goes without a number.
 const DEFAULT_STEP: i32 = 5;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
-/// Commands are far shorter.
-const MAX_LENGTH: u64 = 4096;
+/// Even the titles of very many windows are shorter.
+const MAX_LENGTH: u64 = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) enum Window {
@@ -101,15 +105,18 @@ pub(crate) enum PanelCommand {
 pub(crate) enum Command {
     Panel(PanelCommand),
     System(Action),
+    /// Asks what to share. The answer takes as long as the user needs, and is empty if they
+    /// cancel.
+    Share(share_picker::Request),
 }
 
 /// What to print, or what went wrong.
-type Reply = Result<String, String>;
+pub(crate) type Reply = Result<String, String>;
 
-/// A command together with where to send the reply.
-pub(crate) struct Call {
-    pub(crate) command: PanelCommand,
-    pub(crate) reply: Sender<Reply>,
+/// Something for the panel, together with where to send the reply.
+pub(crate) enum Call {
+    Command(PanelCommand, Sender<Reply>),
+    Share(share_picker::Request, Sender<Reply>),
 }
 
 pub(crate) fn parse(arguments: &[String]) -> Result<Command, String> {
@@ -200,7 +207,8 @@ fn socket_path() -> io::Result<PathBuf> {
 pub(crate) fn send(command: Command) -> Reply {
     let request = || -> io::Result<Reply> {
         let mut socket = UnixStream::connect(socket_path()?)?;
-        socket.set_read_timeout(Some(REPLY_TIMEOUT))?;
+        let is_question = matches!(command, Command::Share(_));
+        socket.set_read_timeout((!is_question).then_some(REPLY_TIMEOUT))?;
         write_line(&mut socket, &command)?;
         read_line(&socket)
     };
@@ -248,6 +256,7 @@ pub(crate) fn start(
                                 .map(|()| String::new())
                                 .map_err(|error| error.to_string())
                         }
+                        Command::Share(request) => return ask_user(&call, request, socket),
                     };
                     write_line(&socket, &reply)
                 });
@@ -259,9 +268,30 @@ pub(crate) fn start(
     Ok(())
 }
 
+/// Waits for the answer on another thread, because other commands have to work meanwhile.
+fn ask_user(
+    call: &impl Fn(Call) -> bool,
+    request: share_picker::Request,
+    socket: UnixStream,
+) -> io::Result<()> {
+    let (reply, answer) = mpsc::channel();
+    if !call(Call::Share(request, reply)) {
+        return write_line(&socket, &Reply::Err("the bar is shutting down".into()));
+    }
+    thread::Builder::new()
+        .name("share question".into())
+        .spawn(move || {
+            let reply = answer.recv().unwrap_or_else(|_| Ok(String::new()));
+            if let Err(error) = write_line(&socket, &reply) {
+                eprintln!("rillway: could not say what to share: {error}");
+            }
+        })?;
+    Ok(())
+}
+
 fn ask_panel(call: &impl Fn(Call) -> bool, command: PanelCommand) -> Reply {
     let (reply, answer) = mpsc::channel();
-    if !call(Call { command, reply }) {
+    if !call(Call::Command(command, reply)) {
         return Err("the bar is shutting down".into());
     }
     answer
