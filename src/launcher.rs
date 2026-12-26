@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     env, fs, io,
+    ops::Range,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -396,9 +397,84 @@ pub(crate) struct Launcher {
     query: String,
     /// The positions of the matching applications, best first.
     results: Vec<usize>,
-    /// Positions in `results`.
+    selection: Selection,
+}
+
+/// Which row of a list is selected, and which ones are visible.
+#[derive(Default)]
+pub(crate) struct Selection {
+    count: usize,
     selected: usize,
     first_visible: usize,
+}
+
+impl Selection {
+    pub(crate) fn new(count: usize) -> Self {
+        Self {
+            count,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn position(&self) -> usize {
+        self.selected
+    }
+
+    pub(crate) fn first_visible(&self) -> usize {
+        self.first_visible
+    }
+
+    pub(crate) fn visible(&self) -> Range<usize> {
+        self.first_visible..self.count.min(self.first_visible + VISIBLE_ROWS)
+    }
+
+    pub(crate) fn select(&mut self, position: usize) {
+        self.selected = position.min(self.count.saturating_sub(1));
+        self.first_visible = self
+            .first_visible
+            .min(self.selected)
+            .max((self.selected + 1).saturating_sub(VISIBLE_ROWS));
+    }
+
+    /// Goes back to where it was, as far as the list still reaches.
+    pub(crate) fn restore(&mut self, position: usize, first_visible: usize) {
+        self.first_visible = first_visible.min(self.count.saturating_sub(VISIBLE_ROWS));
+        self.select(position);
+    }
+
+    /// Selects one of the visible rows.
+    pub(crate) fn select_row(&mut self, row: usize) {
+        self.select(self.first_visible + row);
+    }
+
+    /// Moves the list without the selection leaving the visible part.
+    pub(crate) fn scroll(&mut self, rows: isize) {
+        let last = self.count.saturating_sub(VISIBLE_ROWS);
+        self.first_visible = self.first_visible.saturating_add_signed(rows).min(last);
+        self.selected = self
+            .selected
+            .clamp(self.first_visible, self.first_visible + VISIBLE_ROWS - 1)
+            .min(self.count.saturating_sub(1));
+    }
+
+    /// Other keys than those that move it do nothing.
+    pub(crate) fn handle(&mut self, key: &Key) {
+        match key {
+            Key::Move(rows) => self.select(self.selected.saturating_add_signed(*rows)),
+            Key::First => self.select(0),
+            Key::Last => self.select(usize::MAX),
+            Key::Text(_)
+            | Key::DeleteCharacter
+            | Key::DeleteWord
+            | Key::DeleteAll
+            | Key::Launch => {}
+        }
+    }
+
+    pub(crate) fn show(&self, window: &AppLauncher) {
+        window.set_found(i32::try_from(self.count).unwrap_or(i32::MAX));
+        window.set_first_visible(i32::try_from(self.first_visible).unwrap_or(i32::MAX));
+    }
 }
 
 impl Launcher {
@@ -406,7 +482,7 @@ impl Launcher {
         // The best match stays selected, even if it is another one now.
         let selected = self
             .selected_app()
-            .filter(|_| self.selected > 0)
+            .filter(|_| self.selection.position() > 0)
             .map(|app| app.id.clone());
         if self.apps != catalog.apps {
             // An updated application can have another icon.
@@ -420,7 +496,7 @@ impl Launcher {
             .results
             .iter()
             .position(|&app| Some(&self.apps[app].id) == selected.as_ref());
-        self.select(position.unwrap_or(0));
+        self.selection.select(position.unwrap_or(0));
     }
 
     pub(crate) fn reset(&mut self) {
@@ -442,35 +518,20 @@ impl Launcher {
             (rank, u32::MAX - launches, app.name.to_lowercase())
         });
         self.results = results.into_iter().map(|(_, index)| index).collect();
-        self.selected = 0;
-        self.first_visible = 0;
+        self.selection = Selection::new(self.results.len());
     }
 
     fn selected_app(&self) -> Option<&App> {
-        self.apps.get(*self.results.get(self.selected)?)
-    }
-
-    fn select(&mut self, position: usize) {
-        self.selected = position.min(self.results.len().saturating_sub(1));
-        self.first_visible = self
-            .first_visible
-            .min(self.selected)
-            .max((self.selected + 1).saturating_sub(VISIBLE_ROWS));
+        self.apps.get(*self.results.get(self.selection.position())?)
     }
 
     /// Selects one of the visible rows.
     pub(crate) fn select_row(&mut self, row: usize) {
-        self.select(self.first_visible + row);
+        self.selection.select_row(row);
     }
 
-    /// Moves the list without the selection leaving the visible part.
     pub(crate) fn scroll(&mut self, rows: isize) {
-        let last = self.results.len().saturating_sub(VISIBLE_ROWS);
-        self.first_visible = self.first_visible.saturating_add_signed(rows).min(last);
-        self.selected = self
-            .selected
-            .clamp(self.first_visible, self.first_visible + VISIBLE_ROWS - 1)
-            .min(self.results.len().saturating_sub(1));
+        self.selection.scroll(rows);
     }
 
     /// Returns whether the selected application should be started.
@@ -481,9 +542,7 @@ impl Launcher {
                 self.search();
             }
             Key::DeleteAll => self.reset(),
-            Key::Move(rows) => self.select(self.selected.saturating_add_signed(rows)),
-            Key::First => self.select(0),
-            Key::Last => self.select(usize::MAX),
+            Key::Move(_) | Key::First | Key::Last => self.selection.handle(&key),
             Key::Launch => return true,
         }
         false
@@ -514,18 +573,11 @@ impl Launcher {
 
     /// `scale` is the one of the output that shows the window.
     pub(crate) fn show(&mut self, window: &AppLauncher, scale: u32) {
-        let visible: Vec<(usize, usize)> = self
-            .results
-            .iter()
-            .copied()
-            .enumerate()
-            .skip(self.first_visible)
-            .take(VISIBLE_ROWS)
-            .collect();
-        let rows: Vec<LauncherRow> = visible
-            .into_iter()
-            .map(|(position, app)| {
-                let app = &self.apps[app];
+        let rows: Vec<LauncherRow> = self
+            .selection
+            .visible()
+            .map(|position| {
+                let app = &self.apps[self.results[position]];
                 let icon = self
                     .images
                     .entry((app.icon.clone(), scale))
@@ -539,14 +591,14 @@ impl Launcher {
                     detail: app.detail.as_str().into(),
                     has_icon: icon.is_some(),
                     icon: icon.unwrap_or_default(),
-                    selected: position == self.selected,
+                    is_file: false,
+                    selected: position == self.selection.position(),
                 }
             })
             .collect();
         window.set_rows(models::update(window.get_rows(), rows));
         window.set_query(self.query.as_str().into());
-        window.set_found(i32::try_from(self.results.len()).unwrap_or(i32::MAX));
-        window.set_first_visible(i32::try_from(self.first_visible).unwrap_or(i32::MAX));
+        self.selection.show(window);
         window.set_loading(self.icons.is_none());
     }
 }
@@ -770,7 +822,10 @@ pub(crate) mod tests {
         let mut launcher = launcher(&all.iter().map(String::as_str).collect::<Vec<_>>());
         let mut after = |key| {
             assert!(!launcher.handle(key));
-            (launcher.selected, launcher.first_visible)
+            (
+                launcher.selection.selected,
+                launcher.selection.first_visible,
+            )
         };
         assert_eq!(after(Key::Move(-1)), (0, 0));
         assert_eq!(after(Key::Move(7)), (7, 0));
@@ -780,16 +835,25 @@ pub(crate) mod tests {
         assert_eq!(after(Key::First), (0, 0));
 
         launcher.scroll(3);
-        assert_eq!((launcher.selected, launcher.first_visible), (3, 3));
+        assert_eq!(
+            (
+                launcher.selection.selected,
+                launcher.selection.first_visible
+            ),
+            (3, 3)
+        );
         launcher.scroll(100);
-        assert_eq!(launcher.first_visible, 12);
+        assert_eq!(launcher.selection.first_visible, 12);
         launcher.select_row(2);
-        assert_eq!(launcher.selected, 14);
+        assert_eq!(launcher.selection.selected, 14);
 
         launcher.handle(Key::Text("none".into()));
         launcher.scroll(1);
         launcher.handle(Key::Move(1));
-        assert_eq!((launcher.selected, launcher.selected_app()), (0, None));
+        assert_eq!(
+            (launcher.selection.selected, launcher.selected_app()),
+            (0, None)
+        );
         assert!(!launcher.launch());
     }
 

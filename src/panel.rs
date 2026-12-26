@@ -4,7 +4,10 @@ use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, Sender},
+    },
     time::{Duration, Instant},
 };
 
@@ -88,6 +91,7 @@ use crate::{
     },
     center::{self, Direction, PowerAction},
     center_ui::{self, CenterView, Event as CenterEvent},
+    clipboard::{self, ClipboardEvent, Content, Copies},
     config::{self, Colors, Config, Element, Settings},
     controls, file_dialog,
     focus::FocusView,
@@ -125,6 +129,7 @@ const DESKTOPS: &str = "DESKTOPS";
 const NOTIFICATIONS: &str = "NOTIFICATIONS";
 const RADIO: &str = "RADIO";
 const WALLPAPERS: &str = "WALLPAPERS";
+const CLIPBOARD: &str = "CLIPBOARD";
 const TRAY: &str = "TRAY";
 const SETTINGS: &str = "SETTINGS";
 const NOTIFICATIONS_SIZE: (u32, u32) = (460, 600);
@@ -184,6 +189,7 @@ enum UiEvent {
     Center(CenterEvent),
     Calendar(CalendarEvent),
     Picker(PickerEvent),
+    Clipboard(ClipboardEvent),
     Settings(SettingsEvent),
     MoveSettings,
     RandomWallpaper,
@@ -371,6 +377,9 @@ struct Ui {
     radio_window: UiWindow,
     launcher: AppLauncher,
     launcher_window: UiWindow,
+    /// The same window with other contents.
+    clipboard: AppLauncher,
+    clipboard_window: UiWindow,
     center: ControlCenter,
     center_window: UiWindow,
     activity: ActivityWindow,
@@ -406,6 +415,9 @@ impl Ui {
         let radio_window = UiWindow::new(&radio, &windows)?;
         let launcher = AppLauncher::new()?;
         let launcher_window = UiWindow::new(&launcher, &windows)?;
+        let clipboard = AppLauncher::new()?;
+        clipboard.set_clipboard(true);
+        let clipboard_window = UiWindow::new(&clipboard, &windows)?;
         let center = ControlCenter::new()?;
         let center_window = UiWindow::new(&center, &windows)?;
         let activity = ActivityWindow::new()?;
@@ -436,6 +448,8 @@ impl Ui {
             radio_window,
             launcher,
             launcher_window,
+            clipboard,
+            clipboard_window,
             center,
             center_window,
             activity,
@@ -461,6 +475,7 @@ impl Ui {
         look.apply(&self.notifications.global::<Theme>());
         look.apply(&self.radio.global::<Theme>());
         look.apply(&self.launcher.global::<Theme>());
+        look.apply(&self.clipboard.global::<Theme>());
         look.apply(&self.center.global::<Theme>());
         look.apply(&self.activity.global::<Theme>());
         look.apply(&self.system.global::<Theme>());
@@ -566,6 +581,21 @@ impl Ui {
         self.launcher.on_scrolled({
             let events = events.clone();
             move |rows| emit(&events, UiEvent::ScrollLauncher(rows))
+        });
+        self.clipboard
+            .on_launched(on_row(|row| UiEvent::Clipboard(ClipboardEvent::Copy(row))));
+        self.clipboard
+            .on_pointed(on_row(|row| UiEvent::Clipboard(ClipboardEvent::Point(row))));
+        self.clipboard.on_removed(on_row(|row| {
+            UiEvent::Clipboard(ClipboardEvent::Remove(row))
+        }));
+        self.clipboard.on_scrolled({
+            let events = events.clone();
+            move |rows| emit(&events, UiEvent::Clipboard(ClipboardEvent::Scroll(rows)))
+        });
+        self.clipboard.on_cleared({
+            let events = events.clone();
+            move || emit(&events, UiEvent::Clipboard(ClipboardEvent::Clear))
         });
         self.overview.on_select_desktop({
             let events = events.clone();
@@ -846,6 +876,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let (catalogs, catalog_source) = channel::channel();
     let catalog_requests = launcher::start(move |catalog| catalogs.send(catalog).is_ok())?;
 
+    let (copies, copy_source) = channel::channel();
+    let copy_requests = clipboard::start(move |entry| copies.send(entry).is_ok())?;
+
     let (center_updates, center_source) = channel::channel();
     let center_requests = center::start(move |state| center_updates.send(state).is_ok())?;
 
@@ -910,6 +943,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         is_ctrl_pressed: false,
         launcher: Launcher::default(),
         catalog_requests,
+        copied: Copies::default(),
+        copy_requests,
         center: CenterView::default(),
         center_requests,
         activity: ActivityView::default(),
@@ -1026,6 +1061,15 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             if let ChannelEvent::Msg(catalog) = event {
                 panel.launcher.update(catalog);
                 panel.show_launcher();
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
+        .insert_source(copy_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg(entry) = event {
+                panel.copied.add(entry);
+                panel.show_clipboard();
             }
         })
         .map_err(|error| error.error)?;
@@ -1599,6 +1643,9 @@ struct Panel {
     launcher: Launcher,
     /// Asks for the applications again.
     catalog_requests: Sender<()>,
+    copied: Copies,
+    /// Copies something again.
+    copy_requests: channel::Sender<Arc<Content>>,
     center: CenterView,
     center_requests: Sender<center::Request>,
     activity: ActivityView,
@@ -1978,6 +2025,7 @@ impl Panel {
         self.ui.notifications.set_reveal(visible);
         self.ui.radio.set_reveal(visible);
         self.ui.launcher.set_reveal(visible);
+        self.ui.clipboard.set_reveal(visible);
         self.ui.center.set_reveal(visible);
         self.ui.activity.set_reveal(visible);
         self.ui.system.set_reveal(visible);
@@ -2069,6 +2117,10 @@ impl Panel {
                 UiEvent::ClosePopup => self.close_popup(),
                 UiEvent::Calendar(event) => self.change_calendar(event),
                 UiEvent::Picker(event) => self.handle_picker(event),
+                UiEvent::Clipboard(event) => {
+                    let content = self.copied.handle(event);
+                    self.copy(content);
+                }
                 UiEvent::Settings(event) => self.handle_settings(event),
                 UiEvent::MoveSettings => self.move_settings(),
                 UiEvent::RandomWallpaper => {
@@ -2125,6 +2177,7 @@ impl Panel {
             CALENDAR => self.open_calendar(bar),
             TRAY => self.open_tray(bar),
             WALLPAPERS => self.open_picker(bar),
+            CLIPBOARD => self.open_clipboard(bar),
             SETTINGS => self.open_settings(),
             _ => {}
         }
@@ -2157,6 +2210,7 @@ impl Panel {
                     ipc::Window::Desktops => DESKTOPS,
                     ipc::Window::Activity => ACTIVITY,
                     ipc::Window::Wallpapers => WALLPAPERS,
+                    ipc::Window::Clipboard => CLIPBOARD,
                     ipc::Window::Tray => TRAY,
                     ipc::Window::Settings => SETTINGS,
                 };
@@ -2241,6 +2295,42 @@ impl Panel {
             "rillway-launcher",
         );
         self.show_launcher();
+    }
+
+    fn open_clipboard(&mut self, id: BarId) {
+        let Some(bar) = self.bar(id) else {
+            return;
+        };
+        let (width, height) = launcher::SIZE;
+        let height = self.limit_height(bar, height);
+        self.overlay = Some(CLIPBOARD);
+        self.copied.reset();
+        // No part of the bar belongs to it.
+        self.open_popup(
+            id,
+            self.ui.clipboard_window.clone(),
+            (width, height),
+            Placement::Center,
+            "rillway-clipboard",
+        );
+        self.show_clipboard();
+    }
+
+    fn show_clipboard(&self) {
+        if self.overlay == Some(CLIPBOARD) {
+            self.copied.show(&self.ui.clipboard);
+        }
+    }
+
+    /// Copies what was chosen, if anything was, and updates the window.
+    fn copy(&mut self, content: Option<Arc<Content>>) {
+        self.show_clipboard();
+        if let Some(content) = content {
+            if self.copy_requests.send(content).is_err() {
+                eprintln!("rillway: the clipboard history has stopped");
+            }
+            self.close_popup();
+        }
     }
 
     fn open_center(&mut self, id: BarId) {
@@ -2393,6 +2483,16 @@ impl Panel {
         } else if self.overlay == Some(WALLPAPERS) {
             if let Some(key) = PickerKey::read(event.keysym) {
                 self.handle_picker(PickerEvent::Key(key));
+            }
+        } else if self.overlay == Some(CLIPBOARD) {
+            if event.keysym == Keysym::Delete {
+                self.copied.remove();
+                self.show_clipboard();
+            } else if let Some(key) =
+                LauncherKey::read(event.keysym, event.utf8.as_deref(), self.is_ctrl_pressed)
+            {
+                let content = self.copied.press(&key);
+                self.copy(content);
             }
         } else if self.overlay == Some(APPS)
             && let Some(key) =
@@ -4780,6 +4880,41 @@ mod tests {
         launcher.show(&ui.launcher, 1);
         let first = ui.launcher.get_rows().row_data(0).ok_or("no rows")?;
         assert_eq!((first.name.as_str(), first.selected), ("App 11", true));
+        Ok(())
+    }
+
+    #[test]
+    fn copied_entries_can_be_chosen_and_removed() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
+        let mut history = clipboard::tests::history(&["one", "two", "three"]);
+        history.handle(ClipboardEvent::Point(1));
+        history.show(&ui.clipboard);
+        let window = &ui.clipboard_window.window;
+        let (width, height) = launcher::SIZE;
+        render(window, width, height);
+
+        let clicked = |x, y| {
+            click(window, x, y);
+            events
+                .try_iter()
+                .filter(|event| !matches!(event, UiEvent::Clipboard(ClipboardEvent::Point(_))))
+                .collect::<Vec<_>>()
+        };
+        let row = 96.0 + 46.0 + 20.0;
+        assert_eq!(
+            clicked(200.0, row),
+            [UiEvent::Clipboard(ClipboardEvent::Copy(1))]
+        );
+        assert_eq!(
+            clicked(width as f32 - 40.0, row),
+            [UiEvent::Clipboard(ClipboardEvent::Remove(1))]
+        );
+        assert_eq!(
+            clicked(width as f32 - 60.0, height as f32 - 24.0),
+            [UiEvent::Clipboard(ClipboardEvent::Clear)]
+        );
         Ok(())
     }
 

@@ -20,7 +20,7 @@ Usage: rillway [command]
 Without a command, Rillway starts the bar. The commands control the running one:
 
   launcher | notifications | radio | calendar | system | control-center | desktops
-  | activity | wallpapers | tray | settings
+  | activity | clipboard | wallpapers | tray | settings
                       [toggle | open | close]   a window on the focused monitor
   close               close whichever window is open
   dnd                 [toggle | on | off | status]
@@ -53,6 +53,7 @@ pub(crate) enum Window {
     ControlCenter,
     Desktops,
     Activity,
+    Clipboard,
     Wallpapers,
     Tray,
     Settings,
@@ -145,6 +146,7 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Command, String> {
         ["control-center", change @ ..] => window(Window::ControlCenter, change)?,
         ["desktops", change @ ..] => window(Window::Desktops, change)?,
         ["activity", change @ ..] => window(Window::Activity, change)?,
+        ["clipboard", change @ ..] => window(Window::Clipboard, change)?,
         ["wallpapers", change @ ..] => window(Window::Wallpapers, change)?,
         ["tray", change @ ..] => window(Window::Tray, change)?,
         ["settings", change @ ..] => window(Window::Settings, change)?,

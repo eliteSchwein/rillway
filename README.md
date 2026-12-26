@@ -166,13 +166,22 @@ Click the menu icon or run `rillway launcher`, then type to search names, descri
 
 Applications come from the desktop entries, including newly installed ones. With systemd, each runs in its own scope and is not affected when Rillway stops.
 
+## Clipboard history
+
+`rillway clipboard` shows the last 100 texts, images and files that were copied. Type to search them.
+
+- Enter or a click: copy it again, to paste it anywhere
+- Delete or the cross: forget the entry. `CLEAR ALL` forgets everything
+
+The history is only kept in memory, so it is empty after a restart. Passwords are left out if the password manager marks them, as KeePassXC does. Texts over 1 MiB and images over 32 MiB are left out, too. This needs a compositor with `ext-data-control-v1`.
+
 ## Commands
 
 `rillway <command>` controls the running bar, for example from the key bindings of the compositor:
 
 | Command | Effect |
 |---|---|
-| `launcher`, `notifications`, `radio`, `calendar`, `system`, `control-center`, `desktops`, `activity`, `wallpapers`, `tray`, `settings` | toggle the window on the focused monitor; `open` or `close` can follow |
+| `launcher`, `notifications`, `radio`, `calendar`, `system`, `control-center`, `desktops`, `activity`, `clipboard`, `wallpapers`, `tray`, `settings` | toggle the window on the focused monitor; `open` or `close` can follow |
 | `close` | close whichever window is open |
 | `dnd [toggle\|on\|off\|status]` | "do not disturb"; prints the new state |
 | `bars [toggle\|on\|off\|status]` | the bars of all monitors; prints the new state |

@@ -117,7 +117,7 @@ fn answer_path(name: &str, token: &str) -> String {
     format!("{PATH}/request/{name}/{token}")
 }
 
-fn read_uri(uri: &str) -> Option<PathBuf> {
+pub(crate) fn read_uri(uri: &str) -> Option<PathBuf> {
     let encoded = uri.strip_prefix("file://")?;
     let mut path = Vec::with_capacity(encoded.len());
     let mut bytes = encoded.bytes();

@@ -1,5 +1,5 @@
-import { BarText, ClickArea, Icon, Theme } from "common.slint";
-import { Sweep } from "controls.slint";
+import { BarText, ClickArea, Icon, Icons, Theme } from "common.slint";
+import { SlantedButton, Sweep } from "controls.slint";
 import { PopupFrame, Unfold } from "popup.slint";
 
 export struct LauncherRow {
@@ -7,12 +7,17 @@ export struct LauncherRow {
     detail: string,
     has-icon: bool,
     icon: image,
+    // Only for the clipboard: no text.
+    is-file: bool,
     selected: bool,
 }
 
 component AppRow inherits Rectangle {
     in property <LauncherRow> app;
+    // Shows entries of the clipboard instead of applications.
+    in property <bool> clipboard;
     callback clicked;
+    callback removed;
     // Receives the position of the pointer.
     callback pointed(length, length);
 
@@ -53,7 +58,15 @@ component AppRow inherits Rectangle {
         source: root.app.icon;
     }
 
-    if !root.app.has-icon: BarText {
+    if !root.app.has-icon && root.clipboard: Icon {
+        x: 18px + sweep.shift;
+        y: 11px;
+        width: 20px;
+        commands: root.app.is-file ? Icons.file : Icons.text;
+        stroke: root.app.selected ? Theme.ink : Theme.cyan;
+    }
+
+    if !root.app.has-icon && !root.clipboard: BarText {
         x: 14px + sweep.shift;
         y: 7px;
         width: 28px;
@@ -67,7 +80,7 @@ component AppRow inherits Rectangle {
     BarText {
         x: 54px + sweep.shift;
         y: root.app.detail != "" ? 4px : 0px;
-        width: root.width - self.x - (root.app.selected ? 62px : 16px);
+        width: root.width - self.x - (!root.app.selected ? 16px : root.clipboard ? 100px : 62px);
         height: root.app.detail != "" ? 20px : 42px;
         text: root.app.name;
         overflow: elide;
@@ -78,7 +91,7 @@ component AppRow inherits Rectangle {
     BarText {
         x: 54px + sweep.shift;
         y: 22px;
-        width: root.width - self.x - (root.app.selected ? 62px : 16px);
+        width: root.width - self.x - (!root.app.selected ? 16px : root.clipboard ? 100px : 62px);
         height: 16px;
         text: root.app.detail;
         overflow: elide;
@@ -87,10 +100,10 @@ component AppRow inherits Rectangle {
     }
 
     if root.app.selected: BarText {
-        x: root.width - self.width - 16px;
+        x: root.width - self.width - (root.clipboard ? 46px : 16px);
         y: 0px;
         height: 42px;
-        text: "RUN";
+        text: root.clipboard ? "COPY" : "RUN";
         color: Theme.ink;
         font-size: 14px;
         letter-spacing: 1px;
@@ -103,12 +116,31 @@ component AppRow inherits Rectangle {
         clicked => { root.clicked(); }
         moved-over => { root.pointed(self.mouse-x, root.y + self.mouse-y); }
     }
+
+    if root.clipboard && root.app.selected: remove := ClickArea {
+        x: root.width - 40px;
+        y: 0px;
+        width: 32px;
+        height: 42px;
+        accessible-label: "Remove";
+        clicked => { root.removed(); }
+
+        Icon {
+            x: 9px;
+            y: 14px;
+            commands: "M 2.5 2.5 L 11.5 11.5 M 11.5 2.5 L 2.5 11.5";
+            stroke: remove.has-hover ? Theme.text : Theme.ink;
+            animate stroke { duration: Theme.hover-time; }
+        }
+    }
 }
 
-// Searches and starts applications. The panel handles the keyboard.
+// Searches and starts applications, or searches what was copied. The panel handles the keyboard.
 export component AppLauncher inherits Window {
     // Cuts the corner on the right, for the left side of the screen.
     in property <bool> mirrored: true;
+    // Shows entries of the clipboard instead of applications.
+    in property <bool> clipboard;
     // Only the visible ones.
     in property <[LauncherRow]> rows;
     in property <string> query;
@@ -121,6 +153,9 @@ export component AppLauncher inherits Window {
     callback launched(int);
     callback pointed(int);
     callback scrolled(int);
+    // Only for the clipboard.
+    callback removed(int);
+    callback cleared;
 
     private property <bool> cursor-lit: true;
     // Where the pointer was seen last, once it was seen.
@@ -128,7 +163,7 @@ export component AppLauncher inherits Window {
     private property <length> pointer-x;
     private property <length> pointer-y;
 
-    title: "Rillway launcher";
+    title: root.clipboard ? "Rillway clipboard" : "Rillway launcher";
     background: transparent;
 
     changed reveal => {
@@ -154,7 +189,7 @@ export component AppLauncher inherits Window {
             height: 100%;
             cut: 16px;
             mirrored: root.mirrored;
-            popup-title: "APPS";
+            popup-title: root.clipboard ? "CLIPBOARD" : "APPS";
 
             // The search field.
             Rectangle {
@@ -199,7 +234,7 @@ export component AppLauncher inherits Window {
                     if root.query == "": BarText {
                         x: 8px;
                         height: 100%;
-                        text: "SEARCH APPS";
+                        text: root.clipboard ? "SEARCH CLIPBOARD" : "SEARCH APPS";
                         color: Theme.text-muted.with-alpha(45%);
                         font-size: 16px;
                         letter-spacing: 1px;
@@ -244,6 +279,8 @@ export component AppLauncher inherits Window {
                     y: i * 46px;
                     width: list.width;
                     app: app;
+                    clipboard: root.clipboard;
+                    removed => { root.removed(i); }
                     clicked => { root.launched(i); }
                     pointed(x, y) => {
                         // A pointer that rests where the window opens must not change what
@@ -259,7 +296,7 @@ export component AppLauncher inherits Window {
 
                 if root.found == 0: BarText {
                     y: 60px;
-                    text: root.loading ? "LOADING" : "NO SIGNAL";
+                    text: root.loading ? "LOADING" : root.clipboard && root.query == "" ? "NOTHING COPIED YET" : "NO SIGNAL";
                     horizontal-alignment: center;
                     color: Theme.text-muted;
                     font-size: 18px;
@@ -271,10 +308,17 @@ export component AppLauncher inherits Window {
                 x: 16px;
                 y: root.height - 34px;
                 height: 20px;
-                text: "↑ ↓  SELECT     ENTER  RUN     ESC  CLOSE";
+                text: root.clipboard ? "↑ ↓  SELECT     ENTER  COPY     DEL  REMOVE" : "↑ ↓  SELECT     ENTER  RUN     ESC  CLOSE";
                 color: Theme.text-muted.with-alpha(60%);
                 font-size: 12px;
                 letter-spacing: 1px;
+            }
+
+            if root.clipboard && (root.found > 0 || root.query != ""): SlantedButton {
+                x: root.width - self.width - 28px;
+                y: root.height - 35px;
+                text: "CLEAR ALL";
+                clicked => { root.cleared(); }
             }
 
             // Shows the position while there is more than fits.

@@ -11,6 +11,7 @@ mod calendar_ui;
 mod capture;
 mod center;
 mod center_ui;
+mod clipboard;
 mod config;
 mod controls;
 mod file_dialog;
