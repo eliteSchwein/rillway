@@ -114,7 +114,8 @@ fn run() -> Result<(), Box<dyn Error>> {
 
 fn preview() -> Result<(), Box<dyn Error>> {
     let bar = TopBar::new()?;
-    fonts::apply_clocks(&bar.global::<Theme>());
+    fonts::prefer_colored_emojis();
+    fonts::Fonts::default().apply(&bar.global::<Theme>());
     bar_layout::Arrangement::connect(&bar);
     let overlay = Overlay::new()?;
     let mut status = Status::default();

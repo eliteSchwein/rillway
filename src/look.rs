@@ -1,25 +1,25 @@
 //! The colors and the font of Rillway itself.
 
-use slint::{Color, SharedString};
+use slint::Color;
 
-use crate::{Theme, fonts, palette::Rgb, theme::Scheme};
+use crate::{Theme, fonts::Fonts, palette::Rgb, theme::Scheme};
 
 macro_rules! look {
     ($($color:ident: $get:ident, $set:ident;)*) => {
         #[derive(Clone, Debug, PartialEq)]
         pub(crate) struct Look {
             $($color: Color,)*
-            font: SharedString,
+            fonts: Fonts,
         }
 
         impl Look {
             pub(crate) fn read(theme: &Theme) -> Self {
-                Self { $($color: theme.$get(),)* font: theme.get_font() }
+                Self { $($color: theme.$get(),)* fonts: Fonts::default() }
             }
 
             pub(crate) fn apply(&self, theme: &Theme) {
                 $(theme.$set(self.$color);)*
-                theme.set_font(self.font.clone());
+                self.fonts.apply(theme);
             }
         }
     };
@@ -57,14 +57,11 @@ impl Look {
             outline: color(surface.mix(primary, 0.3)),
             surface: color(surface.mix(black, 0.25)),
             ink: color(surface.mix(black, 0.55)),
-            font: fonts::BUILT_IN.into(),
+            fonts: Fonts::default(),
         })
     }
 
-    pub(crate) fn with_font(self, family: &str) -> Self {
-        Self {
-            font: family.into(),
-            ..self
-        }
+    pub(crate) fn with_fonts(self, fonts: Fonts) -> Self {
+        Self { fonts, ..self }
     }
 }

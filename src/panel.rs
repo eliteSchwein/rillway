@@ -101,7 +101,7 @@ use crate::{
     config::{self, Colors, Config, Element, Settings},
     controls, dashboard, file_dialog,
     focus::FocusView,
-    fonts,
+    fonts::{self, Fonts},
     grid::GridKey,
     guard,
     hyprland::{self, State},
@@ -415,6 +415,7 @@ impl Ui {
     fn new() -> Result<Self, Box<dyn Error>> {
         let windows = Windows::default();
         set_platform(Box::new(SlintPlatform(windows.clone())))?;
+        fonts::prefer_colored_emojis();
         let calendar = CalendarWindow::new()?;
         let calendar_window = UiWindow::new(&calendar, &windows)?;
         let menu = TrayMenu::new()?;
@@ -508,7 +509,6 @@ impl Ui {
 
     fn new_bar(&self) -> Result<BarUi, Box<dyn Error>> {
         let bar = TopBar::new()?;
-        fonts::apply_clocks(&bar.global::<Theme>());
         let arrangement = Arrangement::connect(&bar);
         let window = UiWindow::new(&bar, &self.windows)?;
         Ok(BarUi {
@@ -710,7 +710,6 @@ impl Ui {
 
     fn new_dashboard(&self, look: &Look) -> Result<(DashboardWindow, UiWindow), Box<dyn Error>> {
         let dashboard = DashboardWindow::new()?;
-        fonts::apply_clocks(&dashboard.global::<Theme>());
         let window = UiWindow::new(&dashboard, &self.windows)?;
         look.apply(&dashboard.global::<Theme>());
         Ok((dashboard, window))
@@ -813,6 +812,7 @@ impl Ui {
         settings.on_set_scheme(on(events, move |i| SettingsEvent::Scheme(index(i))));
         settings.on_toggle_template(on(events, move |i| SettingsEvent::Template(index(i))));
         settings.on_set_font(on(events, move |i| SettingsEvent::Font(index(i))));
+        settings.on_set_font_kind(on(events, move |i| SettingsEvent::ClockFont(i == 1)));
         settings.on_set_glitch(on(events, SettingsEvent::Glitch));
         settings.on_set_duration(on(events, SettingsEvent::Duration));
         settings.on_select_screen(on(events, move |i| SettingsEvent::Screen(index(i))));
@@ -3550,7 +3550,7 @@ impl Panel {
             _ => None,
         }
         .unwrap_or_else(|| self.default_look.clone())
-        .with_font(fonts::find(&self.config.settings().font.family));
+        .with_fonts(Fonts::find(&self.config.settings().font));
         if look != self.look {
             self.ui.apply_look(&look);
             for bar in &self.bars {

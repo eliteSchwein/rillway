@@ -122,17 +122,19 @@ impl Transition {
     }
 }
 
-/// The font of Rillway itself, except for the clocks.
+/// The fonts of Rillway itself.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, rename_all = "kebab-case")]
 pub(crate) struct Font {
     pub(crate) family: String,
+    pub(crate) clocks: String,
 }
 
 impl Default for Font {
     fn default() -> Self {
         Self {
             family: crate::fonts::BUILT_IN.into(),
+            clocks: crate::fonts::DIGITAL.into(),
         }
     }
 }

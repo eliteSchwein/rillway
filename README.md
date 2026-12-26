@@ -153,7 +153,7 @@ The histories cover the last 61 seconds and are always recorded. Everything else
 
 ## Font
 
-The page `Font` in the settings lists the installed fonts, and typing filters them. The choice applies to everything except for the clocks, which use Digital-7 if it is installed. New fonts appear after a restart of Rillway.
+The page `Font` in the settings lists the installed fonts, and typing filters them. `TEXT` and `CLOCKS` switch between the font of everything and the one of the clocks, which is Digital-7 at first. Emojis always come from the emoji font of the system, such as Noto Color Emoji. New fonts appear after a restart of Rillway.
 
 ## Dashboard
 
@@ -284,4 +284,4 @@ SLINT_BACKEND=winit-skia-opengl cargo run --locked -- --preview
 
 The interface uses a bolder and slightly larger version of [Share Tech](https://fonts.google.com/specimen/Share+Tech) by Carrois, bundled in `ui/fonts` under the [SIL Open Font License](ui/fonts/OFL.txt). It is called Rillway Tech, because the license reserves the original name. The settings can replace it with any installed font. Letters that it lacks, such as Cyrillic ones, come from the fonts of the system.
 
-The clocks of the bar, the dashboard and the lock screen use [Digital-7](http://www.styleseven.com) by Sizenko Alexander if `digital-7.ttf` and `digital-7 (mono).ttf` are installed. It is only free for personal use, so it is not bundled.
+Unless the settings choose another font, the clocks of the bar, the dashboard and the lock screen use [Digital-7](http://www.styleseven.com) by Sizenko Alexander if `digital-7.ttf` and `digital-7 (mono).ttf` are installed. It is only free for personal use, so it is not bundled.

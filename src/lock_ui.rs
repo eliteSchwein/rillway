@@ -25,7 +25,7 @@ use crate::{
     battery::State as BatteryState,
     config::{self, Colors as ColorSource, Settings},
     fingerprint::Finger,
-    fonts,
+    fonts::{self, Fonts},
     hyprland::{self, State},
     lock_gl::{Colors, Content, Layer, Painter},
     lock_scene::{self, Area, LABEL_SIZE, PANEL_SIZE, WINDOW_LEVELS},
@@ -52,7 +52,7 @@ const PLATE_SCALE: f32 = 2.0;
 pub(crate) struct Studio {
     windows: Windows,
     look: Option<Look>,
-    font: String,
+    fonts: Fonts,
 }
 
 impl Studio {
@@ -66,11 +66,12 @@ impl Studio {
             }
             ColorSource::Cyberpunk => None,
         };
-        let font = fonts::find(&settings.font.family).to_owned();
+        fonts::prefer_colored_emojis();
+        let fonts = Fonts::find(&settings.font);
         Ok(Self {
             windows,
             look,
-            font,
+            fonts,
         })
     }
 
@@ -80,7 +81,7 @@ impl Studio {
         theme: &Theme,
     ) -> Result<Rc<MinimalSoftwareWindow>, Box<dyn Error>> {
         let look = self.look.clone().unwrap_or_else(|| Look::read(theme));
-        look.with_font(&self.font).apply(theme);
+        look.with_fonts(self.fonts.clone()).apply(theme);
         component.show()?;
         let window = self.windows.borrow_mut().pop();
         window.ok_or_else(|| "Slint did not create a window".into())
@@ -88,7 +89,6 @@ impl Studio {
 
     fn panel(&self, unit: f32) -> Result<Panel, Box<dyn Error>> {
         let ui = LockPanel::new()?;
-        fonts::apply_clocks(&ui.global::<Theme>());
         let window = self.open(&ui, &ui.global::<Theme>())?;
         let size = scaled(PANEL_SIZE, unit);
         resize(&window, size, unit);

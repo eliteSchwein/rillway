@@ -8,6 +8,7 @@ use toml_edit::{Array, Item, Table, value};
 use crate::{
     BarRow, FontTile, SchemeTile, SettingsPage, SettingsWindow, TemplateRow,
     config::{self, Colors, Config, Element, Mode, Settings, Transition},
+    fonts,
     launcher::Key,
     models,
     palette::Rgb,
@@ -69,8 +70,8 @@ const PAGES: [Page; 7] = [
     },
     Page {
         title: "Font",
-        details: "Everything but the clocks",
-        settings: &["Typeface"],
+        details: "Of texts and clocks",
+        settings: &["Typeface", "Clocks"],
     },
     Page {
         title: "Apps",
@@ -128,6 +129,8 @@ pub(crate) enum SettingsEvent {
     Duration(f32),
     /// Contain the position in the list.
     Scheme(usize),
+    /// Whether to choose the font of the clocks, instead of the one of the text.
+    ClockFont(bool),
     Font(usize),
     Template(usize),
     Glitch(bool),
@@ -163,6 +166,7 @@ pub(crate) struct SettingsView {
     screen: Option<usize>,
     /// The families to choose from.
     fonts: &'static [String],
+    chooses_clocks: bool,
     previews: HashMap<&'static str, Preview>,
     /// Why the colors could not be changed.
     problem: String,
@@ -375,11 +379,19 @@ impl SettingsView {
                 };
                 (&["theme", "scheme"], value(*scheme))
             }
+            SettingsEvent::ClockFont(is_clock) => {
+                self.chooses_clocks = is_clock;
+                return Vec::new();
+            }
             SettingsEvent::Font(index) => {
                 let Some(family) = self.fonts.get(index) else {
                     return Vec::new();
                 };
-                (&["font", "family"], value(family))
+                if self.chooses_clocks {
+                    (&["font", "clocks"], value(family))
+                } else {
+                    (&["font", "family"], value(family))
+                }
             }
             SettingsEvent::Template(index) => match TEMPLATES.get(index) {
                 Some(template) => (
@@ -514,9 +526,14 @@ impl SettingsView {
             .collect::<Vec<_>>();
         window.set_schemes(ModelRc::from(schemes.as_slice()));
 
-        let family = &settings.font.family;
+        let family = if self.chooses_clocks {
+            &settings.font.clocks
+        } else {
+            &settings.font.family
+        };
+        window.set_clock_fonts(self.chooses_clocks);
         window.set_font_name(family.as_str().into());
-        window.set_has_font(self.fonts.contains(family));
+        window.set_has_font(fonts::is_installed(family));
         let fonts = self.font_tiles(family);
         window.set_fonts(models::update(window.get_fonts(), fonts));
 
@@ -734,6 +751,12 @@ mod tests {
         let family = changes[0].1.as_ref().and_then(Item::as_str);
         assert_eq!(family, Some("Glitch Mono"));
         assert!(view.handle(SettingsEvent::Font(3), &settings).is_empty());
+        assert!(
+            view.handle(SettingsEvent::ClockFont(true), &settings)
+                .is_empty()
+        );
+        let changes = view.handle(SettingsEvent::Font(2), &settings);
+        assert_eq!(changes[0].0, ["font", "clocks"]);
     }
 
     #[test]

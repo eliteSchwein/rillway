@@ -42,7 +42,8 @@ component CutShape inherits Path {
 
 component Digit inherits ClockText {
     // All digits are equally wide, so that the time does not wobble.
-    width: 56px;
+    width: Theme.lcd-clocks ? 56px : clamp(self.usual-width, 56px, 72px);
+    fit: self.width;
     size: 116px;
 }
 

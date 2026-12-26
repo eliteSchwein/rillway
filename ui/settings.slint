@@ -306,6 +306,8 @@ component SchemeChoice inherits Rectangle {
 // Shows a font with its own name.
 component FontChoice inherits Rectangle {
     in property <FontTile> tile;
+    // Also shows some digits.
+    in property <bool> clock;
     callback clicked;
 
     private property <float> w: self.width / 1px - 1;
@@ -330,12 +332,25 @@ component FontChoice inherits Rectangle {
 
     BarText {
         x: 12px + sweep.shift;
-        width: parent.width - 24px - sweep.shift;
+        width: parent.width - (root.clock ? 86px : 24px) - sweep.shift;
         height: 100%;
         text: root.tile.name;
         font-family: root.tile.name;
         overflow: elide;
         color: touch.has-hover ? Theme.ink : root.tile.active ? Theme.cyan : Theme.text;
+        font-size: 16px;
+        animate color { duration: Theme.hover-time; }
+    }
+
+    if root.clock: BarText {
+        x: parent.width - self.width - 14px;
+        width: 54px;
+        height: 100%;
+        horizontal-alignment: right;
+        text: "12:45";
+        font-family: root.tile.name;
+        overflow: clip;
+        color: touch.has-hover ? Theme.ink : Theme.cyan;
         font-size: 16px;
         animate color { duration: Theme.hover-time; }
     }
@@ -421,6 +436,8 @@ export component SettingsWindow inherits Window {
     in property <string> contrast-text;
     in property <string> scheme-name;
     in property <[SchemeTile]> schemes;
+    // Whether the font of the clocks is chosen, instead of the one of the text.
+    in property <bool> clock-fonts;
     in property <string> font-name;
     // Whether it is installed.
     in property <bool> has-font: true;
@@ -463,6 +480,8 @@ export component SettingsWindow inherits Window {
     callback set-contrast(float);
     callback set-scheme(int);
     callback set-font(int);
+    // Contains 1 for the clocks.
+    callback set-font-kind(int);
     callback toggle-template(int);
     callback set-glitch(bool);
     callback set-duration(float);
@@ -853,8 +872,15 @@ export component SettingsWindow inherits Window {
 
                 if root.page == 4: SettingRow {
                     text: root.font-name;
-                    details: root.has-font ? "Type to search for another one" : "Not installed, so Rillway Tech is used";
+                    details: root.has-font ? "Type to search for another one" : root.clock-fonts ? "Not installed, so the font of the text is used" : "Not installed, so Rillway Tech is used";
                     details-color: root.has-font ? Theme.text-muted : Theme.yellow;
+
+                    SlantedTabs {
+                        width: 180px;
+                        tabs: ["TEXT", "CLOCKS"];
+                        current: root.clock-fonts ? 1 : 0;
+                        selected(i) => { root.set-font-kind(i); }
+                    }
                 }
 
                 if root.page == 4: grid := Rectangle {
@@ -875,6 +901,7 @@ export component SettingsWindow inherits Window {
                             width: 100%;
                             height: 100%;
                             tile: tile;
+                            clock: root.clock-fonts;
                             clicked => { root.set-font(tile.index); }
                         }
                     }

@@ -721,6 +721,7 @@ export component TopBar inherits Window {
 
         for glyph in root.clock: ClockText {
             width: glyph == ":" ? 7px : 12px;
+            fit: self.width;
             text: glyph;
             tint: Theme.cyan;
             size: 21px;

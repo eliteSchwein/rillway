@@ -15,7 +15,8 @@ export global Theme {
     out property <duration> hover-time: 180ms;
     // Of everything except for the clocks.
     in-out property <string> font: "Rillway Tech";
-    // Whether the font for clocks is installed.
+    in-out property <string> clock-font: "Rillway Tech";
+    // Whether that one is a variant of Digital-7.
     in-out property <bool> lcd-clocks;
 }
 
@@ -25,17 +26,36 @@ export component BarText inherits Text {
     vertical-alignment: center;
 }
 
-// A part of the time, such as `12` or `:`, in the font of digital clocks if there is one.
+// A part of the time, such as `12` or `:`.
 export component ClockText inherits Rectangle {
     in property <string> text;
     in property <color> tint;
     in property <length> size;
 
-    private property <length> font-size: Theme.lcd-clocks ? root.size * 1.05 : root.size;
+    // How much room there is. Fonts that are too wide for it become smaller.
+    in property <length> fit;
+    // Of the widest text with this length, so that the time does not wobble.
+    out property <length> usual-width: sample.preferred-width;
 
-    preferred-width: label.preferred-width;
-    min-width: label.preferred-width;
+    // Some fonts have a little space around their digits, which can overlap.
+    private property <length> room: root.fit * 1.1;
+    private property <length> font-size: Theme.lcd-clocks ? root.size * 1.05
+        : root.fit > 0px && root.usual-width > root.room ? root.size * (root.room / root.usual-width)
+        : root.size;
+
+    preferred-width: Theme.lcd-clocks ? label.preferred-width : max(label.preferred-width, root.usual-width);
+    min-width: self.preferred-width;
     horizontal-stretch: 0;
+
+    sample := Text {
+        x: 0px;
+        y: 0px;
+        visible: false;
+        text: root.text == ":" ? ":" : root.text.character-count == 1 ? "0" : "00";
+        font-family: Theme.clock-font;
+        font-size: root.size;
+        font-weight: 700;
+    }
 
     label := Text {
         x: (parent.width - self.width) / 2;
@@ -46,7 +66,7 @@ export component ClockText inherits Rectangle {
         text: root.text;
         color: root.tint;
         // The digits of the second one are equally wide, but its colon would be, too.
-        font-family: !Theme.lcd-clocks ? Theme.font : root.text == ":" ? "Digital-7" : "Digital-7 Mono";
+        font-family: Theme.clock-font == "Digital-7" && root.text != ":" ? "Digital-7 Mono" : Theme.clock-font;
         font-size: root.font-size;
         // Its lines would be too thin for the bar.
         font-weight: Theme.lcd-clocks && root.size > 24px ? 400 : 700;
