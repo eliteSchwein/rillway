@@ -1,6 +1,6 @@
 import { Avatar } from "avatar.slint";
 import { BarText, ClickArea, Icon, Theme } from "common.slint";
-import { Heading, SlantedButton, SlantedSlider, SlantedTabs, SlantedToggle, Sweep } from "controls.slint";
+import { Heading, SelectButton, SelectMenu, SelectOption, SlantedButton, SlantedSlider, SlantedTabs, SlantedToggle, Sweep } from "controls.slint";
 import { PopupFrame } from "popup.slint";
 
 export struct SettingsPage {
@@ -225,8 +225,6 @@ component SliderRow inherits SettingRow {
     in property <string> value-text;
     callback moved(float);
 
-    @children
-
     SlantedSlider {
         width: 180px;
         value: root.value;
@@ -307,7 +305,7 @@ component SchemeChoice inherits Rectangle {
 }
 
 // Shows a font with its own name.
-component ChoiceTile inherits Rectangle {
+component FontChoice inherits Rectangle {
     in property <string> text;
     in property <string> font: Theme.font;
     in property <bool> active;
@@ -469,10 +467,11 @@ export component SettingsWindow inherits Window {
     in property <string> lock-picture-name;
     in property <bool> lock-picture-works: true;
     in property <bool> window-pictures;
+    in property <bool> lock-music;
     in property <bool> fingerprint;
     in property <bool> lock-before-sleep;
     in property <bool> lock-sounds;
-    in property <[string]> sound-styles;
+    in property <[SelectOption]> sound-styles;
     in property <int> sound-style;
     // Whether there is anything to hear.
     in property <bool> can-play-sounds;
@@ -522,6 +521,7 @@ export component SettingsWindow inherits Window {
     callback choose-lock-picture;
     callback remove-lock-picture;
     callback set-window-pictures(bool);
+    callback set-lock-music(bool);
     callback set-fingerprint(bool);
     callback set-lock-before-sleep(bool);
     callback set-lock-sounds(bool);
@@ -554,7 +554,23 @@ export component SettingsWindow inherits Window {
     title: "Rillway settings";
     background: transparent;
 
+    // For the menu with the sounds.
+    out property <bool> menu-opened: sound-menu.opened;
+
+    public function dismiss-menu() {
+        sound-menu.dismiss();
+    }
+
+    public function step-in-menu(rows: int) {
+        sound-menu.step(rows);
+    }
+
+    public function choose-in-menu() {
+        sound-menu.choose();
+    }
+
     changed page => {
+        sound-menu.dismiss();
         list.content-y = 0px;
         root.reset-armed = false;
     }
@@ -942,7 +958,7 @@ export component SettingsWindow inherits Window {
                         height: 40px;
 
                         // Loading hundreds of fonts at once would take long.
-                        if grid.y + self.y + list.content-y > -46px && grid.y + self.y + list.content-y < list.height: ChoiceTile {
+                        if grid.y + self.y + list.content-y > -46px && grid.y + self.y + list.content-y < list.height: FontChoice {
                             width: 100%;
                             height: 100%;
                             text: tile.name;
@@ -1027,6 +1043,13 @@ export component SettingsWindow inherits Window {
                 }
 
                 if root.page == 5: ToggleRow {
+                    text: "Music";
+                    details: "Shows what is playing";
+                    checked: root.lock-music;
+                    toggled => { root.set-lock-music(!root.lock-music); }
+                }
+
+                if root.page == 5: ToggleRow {
                     text: "Fingerprint";
                     details: "Unlocks, too, if one is enrolled with fprintd";
                     checked: root.fingerprint;
@@ -1040,7 +1063,7 @@ export component SettingsWindow inherits Window {
                     toggled => { root.set-lock-before-sleep(!root.lock-before-sleep); }
                 }
 
-                if root.page == 5: Heading { text: "SOUND"; height: 34px; }
+                if root.page == 5: Heading { text: "SOUND"; height: 32px; }
 
                 if root.page == 5: ToggleRow {
                     text: "Lock and unlock";
@@ -1049,11 +1072,16 @@ export component SettingsWindow inherits Window {
                     toggled => { root.set-lock-sounds(!root.lock-sounds); }
                 }
 
-                if root.page == 5: SliderRow {
-                    text: "Volume";
-                    value: root.lock-volume;
-                    value-text: root.lock-volume-text;
-                    moved(value) => { root.set-lock-volume(value); }
+                if root.page == 5: SettingRow {
+                    text: "Style";
+
+                    SelectButton {
+                        width: 172px;
+                        label: "Style";
+                        text: root.sound-styles[root.sound-style].name;
+                        opened: sound-menu.opened;
+                        clicked => { sound-menu.toggle(self.absolute-position, self.width); }
+                    }
 
                     SlantedButton {
                         text: "PLAY";
@@ -1062,21 +1090,11 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.page == 5: styles := Rectangle {
-                    private property <int> columns: self.width < 600px ? 3 : 5;
-
-                    height: ceil(root.sound-styles.length / self.columns) * 46px + 14px;
-                    background: Theme.ink;
-
-                    for style[i] in root.sound-styles: ChoiceTile {
-                        x: 12px + mod(i, styles.columns) * (self.width + 6px);
-                        y: 10px + floor(i / styles.columns) * 46px;
-                        width: (parent.width - 24px - (styles.columns - 1) * 6px) / styles.columns;
-                        height: 40px;
-                        text: style;
-                        active: i == root.sound-style;
-                        clicked => { root.set-sound-style(i); }
-                    }
+                if root.page == 5: SliderRow {
+                    text: "Volume";
+                    value: root.lock-volume;
+                    value-text: root.lock-volume-text;
+                    moved(value) => { root.set-lock-volume(value); }
                 }
 
                 if (root.page == 3 || root.page == 6) && root.problem != "": SettingRow {
@@ -1162,5 +1180,13 @@ export component SettingsWindow inherits Window {
             height: list.height * list.height / list.content-height;
             background: Theme.red;
         }
+    }
+
+    sound-menu := SelectMenu {
+        width: 100%;
+        height: 100%;
+        options: root.sound-styles;
+        current: root.sound-style;
+        selected(i) => { root.set-sound-style(i); }
     }
 }

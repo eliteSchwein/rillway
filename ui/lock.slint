@@ -222,6 +222,80 @@ component PasswordField inherits Rectangle {
     }
 }
 
+// What is playing. Too long texts are cut off.
+component MusicCard inherits Rectangle {
+    in property <bool> playing;
+    in property <string> player;
+    in property <string> title;
+    in property <string> artist;
+    in property <image> cover;
+    in property <bool> has-cover;
+
+    height: 72px;
+
+    CutShape {
+        width: 100%;
+        height: 100%;
+        fill: Theme.surface;
+        stroke: Theme.outline;
+    }
+
+    Rectangle {
+        x: 8px;
+        width: 56px;
+        height: 56px;
+        background: root.has-cover ? transparent : Theme.red-faint;
+
+        if root.has-cover: Image {
+            width: 100%;
+            height: 100%;
+            source: root.cover;
+            image-fit: ImageFit.cover;
+            opacity: root.playing ? 1 : 0.5;
+        }
+
+        if !root.has-cover: Icon {
+            width: 26px;
+            commands: Icons.note;
+            stroke: Theme.red;
+        }
+    }
+
+    BarText {
+        x: 78px;
+        y: 7px;
+        width: root.width - 96px;
+        height: 16px;
+        text: (root.playing ? "NOW PLAYING / " : "PAUSED / ") + root.player;
+        color: root.playing ? Theme.red : Theme.text-muted;
+        font-size: 14px;
+        letter-spacing: 1px;
+        overflow: elide;
+    }
+
+    BarText {
+        x: 78px;
+        y: root.artist != "" ? 23px : 30px;
+        width: root.width - 96px;
+        height: 25px;
+        text: root.title;
+        color: Theme.text;
+        font-size: 21px;
+        overflow: elide;
+    }
+
+    BarText {
+        x: 78px;
+        y: 47px;
+        width: root.width - 96px;
+        height: 19px;
+        text: root.artist;
+        color: root.playing ? Theme.cyan : Theme.text-muted;
+        font-size: 16px;
+        overflow: elide;
+    }
+}
+
 // The left part of the lock screen.
 export component LockPanel inherits Window {
     in property <string> date;
@@ -243,6 +317,13 @@ export component LockPanel inherits Window {
     in property <LockFinger> finger;
     in property <string> finger-hint;
     in property <float> pulse;
+    in property <bool> has-music;
+    in property <bool> music-playing;
+    in property <string> music-player;
+    in property <string> music-title;
+    in property <string> music-artist;
+    in property <image> cover;
+    in property <bool> has-cover;
 
     private property <float> shake: root.failures;
     private property <float> shake-left: root.failures - root.shake;
@@ -252,13 +333,13 @@ export component LockPanel inherits Window {
     title: "Rillway lock screen";
     background: transparent;
     preferred-width: 520px;
-    preferred-height: 560px;
+    preferred-height: 608px;
 
     Rectangle {
         x: 0px;
         y: 24px;
         width: 480px;
-        height: 512px;
+        height: 560px;
 
         Tag {
             x: 0px;
@@ -346,11 +427,24 @@ export component LockPanel inherits Window {
             }
         }
 
+        if root.has-music: MusicCard {
+            x: 0px;
+            y: 448px;
+            width: 480px;
+            playing: root.music-playing;
+            player: root.music-player;
+            title: root.music-title;
+            artist: root.music-artist;
+            cover: root.cover;
+            has-cover: root.has-cover;
+        }
+
         BarText {
             x: 0px;
-            y: root.tiles.length > 0 ? 448px : 392px;
+            y: root.has-music ? 530px : root.tiles.length > 0 ? 448px : 392px;
             width: 480px;
-            height: 48px;
+            // Only one line fits below the music.
+            height: root.has-music ? 26px : 48px;
             vertical-alignment: top;
             text: root.problem;
             color: Alarm.red;

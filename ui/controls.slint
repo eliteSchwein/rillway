@@ -118,6 +118,193 @@ export component SlantedBar inherits Rectangle {
 }
 
 // Choices in one bar. The mark slides to the current one.
+export struct SelectOption {
+    name: string,
+    details: string,
+}
+
+// Shows the current option. The window has to open the menu with the others.
+export component SelectButton inherits Rectangle {
+    in property <string> text;
+    in property <string> label;
+    in property <bool> opened;
+    callback clicked;
+
+    private property <float> w: self.width / 1px - 1;
+    private property <string> outline: "M 9 0 L " + root.w + " 0 L " + (root.w - 9) + " 23 L 0 23 Z";
+    private property <color> mark: touch.has-hover ? Theme.ink : Theme.cyan;
+
+    animate mark { duration: Theme.hover-time; }
+    height: 24px;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: root.w;
+        viewbox-height: 23;
+        commands: root.outline;
+        fill: Theme.ink;
+        stroke: root.opened ? Theme.cyan : touch.has-hover ? Theme.red : Theme.red-muted;
+        stroke-width: 1px;
+    }
+
+    sweep := Sweep {
+        lit: touch.has-hover;
+        outline: root.outline;
+    }
+
+    BarText {
+        x: 16px + sweep.shift;
+        width: root.width - 50px;
+        height: 100%;
+        text: root.text;
+        overflow: elide;
+        color: root.mark;
+        font-size: 14px;
+        letter-spacing: 1px;
+    }
+
+    Path {
+        x: root.width - 28px;
+        width: 10px;
+        height: 6px;
+        viewbox-width: 10;
+        viewbox-height: 6;
+        commands: root.opened ? "M 1 5 L 5 1 L 9 5" : "M 1 1 L 5 5 L 9 1";
+        stroke: root.mark;
+        stroke-width: 1.5px;
+    }
+
+    touch := ClickArea {
+        accessible-role: combobox;
+        accessible-label: root.label;
+        accessible-value: root.text;
+        accessible-expanded: root.opened;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Has to cover the whole window, so that a click next to the menu closes it.
+export component SelectMenu inherits Rectangle {
+    in property <[SelectOption]> options;
+    in property <int> current;
+    out property <bool> opened;
+    callback selected(int);
+
+    private property <length> menu-width: 320px;
+    private property <length> full-height: root.options.length * 32px + 8px;
+    // The corner of the button.
+    private property <length> button-end;
+    private property <length> button-top;
+    private property <bool> fits-below: root.button-top + 28px + root.full-height <= root.height - 8px;
+    // The row that the pointer or the keys are on.
+    private property <int> marked: -1;
+
+    // The place is that of the button in the window.
+    public function toggle(place: Point, size: length) {
+        root.button-end = place.x + size;
+        root.button-top = place.y;
+        root.marked = -1;
+        root.opened = !root.opened;
+    }
+
+    public function dismiss() {
+        root.opened = false;
+    }
+
+    public function step(rows: int) {
+        root.marked = clamp((root.marked < 0 ? root.current : root.marked) + rows, 0, root.options.length - 1);
+    }
+
+    public function choose() {
+        if root.marked >= 0 {
+            root.selected(root.marked);
+        }
+        root.opened = false;
+    }
+
+    TouchArea {
+        width: root.opened ? root.width : 0px;
+        height: root.opened ? root.height : 0px;
+        clicked => { root.dismiss(); }
+        scroll-event(event) => {
+            root.dismiss();
+            accept
+        }
+    }
+
+    menu := Rectangle {
+        private property <length> resting: root.fits-below ? root.button-top + 28px : max(8px, root.button-top - 4px - root.full-height);
+
+        x: max(8px, root.button-end - root.menu-width);
+        // Unfolds away from the button.
+        y: root.fits-below ? self.resting : self.resting + root.full-height - self.height;
+        width: root.menu-width;
+        height: root.opened ? root.full-height : 0px;
+        visible: self.height > 1px;
+        clip: true;
+        background: Theme.ink;
+        border-width: 1px;
+        border-color: Theme.red;
+        animate height { duration: 140ms; easing: ease-out; }
+
+        for option[i] in root.options: Rectangle {
+            private property <bool> lit: root.marked == i;
+            private property <color> tint: self.lit ? Theme.ink : i == root.current ? Theme.cyan : Theme.text;
+
+            x: 4px;
+            y: 4px + i * 32px;
+            width: root.menu-width - 8px;
+            height: 32px;
+            background: i == root.current ? Theme.cyan.mix(Theme.ink, 14%) : transparent;
+            animate tint { duration: Theme.hover-time; }
+
+            row-sweep := Sweep {
+                lit: parent.lit;
+                outline: "M 0 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 1) + " 31 L 0 31 Z";
+            }
+
+            // Marks the current one.
+            if i == root.current: Rectangle {
+                x: 0px;
+                width: 2px;
+                background: Theme.cyan;
+            }
+
+            BarText {
+                x: 12px + row-sweep.shift;
+                width: 100px;
+                height: 100%;
+                text: option.name;
+                color: parent.tint;
+                font-size: 15px;
+                letter-spacing: 1px;
+            }
+
+            BarText {
+                x: 116px;
+                width: parent.width - 128px;
+                height: 100%;
+                horizontal-alignment: right;
+                text: option.details;
+                overflow: elide;
+                color: parent.lit ? Theme.ink : Theme.text-muted;
+                font-size: 13px;
+            }
+
+            ClickArea {
+                accessible-role: list-item;
+                accessible-label: option.name;
+                moved-over => { root.marked = i; }
+                clicked => {
+                    root.marked = i;
+                    root.choose();
+                }
+            }
+        }
+    }
+}
+
 export component SlantedTabs inherits Rectangle {
     in property <[string]> tabs;
     in property <int> current;

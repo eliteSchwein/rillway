@@ -7,7 +7,7 @@ pub(crate) const LOCK_TIME: Duration = Duration::from_millis(1100);
 pub(crate) const UNLOCK_TIME: Duration = Duration::from_millis(650);
 
 /// The size of the panel on a screen with 1920 x 1080 pixels.
-pub(crate) const PANEL_SIZE: (f32, f32) = (520.0, 560.0);
+pub(crate) const PANEL_SIZE: (f32, f32) = (520.0, 608.0);
 pub(crate) const LABEL_SIZE: (f32, f32) = (176.0, 30.0);
 /// How many windows get a level of their own. All older ones share the lowest.
 pub(crate) const WINDOW_LEVELS: usize = 7;

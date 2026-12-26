@@ -6,7 +6,7 @@ use slint::{Color, ModelRc, SharedString};
 use toml_edit::{Array, Item, Table, value};
 
 use crate::{
-    BarRow, FontTile, SchemeTile, SettingsPage, SettingsWindow, TemplateRow,
+    BarRow, FontTile, SchemeTile, SelectOption, SettingsPage, SettingsWindow, TemplateRow,
     avatar::Avatar,
     config::{self, Colors, Config, Element, Mode, Settings, SoundStyle, Transition},
     fonts,
@@ -82,6 +82,7 @@ const PAGES: [Page; 8] = [
             "Logo",
             "Picture",
             "Window contents",
+            "Music",
             "Fingerprint",
             "Sleep",
             "Sound",
@@ -155,6 +156,7 @@ pub(crate) enum SettingsEvent {
     WindowPictures(bool),
     Fingerprint(bool),
     LockBeforeSleep(bool),
+    LockMusic(bool),
     LockSounds(bool),
     /// Contains the position in `SoundStyle::ALL`.
     SoundStyle(usize),
@@ -448,6 +450,7 @@ impl SettingsView {
             SettingsEvent::WindowPictures(is_on) => (&["lock", "window-pictures"], value(is_on)),
             SettingsEvent::Fingerprint(is_on) => (&["lock", "fingerprint"], value(is_on)),
             SettingsEvent::LockBeforeSleep(is_on) => (&["lock", "before-sleep"], value(is_on)),
+            SettingsEvent::LockMusic(is_on) => (&["lock", "music"], value(is_on)),
             SettingsEvent::LockSounds(is_on) => (&["lock", "sounds"], value(is_on)),
             SettingsEvent::SoundStyle(index) => {
                 let Some(style) = SoundStyle::ALL.get(index) else {
@@ -625,11 +628,15 @@ impl SettingsView {
             lock.picture.is_empty() || self.avatar.as_ref().is_none_or(|avatar| avatar.is_chosen),
         );
         window.set_window_pictures(lock.window_pictures);
+        window.set_lock_music(lock.music);
         window.set_fingerprint(lock.fingerprint);
         window.set_lock_before_sleep(lock.before_sleep);
         window.set_lock_sounds(lock.sounds);
         window.set_can_play_sounds(sounds::is_audible(lock));
-        let styles = SoundStyle::ALL.map(|style| style.name().to_uppercase().into());
+        let styles = SoundStyle::ALL.map(|style| SelectOption {
+            name: style.name().to_uppercase().into(),
+            details: style.details().into(),
+        });
         window.set_sound_styles(models::update(window.get_sound_styles(), styles.into()));
         let style = SoundStyle::ALL
             .iter()
@@ -767,6 +774,7 @@ mod tests {
                 "lock.fingerprint",
                 "false",
             ),
+            (SettingsEvent::LockMusic(false), "lock.music", "false"),
             (SettingsEvent::LockSounds(false), "lock.sounds", "false"),
             (
                 SettingsEvent::SoundStyle(9),

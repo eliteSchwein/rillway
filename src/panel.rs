@@ -844,6 +844,7 @@ impl Ui {
         settings.on_remove_lock_picture(move || remove(()));
         settings.on_set_window_pictures(on(events, SettingsEvent::WindowPictures));
         settings.on_set_fingerprint(on(events, SettingsEvent::Fingerprint));
+        settings.on_set_lock_music(on(events, SettingsEvent::LockMusic));
         settings.on_set_lock_sounds(on(events, SettingsEvent::LockSounds));
         settings.on_set_sound_style(on(events, move |i| SettingsEvent::SoundStyle(index(i))));
         settings.on_set_lock_volume(on(events, SettingsEvent::LockVolume));
@@ -3536,6 +3537,17 @@ impl Panel {
     }
 
     fn press_settings_key(&mut self, event: &KeyEvent) {
+        let window = &self.ui.settings;
+        if window.get_menu_opened() {
+            match event.keysym {
+                Keysym::Up => window.invoke_step_in_menu(-1),
+                Keysym::Down => window.invoke_step_in_menu(1),
+                Keysym::Return | Keysym::KP_Enter => window.invoke_choose_in_menu(),
+                Keysym::Escape => window.invoke_dismiss_menu(),
+                _ => {}
+            }
+            return;
+        }
         if event.keysym == Keysym::Escape {
             if !self.settings.end_search() {
                 self.close_settings();
@@ -5615,20 +5627,43 @@ mod tests {
         );
         assert_eq!(
             clicked(400.0, 283.0),
-            event(SettingsEvent::Fingerprint(false))
+            event(SettingsEvent::LockMusic(false))
         );
         assert_eq!(
             clicked(400.0, 339.0),
+            event(SettingsEvent::Fingerprint(false))
+        );
+        assert_eq!(
+            clicked(400.0, 395.0),
             event(SettingsEvent::LockBeforeSleep(false))
         );
         // Below another heading.
         assert_eq!(
-            clicked(400.0, 431.0),
+            clicked(400.0, 485.0),
             event(SettingsEvent::LockSounds(false))
         );
-        assert_eq!(clicked(730.0, 487.0), [UiEvent::PlayLockSounds]);
-        assert_eq!(clicked(520.0, 546.0), event(SettingsEvent::SoundStyle(1)));
-        assert_eq!(clicked(940.0, 592.0), event(SettingsEvent::SoundStyle(9)));
+        assert_eq!(clicked(974.0, 541.0), [UiEvent::PlayLockSounds]);
+        // The menu opens above the button, and covers everything else until it is closed.
+        assert_eq!(clicked(850.0, 541.0), []);
+        assert!(ui.settings.get_menu_opened());
+        settle(window);
+        assert_eq!(clicked(974.0, 541.0), []);
+        assert!(!ui.settings.get_menu_opened());
+        clicked(850.0, 541.0);
+        settle(window);
+        assert_eq!(clicked(800.0, 505.0), event(SettingsEvent::SoundStyle(9)));
+        assert!(!ui.settings.get_menu_opened());
+        // The keys start at the current one.
+        clicked(850.0, 541.0);
+        ui.settings.invoke_step_in_menu(1);
+        ui.settings.invoke_step_in_menu(1);
+        ui.settings.invoke_step_in_menu(-1);
+        ui.settings.invoke_choose_in_menu();
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            event(SettingsEvent::SoundStyle(1))
+        );
+        settle(window);
         open(6);
         assert_eq!(clicked(400.0, 113.0), event(SettingsEvent::Matugen(false)));
         open(7);

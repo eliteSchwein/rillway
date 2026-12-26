@@ -29,8 +29,10 @@ use crate::{
     lock_gl::{Colors, Content, Layer, Painter},
     lock_scene::{self, Area, LABEL_SIZE, PANEL_SIZE, WINDOW_LEVELS},
     look::Look,
+    media::{Artwork, Media, Players},
     models,
     panel::{BAR_HEIGHT, SlintPlatform, Windows},
+    radio,
     snapshot::{self, Subject},
     system::{Snapshot, Wifi},
     theme,
@@ -42,6 +44,8 @@ use crate::{
 const PATIENCE: Duration = Duration::from_millis(600);
 /// How many pixels of the stand-in for a locked window belong to one of its design.
 const PLATE_SCALE: f32 = 2.0;
+/// The size of the cover of the music. Wide ones are larger than what is visible.
+const COVER_SIZE: f32 = 112.0;
 
 /// Creates the parts of the interface.
 pub(crate) struct Studio {
@@ -194,6 +198,35 @@ pub(crate) struct Facts {
     pub(crate) finger: Finger,
     /// From 0 to 1, for the reader that waits.
     pub(crate) pulse: f32,
+    pub(crate) music: Option<Music>,
+}
+
+/// What a media player is playing.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Music {
+    player: String,
+    application: String,
+    title: String,
+    artist: String,
+    is_playing: bool,
+}
+
+impl Music {
+    /// Something that was paused before the screen was locked does not matter. `shown` stays when
+    /// it is paused.
+    pub(crate) fn find(players: &Players, shown: Option<&Self>) -> Option<Self> {
+        let is_shown = |media: &&Media| {
+            media.playing || shown.is_some_and(|shown| shown.player == media.player)
+        };
+        let media = players.current().filter(is_shown)?;
+        Some(Self {
+            player: media.player.clone(),
+            application: media.application.clone(),
+            title: media.title.clone(),
+            artist: media.artist.clone(),
+            is_playing: media.playing,
+        })
+    }
 }
 
 /// The panel in one resolution, for all screens that need it.
@@ -208,6 +241,7 @@ struct Panel {
 pub(crate) struct Panels {
     user: User,
     avatar: Option<Image>,
+    cover: Option<Artwork>,
     panels: Vec<Panel>,
 }
 
@@ -217,6 +251,7 @@ impl Panels {
         Self {
             avatar: avatar.map(|avatar| Image::from_rgba8(avatar.pixels)),
             user,
+            cover: None,
             panels: Vec::new(),
         }
     }
@@ -240,6 +275,7 @@ impl Panels {
             panel.ui.set_picture(avatar.clone());
             panel.ui.set_has_picture(true);
         }
+        panel.show_cover(self.cover.as_ref());
         panel.show(facts);
         self.panels.push(panel);
         Ok(())
@@ -248,6 +284,14 @@ impl Panels {
     pub(crate) fn show(&self, facts: &Facts) {
         for panel in &self.panels {
             panel.show(facts);
+        }
+    }
+
+    /// Of the music.
+    pub(crate) fn show_cover(&mut self, cover: Option<Artwork>) {
+        self.cover = cover;
+        for panel in &self.panels {
+            panel.show_cover(self.cover.as_ref());
         }
     }
 
@@ -279,6 +323,13 @@ impl Panels {
 }
 
 impl Panel {
+    fn show_cover(&self, cover: Option<&Artwork>) {
+        let size = (COVER_SIZE * self.unit).ceil() as u32;
+        let image = cover.and_then(|pixels| radio::scale_artwork(pixels, size));
+        self.ui.set_has_cover(image.is_some());
+        self.ui.set_cover(image.unwrap_or_default());
+    }
+
     fn show(&self, facts: &Facts) {
         let ui = &self.ui;
         let date = facts.now.format("%A / %d-%m-%Y").to_string();
@@ -310,6 +361,13 @@ impl Panel {
         ui.set_finger(finger);
         ui.set_finger_hint(hint.into());
         ui.set_pulse(facts.pulse);
+        ui.set_has_music(facts.music.is_some());
+        if let Some(music) = &facts.music {
+            ui.set_music_playing(music.is_playing);
+            ui.set_music_player(music.application.to_uppercase().into());
+            ui.set_music_title(music.title.as_str().into());
+            ui.set_music_artist(music.artist.as_str().into());
+        }
     }
 }
 
@@ -663,6 +721,27 @@ mod tests {
         assert_eq!((tiles[1].warns, tiles[2].warns), (false, true));
     }
 
+    #[test]
+    fn only_music_that_was_playing_is_shown() {
+        use crate::media::tests::player;
+        let players = |playing| Players {
+            list: vec![player("one", playing)],
+            selected: 0,
+        };
+        assert_eq!(Music::find(&Players::default(), None), None);
+        assert_eq!(Music::find(&players(false), None), None);
+        let playing = Music::find(&players(true), None).unwrap();
+        assert!(playing.is_playing);
+        // Stays when it is paused, unlike another one.
+        let paused = Music::find(&players(false), Some(&playing)).unwrap();
+        assert!(!paused.is_playing);
+        let other = Players {
+            list: vec![player("two", false)],
+            selected: 0,
+        };
+        assert_eq!(Music::find(&other, Some(&playing)), None);
+    }
+
     /// A desktop with two windows that share a level each, of which one is locked.
     fn desktop(studio: &Studio, renderer: &Renderer, painter: &Painter) -> Desktop {
         let plain = |color: [u8; 4]| Rc::new(renderer.upload(8, 8, &color.repeat(64)).unwrap());
@@ -789,6 +868,25 @@ mod tests {
             })
             .count();
         assert!(jumped < 20, "{jumped} pixels jumped");
+
+        // So does the music, once.
+        let players = Players {
+            list: vec![crate::media::tests::media("Title")],
+            selected: 0,
+        };
+        facts.music = Music::find(&players, None);
+        panels.show(&facts);
+        assert!(panels.update(&renderer).unwrap());
+        panels.show_cover(Some(Artwork::clone_from_slice(
+            &[0, 0, 255, 255].repeat(4),
+            2,
+            2,
+        )));
+        assert!(panels.update(&renderer).unwrap());
+        let with_music = render(&panels, 1.0);
+        let is_blue = |pixel: &[u8]| pixel[2] > 240 && pixel[0] < 15 && pixel[1] < 15;
+        assert!(with_music.chunks(4).filter(|pixel| is_blue(pixel)).count() > 400);
+        let last = with_music;
 
         // The password only changes the panel.
         facts.password_length = 5;

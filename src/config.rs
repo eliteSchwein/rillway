@@ -209,6 +209,21 @@ impl SoundStyle {
             Self::Street => "street",
         }
     }
+
+    pub(crate) fn details(self) -> &'static str {
+        match self {
+            Self::Latch => "A door latch",
+            Self::Notes => "Soft notes",
+            Self::Power => "A hum switches off and on",
+            Self::Servo => "A small motor",
+            Self::Glass => "Glassy chimes",
+            Self::Pulse => "A muted synth bass",
+            Self::Hologram => "Collapses and powers up",
+            Self::Neon => "Dark synths, loud",
+            Self::Hacked => "Broken connection, loud",
+            Self::Street => "Distorted bass, loud",
+        }
+    }
 }
 
 /// The lock screen.
@@ -226,6 +241,8 @@ pub(crate) struct Lock {
     pub(crate) before_sleep: bool,
     /// Whether to show the contents of the windows.
     pub(crate) window_pictures: bool,
+    /// Whether to show what is playing.
+    pub(crate) music: bool,
     /// Whether a finger can replace the password.
     pub(crate) fingerprint: bool,
 }
@@ -239,6 +256,7 @@ impl Default for Lock {
             picture: String::new(),
             before_sleep: true,
             window_pictures: true,
+            music: true,
             fingerprint: true,
         }
     }

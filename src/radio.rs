@@ -2,6 +2,8 @@
 
 use std::{sync::mpsc::Sender, time::Duration};
 
+use slint::Image;
+
 use crate::{
     RadioWindow, Station, icons,
     media::{Artwork, Media, Players, Repeat, Request},
@@ -112,16 +114,18 @@ pub(crate) fn show(radio: &RadioWindow, players: &Players) {
 
 /// `scale` is the highest one of all outputs.
 pub(crate) fn show_artwork(radio: &RadioWindow, artwork: Option<&Artwork>, scale: u32) {
-    let image = artwork.and_then(|pixels| {
-        let icon = Icon::Pixels {
-            width: pixels.width(),
-            height: pixels.height(),
-            rgba: pixels.as_bytes().to_vec(),
-        };
-        icons::load(&icon, ARTWORK_SIZE * scale)
-    });
+    let image = artwork.and_then(|pixels| scale_artwork(pixels, ARTWORK_SIZE * scale));
     radio.set_has_cover(image.is_some());
     radio.set_cover(image.unwrap_or_default());
+}
+
+pub(crate) fn scale_artwork(pixels: &Artwork, size: u32) -> Option<Image> {
+    let icon = Icon::Pixels {
+        width: pixels.width(),
+        height: pixels.height(),
+        rgba: pixels.as_bytes().to_vec(),
+    };
+    icons::load(&icon, size)
 }
 
 /// Every application keeps its frequency, unless another one already uses it.

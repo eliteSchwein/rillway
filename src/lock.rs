@@ -55,8 +55,9 @@ use crate::{
     launcher::Key,
     lock_gl::{Layer, Painter, Scene},
     lock_scene::{LOCK_TIME, Layout, Pose, UNLOCK_TIME},
-    lock_ui::{self, Desktop, Facts, Panels, Photographer, Studio},
+    lock_ui::{self, Desktop, Facts, Music, Panels, Photographer, Studio},
     logind::{Session, Signal},
+    media,
     panel::ANIMATION_STEP,
     sounds::{self, Sound},
     system,
@@ -176,6 +177,17 @@ pub(crate) fn run_screen(is_locked: bool) -> Result<(), Box<dyn Error>> {
         None
     };
 
+    let (media_updates, media_source) = channel::channel();
+    // If a strange picture was the reason for a crash, it must not cause another one.
+    let _media_requests = if settings.lock.music && !is_locked {
+        let requests = media::start(move |update| media_updates.send(update).is_ok())?;
+        requests.send(media::Request::LoadArtwork)?;
+        // The players are only followed until this is dropped.
+        Some(requests)
+    } else {
+        None
+    };
+
     let studio = Studio::new(&settings)?;
     let renderer = Renderer::new(&connection)?;
     let painter = Painter::new(&renderer, studio.colors()?)?;
@@ -253,6 +265,16 @@ pub(crate) fn run_screen(is_locked: bool) -> Result<(), Box<dyn Error>> {
             if let ChannelEvent::Msg(finger) = event {
                 locker.show_finger(finger);
             }
+        })
+        .map_err(|error| error.error)?;
+    handle
+        .insert_source(media_source, |event, _, locker: &mut Locker| match event {
+            ChannelEvent::Msg(media::Update::Players(players)) => {
+                locker.facts.music = Music::find(&players, locker.facts.music.as_ref());
+                locker.panels.show(&locker.facts);
+            }
+            ChannelEvent::Msg(media::Update::Artwork(cover)) => locker.panels.show_cover(cover),
+            ChannelEvent::Closed => {}
         })
         .map_err(|error| error.error)?;
     WaylandSource::new(connection, queue)

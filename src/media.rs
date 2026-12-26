@@ -163,6 +163,8 @@ pub(crate) enum Request {
     Select(String),
     /// Whether the position and the artwork are visible.
     Watch(bool),
+    /// Loads the artwork, even if nobody watches.
+    LoadArtwork,
     /// A player changed, appeared or disappeared.
     Refresh,
 }
@@ -202,6 +204,7 @@ fn run(
     let mut artwork = String::new();
     let mut chosen: Option<String> = None;
     let mut is_watched = false;
+    let mut wants_artwork = false;
     let mut refresh_at = Some(Instant::now());
     loop {
         let request = match refresh_at {
@@ -220,7 +223,7 @@ fn run(
                         }
                     }
                     if let Some(media) = players.current()
-                        && is_watched
+                        && (is_watched || wants_artwork)
                         && media.artwork != artwork
                     {
                         artwork.clone_from(&media.artwork);
@@ -239,6 +242,8 @@ fn run(
         };
         if let Request::Watch(is_visible) = request {
             is_watched = is_visible;
+        } else if request == Request::LoadArtwork {
+            wants_artwork = true;
         } else if let Request::Select(player) = &request {
             chosen = Some(player.clone());
         }
@@ -304,7 +309,7 @@ fn perform(connection: &Connection, players: &Players, request: &Request) -> zbu
             .stream
             .as_ref()
             .map_or(Ok(()), |stream| Ok(stream.toggle_mute()?)),
-        Request::Select(_) | Request::Watch(_) | Request::Refresh => Ok(()),
+        Request::Select(_) | Request::Watch(_) | Request::LoadArtwork | Request::Refresh => Ok(()),
     }
 }
 
