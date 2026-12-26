@@ -1062,14 +1062,16 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.page == 5: Rectangle {
-                    height: ceil(root.sound-styles.length / 3) * 46px + 14px;
+                if root.page == 5: styles := Rectangle {
+                    private property <int> columns: self.width < 600px ? 3 : 5;
+
+                    height: ceil(root.sound-styles.length / self.columns) * 46px + 14px;
                     background: Theme.ink;
 
                     for style[i] in root.sound-styles: ChoiceTile {
-                        x: 12px + mod(i, 3) * (self.width + 6px);
-                        y: 10px + floor(i / 3) * 46px;
-                        width: (parent.width - 36px) / 3;
+                        x: 12px + mod(i, styles.columns) * (self.width + 6px);
+                        y: 10px + floor(i / styles.columns) * 46px;
+                        width: (parent.width - 24px - (styles.columns - 1) * 6px) / styles.columns;
                         height: 40px;
                         text: style;
                         active: i == root.sound-style;

@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Creates the sounds of the lock screen in sounds/. Needs numpy and ffmpeg.
 
-There are six styles, which all go down while the screen locks, and up while it unlocks. Three
+There are nine styles, which all go down while the screen locks, and up while it unlocks. Six
 are short and quiet:
 
 - latch: the small clicks of a door latch
 - notes: soft notes with a faint echo
 - power: a low hum that switches off and on
+- servo: a small motor that turns, and shuts with a clunk
+- glass: glassy chimes in minor
+- pulse: plucks of a muted synth bass
 
 Three are long and loud:
 
@@ -154,6 +157,33 @@ def note(frequency, length, speed, brightness):
 def hum(pitch, cutoff):
   frequency = 55.0 * pitch
   return lowpass(saw(frequency * 0.998) + saw(frequency * 1.003, 1), cutoff, 0.8)
+
+
+def motor(pitch, cutoff):
+  """The whine of a small motor, with the teeth of its gears."""
+  frequency = 92.0 * pitch
+  whine = np.sin(phase(frequency * 6) + 0.9 * np.sin(phase(frequency)))
+  teeth = lowpass(saw(frequency), cutoff, 0.6)
+  return whine * 0.3 + teeth * (0.7 + 0.3 * np.sin(phase(frequency / 4)))
+
+
+def chime(frequency, length, speed):
+  """The tones above the first one are out of tune and end sooner, like those of glass."""
+  time = seconds(length)
+  tone = sum(
+    share * np.sin(2 * np.pi * frequency * ratio * time) * np.exp(-time * speed * faster)
+    for ratio, share, faster in ((1, 1, 1), (2.76, 0.35, 2), (5.4, 0.12, 4))
+  )
+  return fade(tone, 0.002, 0.08)
+
+
+def pluck(frequency, length, brightness, speed):
+  """A synth bass whose filter closes quickly."""
+  time = seconds(length)
+  steady = np.full(len(time), frequency)
+  tone = saw(steady * 0.997) + saw(steady * 1.004, 2) + np.sin(phase(steady / 2))
+  cutoff = 90 + brightness * np.exp(-time * 14)
+  return fade(decay(np.tanh(lowpass(tone, cutoff, 0.45) * 0.9), speed), 0.004, 0.08)
 
 
 class Sound:
@@ -331,6 +361,81 @@ def power_unlock():
   sound.save(0.12, 7, 0.24)
 
 
+def servo_lock():
+  sound = Sound("servo-lock", 1.6)
+  length = LOCK_HIT - 0.12
+  tone = motor(
+    glide([(0, 0.6), (0.15, 1.5), (0.75, 1.35), (1, 0.5)], length),
+    glide([(0, 500), (0.3, 1100), (1, 300)], length),
+  )
+  sound.add(sound.click(2200, 200), 0, 0.4, -0.2)
+  sound.add(fade(tone, 0.05, 0.06), 0.03, 0.13)
+  # A short pause, before the bolt falls into place.
+  sound.add(sound.click(1500, 130), LOCK_HIT, 0.6)
+  sound.add(sound.click(2900), LOCK_HIT + 0.045, 0.3, 0.3)
+  sound.add(thump(130, 50, 0.4, 11), LOCK_HIT, 0.75)
+  sound.save(0.12, 8, 0.4)
+
+
+def servo_unlock():
+  sound = Sound("servo-unlock", 1.2)
+  sound.add(sound.click(1500, 130), 0, 0.5)
+  sound.add(thump(100, 58, 0.25, 16), 0, 0.45)
+  length = UNLOCK_HIT - 0.06
+  tone = motor(
+    glide([(0, 0.5), (0.3, 1.2), (1, 1.9)], length),
+    glide([(0, 300), (1, 1500)], length),
+  )
+  sound.add(fade(tone, 0.05, 0.05), 0.05, 0.12)
+  sound.add(sound.click(2700, 200), UNLOCK_HIT, 0.5, 0.2)
+  sound.add(thump(120, 70, 0.25, 16), UNLOCK_HIT, 0.4)
+  sound.save(0.12, 8, 0.36)
+
+
+def glass_lock():
+  sound = Sound("glass-lock", 2.3)
+  for step, frequency in enumerate((1318.5, 1046.5, 880, 659.3)):
+    at = LOCK_HIT * 0.17 * step
+    sound.add(chime(frequency, 0.9, 7), at, 0.12, (-1) ** step * 0.5)
+  for frequency, side in ((440, -0.3), (523.3, 0.3)):
+    sound.add(chime(frequency, 1.2, 4.5), LOCK_HIT, 0.17, side)
+  sound.add(thump(95, 55, 0.5, 9), LOCK_HIT, 0.5)
+  sound.save(0.3, 4, 0.32)
+
+
+def glass_unlock():
+  sound = Sound("glass-unlock", 1.9)
+  for step, frequency in enumerate((659.3, 880, 1046.5)):
+    at = UNLOCK_HIT * 0.3 * step
+    sound.add(chime(frequency, 0.8, 8), at, 0.12, (-1) ** step * 0.5)
+  for frequency, side in ((880, -0.3), (1318.5, 0.3)):
+    sound.add(chime(frequency, 1.1, 5), UNLOCK_HIT, 0.14, side)
+  sound.add(thump(85, 60, 0.35, 12), UNLOCK_HIT, 0.35)
+  sound.save(0.3, 4, 0.3)
+
+
+def pulse_lock():
+  sound = Sound("pulse-lock", 2.1)
+  for step, frequency in enumerate((110, 110, 98, 87.3)):
+    at = LOCK_HIT * 0.25 * step
+    sound.add(pluck(frequency, 0.3, 1500 - 300 * step, 9), at, 0.3, (-1) ** step * 0.25)
+  sound.add(pluck(55, 0.9, 2200, 4.5), LOCK_HIT, 0.5)
+  for echo, side in ((1, -0.6), (2, 0.6)):
+    at = LOCK_HIT + 0.255 * echo
+    sound.add(pluck(110, 0.3, 700, 9), at, 0.16 / echo, side)
+  sound.save(0.14, 6, 0.38)
+
+
+def pulse_unlock():
+  sound = Sound("pulse-unlock", 1.6)
+  for step, frequency in enumerate((55, 82.4, 98)):
+    at = UNLOCK_HIT / 3 * step
+    sound.add(pluck(frequency, 0.3, 900 + 500 * step, 9), at, 0.3, (-1) ** step * 0.25)
+  for frequency, side in ((110, 0), (164.8, -0.5), (261.6, 0.5)):
+    sound.add(pluck(frequency, 0.8, 2600, 5), UNLOCK_HIT, 0.24, side)
+  sound.save(0.16, 6, 0.34)
+
+
 def neon_lock():
   sound = Sound("neon-lock", 2.9)
   # A minor seventh that sinks by an octave while it gets darker.
@@ -502,6 +607,12 @@ if __name__ == "__main__":
   notes_unlock()
   power_lock()
   power_unlock()
+  servo_lock()
+  servo_unlock()
+  glass_lock()
+  glass_unlock()
+  pulse_lock()
+  pulse_unlock()
   neon_lock()
   neon_unlock()
   hacked_lock()
