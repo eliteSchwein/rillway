@@ -97,11 +97,11 @@ use crate::{
     center::{self, Direction, PowerAction},
     center_ui::{self, CenterView, Event as CenterEvent},
     clipboard::{self, ClipboardEvent, Content, Copies},
-    clock_font,
     color_picker::{self, ColorEvent, Picture as ScreenPicture},
     config::{self, Colors, Config, Element, Settings},
     controls, dashboard, file_dialog,
     focus::FocusView,
+    fonts,
     grid::GridKey,
     guard,
     hyprland::{self, State},
@@ -508,7 +508,7 @@ impl Ui {
 
     fn new_bar(&self) -> Result<BarUi, Box<dyn Error>> {
         let bar = TopBar::new()?;
-        clock_font::apply(&bar.global::<Theme>());
+        fonts::apply_clocks(&bar.global::<Theme>());
         let arrangement = Arrangement::connect(&bar);
         let window = UiWindow::new(&bar, &self.windows)?;
         Ok(BarUi {
@@ -710,7 +710,7 @@ impl Ui {
 
     fn new_dashboard(&self, look: &Look) -> Result<(DashboardWindow, UiWindow), Box<dyn Error>> {
         let dashboard = DashboardWindow::new()?;
-        clock_font::apply(&dashboard.global::<Theme>());
+        fonts::apply_clocks(&dashboard.global::<Theme>());
         let window = UiWindow::new(&dashboard, &self.windows)?;
         look.apply(&dashboard.global::<Theme>());
         Ok((dashboard, window))
@@ -812,6 +812,7 @@ impl Ui {
         settings.on_set_contrast(on(events, SettingsEvent::Contrast));
         settings.on_set_scheme(on(events, move |i| SettingsEvent::Scheme(index(i))));
         settings.on_toggle_template(on(events, move |i| SettingsEvent::Template(index(i))));
+        settings.on_set_font(on(events, move |i| SettingsEvent::Font(index(i))));
         settings.on_set_glitch(on(events, SettingsEvent::Glitch));
         settings.on_set_duration(on(events, SettingsEvent::Duration));
         settings.on_select_screen(on(events, move |i| SettingsEvent::Screen(index(i))));
@@ -3289,6 +3290,8 @@ impl Panel {
             wallpaper,
             theme,
             bar: bar_settings,
+            // Applied together with the colors.
+            font: _,
             dashboard: _,
             tray,
             notifications,
@@ -3509,6 +3512,7 @@ impl Panel {
             .collect();
         monitors.sort();
         self.settings.set_monitors(monitors);
+        self.settings.set_fonts(fonts::installed());
         self.settings.show(&self.ui.settings, &self.config);
         let image = self.shown_wallpapers.main_image();
         if self.shown_picture.as_deref() != image {
@@ -3545,7 +3549,8 @@ impl Panel {
             (Colors::Wallpaper, Some(scheme)) => Look::from_scheme(scheme),
             _ => None,
         }
-        .unwrap_or_else(|| self.default_look.clone());
+        .unwrap_or_else(|| self.default_look.clone())
+        .with_font(fonts::find(&self.config.settings().font.family));
         if look != self.look {
             self.ui.apply_look(&look);
             for bar in &self.bars {
@@ -4875,7 +4880,7 @@ delegate_noop!(Panel: HyprlandToplevelExportManagerV1);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CenterMenu, Overlay};
+    use crate::{CenterMenu, FontTile, Overlay};
 
     const BAR: BarId = BarId(7);
     use crate::{DesktopCell, hyprland::WindowInfo, system::Wifi};
@@ -5527,8 +5532,17 @@ mod tests {
         assert_eq!(clicked(400.0, 320.0), event(SettingsEvent::Scheme(0)));
         assert_eq!(clicked(940.0, 412.0), event(SettingsEvent::Scheme(8)));
         open(4);
-        assert_eq!(clicked(400.0, 113.0), event(SettingsEvent::Matugen(false)));
+        ui.settings
+            .set_fonts(ModelRc::from(["A", "B", "C", "D"].map(|name| FontTile {
+                index: 7,
+                name: name.into(),
+                active: false,
+            })));
+        render(window, width, height);
+        assert_eq!(clicked(400.0, 220.0), event(SettingsEvent::Font(7)));
         open(5);
+        assert_eq!(clicked(400.0, 113.0), event(SettingsEvent::Matugen(false)));
+        open(6);
         // Only the second click counts.
         assert_eq!(clicked(970.0, 225.0), []);
         assert_eq!(clicked(970.0, 225.0), event(SettingsEvent::Reset));

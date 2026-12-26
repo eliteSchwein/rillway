@@ -18,6 +18,13 @@ export struct SchemeTile {
     colors: [color],
 }
 
+export struct FontTile {
+    // The position among all fonts.
+    index: int,
+    name: string,
+    active: bool,
+}
+
 export struct TemplateRow {
     name: string,
     active: bool,
@@ -296,6 +303,51 @@ component SchemeChoice inherits Rectangle {
     }
 }
 
+// Shows a font with its own name.
+component FontChoice inherits Rectangle {
+    in property <FontTile> tile;
+    callback clicked;
+
+    private property <float> w: self.width / 1px - 1;
+    private property <string> outline: "M 0 0 L " + root.w + " 0 L " + root.w + " 29 L " + (root.w - 10) + " 39 L 0 39 Z";
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: root.w;
+        viewbox-height: 39;
+        commands: root.outline;
+        fill: root.tile.active ? Theme.cyan.mix(Theme.ink, 14%) : Theme.ink;
+        stroke: root.tile.active ? Theme.cyan : Theme.outline;
+        stroke-width: 1px;
+        animate fill { duration: Theme.hover-time; }
+    }
+
+    sweep := Sweep {
+        lit: touch.has-hover;
+        outline: root.outline;
+    }
+
+    BarText {
+        x: 12px + sweep.shift;
+        width: parent.width - 24px - sweep.shift;
+        height: 100%;
+        text: root.tile.name;
+        font-family: root.tile.name;
+        overflow: elide;
+        color: touch.has-hover ? Theme.ink : root.tile.active ? Theme.cyan : Theme.text;
+        font-size: 16px;
+        animate color { duration: Theme.hover-time; }
+    }
+
+    touch := ClickArea {
+        accessible-role: radio-button;
+        accessible-label: root.tile.name;
+        accessible-checked: root.tile.active;
+        clicked => { root.clicked(); }
+    }
+}
+
 component Search inherits Rectangle {
     in property <string> text;
     in property <bool> compact;
@@ -369,6 +421,11 @@ export component SettingsWindow inherits Window {
     in property <string> contrast-text;
     in property <string> scheme-name;
     in property <[SchemeTile]> schemes;
+    in property <string> font-name;
+    // Whether it is installed.
+    in property <bool> has-font: true;
+    // Only those that match the search.
+    in property <[FontTile]> fonts;
     in property <[TemplateRow]> templates;
     in property <string> problem;
     in property <bool> glitch;
@@ -405,6 +462,7 @@ export component SettingsWindow inherits Window {
     callback set-wallpaper-colors(bool);
     callback set-contrast(float);
     callback set-scheme(int);
+    callback set-font(int);
     callback toggle-template(int);
     callback set-glitch(bool);
     callback set-duration(float);
@@ -436,6 +494,7 @@ export component SettingsWindow inherits Window {
         "M 1 3 L 13 3 L 13 11 L 1 11 Z M 1 6 L 13 6 M 5 3 L 4 6 M 10 3 L 9 6",
         "M 1 2 L 13 2 L 13 10 L 1 10 Z M 4 13 L 10 13 M 3.5 7.5 L 5 7.5 L 6.5 4 L 8 8 L 9 6 L 10.5 6",
         "M 7 1 L 11 6.5 A 4.6 4.6 0 1 1 3 6.5 Z M 7 11 A 2.4 2.4 0 0 0 9.2 8.6",
+        "M 1.5 12.5 L 6 1.5 L 8 1.5 L 12.5 12.5 M 3.3 8.5 L 10.7 8.5",
         "M 1.5 1.5 L 6 1.5 L 6 6 L 1.5 6 Z M 8 1.5 L 12.5 1.5 L 12.5 6 L 8 6 Z M 1.5 8 L 6 8 L 6 12.5 L 1.5 12.5 Z M 8 8 L 12.5 8 L 12.5 12.5 L 8 12.5 Z",
         "M 2.5 1 L 8.5 1 L 11.5 4 L 11.5 13 L 2.5 13 Z M 8.5 1 L 8.5 4 L 11.5 4 M 5 7 L 9 7 M 5 10 L 9 10",
     ];
@@ -792,22 +851,51 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if (root.page == 3 || root.page == 4) && root.problem != "": SettingRow {
+                if root.page == 4: SettingRow {
+                    text: root.font-name;
+                    details: root.has-font ? "Type to search for another one" : "Not installed, so Rillway Tech is used";
+                    details-color: root.has-font ? Theme.text-muted : Theme.yellow;
+                }
+
+                if root.page == 4: grid := Rectangle {
+                    private property <int> columns: self.width < 480px ? 2 : 3;
+                    private property <length> tile-width: (self.width - 24px - (self.columns - 1) * 6px) / self.columns;
+
+                    height: ceil(root.fonts.length / self.columns) * 46px + 18px;
+                    background: Theme.ink;
+
+                    for tile[i] in root.fonts: Rectangle {
+                        x: 12px + mod(i, grid.columns) * (grid.tile-width + 6px);
+                        y: 12px + floor(i / grid.columns) * 46px;
+                        width: grid.tile-width;
+                        height: 40px;
+
+                        // Loading hundreds of fonts at once would take long.
+                        if grid.y + self.y + list.content-y > -46px && grid.y + self.y + list.content-y < list.height: FontChoice {
+                            width: 100%;
+                            height: 100%;
+                            tile: tile;
+                            clicked => { root.set-font(tile.index); }
+                        }
+                    }
+                }
+
+                if (root.page == 3 || root.page == 5) && root.problem != "": SettingRow {
                     text: "The colors could not be changed";
                     details: root.problem;
                     details-color: Theme.yellow;
                 }
 
-                if root.page == 4: ToggleRow {
+                if root.page == 5: ToggleRow {
                     text: "Color apps like the wallpaper";
                     details: "Uses matugen";
                     checked: root.matugen;
                     toggled => { root.set-matugen(!root.matugen); }
                 }
 
-                if root.page == 4: Heading { text: "APPS"; height: 34px; }
+                if root.page == 5: Heading { text: "APPS"; height: 34px; }
 
-                for template[i] in root.page == 4 ? root.templates : []: ToggleRow {
+                for template[i] in root.page == 5 ? root.templates : []: ToggleRow {
                     height: 46px;
                     text: template.name;
                     details: template.available ? "" : "Not found on this computer";
@@ -816,7 +904,7 @@ export component SettingsWindow inherits Window {
                     toggled => { root.toggle-template(i); }
                 }
 
-                if root.page == 5: SettingRow {
+                if root.page == 6: SettingRow {
                     text: "deploy.cfg";
                     details: root.deployed-path;
 
@@ -828,7 +916,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.page == 5: SettingRow {
+                if root.page == 6: SettingRow {
                     text: "user.cfg";
                     details: root.changed-path;
 
@@ -840,7 +928,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.page == 5: SettingRow {
+                if root.page == 6: SettingRow {
                     text: "Reset";
                     details: "Returns to deploy.cfg, but keeps the wallpaper";
 
@@ -855,7 +943,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.page == 5: SettingRow {
+                if root.page == 6: SettingRow {
                     text: "Version";
 
                     BarText {

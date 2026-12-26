@@ -13,12 +13,14 @@ export global Theme {
     in-out property <color> surface: #16080a;
     in-out property <color> ink: #0b0405;
     out property <duration> hover-time: 180ms;
+    // Of everything except for the clocks.
+    in-out property <string> font: "Rillway Tech";
     // Whether the font for clocks is installed.
     in-out property <bool> lcd-clocks;
 }
 
 export component BarText inherits Text {
-    font-family: "Rillway Tech";
+    font-family: Theme.font;
     font-weight: 700;
     vertical-alignment: center;
 }
@@ -44,7 +46,7 @@ export component ClockText inherits Rectangle {
         text: root.text;
         color: root.tint;
         // The digits of the second one are equally wide, but its colon would be, too.
-        font-family: !Theme.lcd-clocks ? "Rillway Tech" : root.text == ":" ? "Digital-7" : "Digital-7 Mono";
+        font-family: !Theme.lcd-clocks ? Theme.font : root.text == ":" ? "Digital-7" : "Digital-7 Mono";
         font-size: root.font-size;
         // Its lines would be too thin for the bar.
         font-weight: Theme.lcd-clocks && root.size > 24px ? 400 : 700;

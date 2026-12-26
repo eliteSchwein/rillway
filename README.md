@@ -151,6 +151,10 @@ Click the usage lines or run `rillway system` to see how busy the computer is:
 
 The histories cover the last 61 seconds and are always recorded. Everything else is only measured while the window is open or a dashboard is shown.
 
+## Font
+
+The page `Font` in the settings lists the installed fonts, and typing filters them. The choice applies to everything except for the clocks, which use Digital-7 if it is installed. New fonts appear after a restart of Rillway.
+
 ## Dashboard
 
 The page `Dashboard` in the settings turns a whole screen into a system monitor, for example a small one that is otherwise unused. It shows what the system window does, with the time, the date and what is playing at the top. It lies between the wallpaper and the windows, takes no clicks, and leaves room for the bar if there is one. The contents grow with the screen.
@@ -278,6 +282,6 @@ SLINT_BACKEND=winit-skia-opengl cargo run --locked -- --preview
 
 ## Font
 
-The interface uses a bolder and slightly larger version of [Share Tech](https://fonts.google.com/specimen/Share+Tech) by Carrois, bundled in `ui/fonts` under the [SIL Open Font License](ui/fonts/OFL.txt). It is called Rillway Tech, because the license reserves the original name. Letters that it lacks, such as Cyrillic ones, come from the fonts of the system.
+The interface uses a bolder and slightly larger version of [Share Tech](https://fonts.google.com/specimen/Share+Tech) by Carrois, bundled in `ui/fonts` under the [SIL Open Font License](ui/fonts/OFL.txt). It is called Rillway Tech, because the license reserves the original name. The settings can replace it with any installed font. Letters that it lacks, such as Cyrillic ones, come from the fonts of the system.
 
 The clocks of the bar, the dashboard and the lock screen use [Digital-7](http://www.styleseven.com) by Sizenko Alexander if `digital-7.ttf` and `digital-7 (mono).ttf` are installed. It is only free for personal use, so it is not bundled.

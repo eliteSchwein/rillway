@@ -6,7 +6,7 @@ use slint::{Color, ModelRc, SharedString};
 use toml_edit::{Array, Item, Table, value};
 
 use crate::{
-    BarRow, SchemeTile, SettingsPage, SettingsWindow, TemplateRow,
+    BarRow, FontTile, SchemeTile, SettingsPage, SettingsWindow, TemplateRow,
     config::{self, Colors, Config, Element, Mode, Settings, Transition},
     launcher::Key,
     models,
@@ -17,7 +17,7 @@ use crate::{
 /// The size at first, if the monitor is large enough.
 pub(crate) const SIZE: (u32, u32) = (1040, 640);
 /// Below it, the settings would no longer fit next to their names.
-pub(crate) const MIN_SIZE: (u32, u32) = (580, 440);
+pub(crate) const MIN_SIZE: (u32, u32) = (580, 496);
 struct Page {
     title: &'static str,
     details: &'static str,
@@ -26,7 +26,7 @@ struct Page {
 }
 
 /// In the order of their contents in `settings.slint`.
-const PAGES: [Page; 6] = [
+const PAGES: [Page; 7] = [
     Page {
         title: "Wallpaper",
         details: "Image, folder, animation",
@@ -68,6 +68,11 @@ const PAGES: [Page; 6] = [
         ],
     },
     Page {
+        title: "Font",
+        details: "Everything but the clocks",
+        settings: &["Typeface"],
+    },
+    Page {
         title: "Apps",
         details: "Which ones matugen colors",
         settings: &[
@@ -88,6 +93,9 @@ const PAGES: [Page; 6] = [
         settings: &["deploy.cfg", "user.cfg", "Reset", "Version"],
     },
 ];
+
+/// The position of the page with the fonts, whose names can be searched, too.
+const FONTS: usize = 4;
 
 impl Page {
     /// Which settings contain the text, or `None` if there is nothing. It has to be in lower case.
@@ -120,6 +128,7 @@ pub(crate) enum SettingsEvent {
     Duration(f32),
     /// Contain the position in the list.
     Scheme(usize),
+    Font(usize),
     Template(usize),
     Glitch(bool),
     /// Which bars to change: 0 for all, or a monitor.
@@ -152,6 +161,8 @@ pub(crate) struct SettingsView {
     monitors: Vec<String>,
     /// The position of the one whose bar is changed.
     screen: Option<usize>,
+    /// The families to choose from.
+    fonts: &'static [String],
     previews: HashMap<&'static str, Preview>,
     /// Why the colors could not be changed.
     problem: String,
@@ -171,7 +182,39 @@ impl SettingsView {
         PAGES
             .iter()
             .enumerate()
-            .filter_map(|(index, page)| Some((index, page.find(&text)?)))
+            .filter_map(|(index, page)| {
+                let details = page.find(&text).or_else(|| {
+                    let fonts = self.found_fonts().len();
+                    let is_found = index == FONTS && fonts > 0;
+                    is_found
+                        .then(|| format!("{fonts} {}", if fonts == 1 { "font" } else { "fonts" }))
+                })?;
+                Some((index, details))
+            })
+            .collect()
+    }
+
+    /// The positions of the fonts whose name contains the search.
+    fn found_fonts(&self) -> Vec<usize> {
+        let text = self.query.trim().to_lowercase();
+        (0..self.fonts.len())
+            .filter(|index| self.fonts[*index].to_lowercase().contains(&text))
+            .collect()
+    }
+
+    /// All of them if the search was for something else.
+    fn font_tiles(&self, family: &str) -> Vec<FontTile> {
+        let mut shown = self.found_fonts();
+        if shown.is_empty() {
+            shown = (0..self.fonts.len()).collect();
+        }
+        shown
+            .into_iter()
+            .map(|index| FontTile {
+                index: index as i32,
+                name: self.fonts[index].as_str().into(),
+                active: self.fonts[index] == family,
+            })
             .collect()
     }
 
@@ -191,6 +234,8 @@ impl SettingsView {
             Key::Move(rows) => current.unwrap_or(0).saturating_add_signed(*rows).min(last),
             Key::First => 0,
             Key::Last => last,
+            // The names of fonts can also contain what is on other pages.
+            _ if self.page == FONTS && current.is_some() => return,
             _ if self.query != query && !self.query.is_empty() => 0,
             _ => return,
         };
@@ -209,6 +254,10 @@ impl SettingsView {
             self.screen = None;
             self.monitors = monitors;
         }
+    }
+
+    pub(crate) fn set_fonts(&mut self, fonts: &'static [String]) {
+        self.fonts = fonts;
     }
 
     fn monitor(&self) -> Option<&str> {
@@ -326,6 +375,12 @@ impl SettingsView {
                 };
                 (&["theme", "scheme"], value(*scheme))
             }
+            SettingsEvent::Font(index) => {
+                let Some(family) = self.fonts.get(index) else {
+                    return Vec::new();
+                };
+                (&["font", "family"], value(family))
+            }
             SettingsEvent::Template(index) => match TEMPLATES.get(index) {
                 Some(template) => (
                     &["theme", "templates"],
@@ -403,6 +458,7 @@ impl SettingsView {
                     (&["dashboard"], None),
                     (&["tray"], None),
                     (&["theme"], None),
+                    (&["font"], None),
                     (&["notifications"], None),
                     (&["wallpaper", "folder"], None),
                     (&["wallpaper", "transition"], None),
@@ -457,6 +513,12 @@ impl SettingsView {
             })
             .collect::<Vec<_>>();
         window.set_schemes(ModelRc::from(schemes.as_slice()));
+
+        let family = &settings.font.family;
+        window.set_font_name(family.as_str().into());
+        window.set_has_font(self.fonts.contains(family));
+        let fonts = self.font_tiles(family);
+        window.set_fonts(models::update(window.get_fonts(), fonts));
 
         let mut rows: Vec<TemplateRow> = TEMPLATES
             .iter()
@@ -587,6 +649,8 @@ fn toggle(names: &[String], name: &str) -> Array {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
 
     fn change(event: SettingsEvent) -> (String, String) {
@@ -632,12 +696,53 @@ mod tests {
     }
 
     #[test]
+    fn search_finds_fonts() {
+        static NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
+            ["Rillway Tech", "Fira Code", "Glitch Mono"]
+                .map(String::from)
+                .into()
+        });
+        let mut view = SettingsView::default();
+        view.set_fonts(&NAMES);
+        let names = |view: &SettingsView| -> Vec<String> {
+            let tiles = view.font_tiles("Fira Code");
+            assert!(
+                tiles
+                    .iter()
+                    .all(|tile| tile.active == (tile.name == "Fira Code"))
+            );
+            tiles.iter().map(|tile| tile.name.to_string()).collect()
+        };
+        assert_eq!(names(&view), *NAMES);
+        view.search(&Key::Text("fira".into()));
+        assert_eq!(view.matches(), [(FONTS, "1 font".to_owned())]);
+        assert_eq!(view.page, FONTS);
+        assert_eq!(names(&view), ["Fira Code"]);
+        // The position is the one among all fonts.
+        assert_eq!(view.font_tiles("")[0].index, 1);
+        view.end_search();
+        // Also found on another page, but this one stays.
+        view.search(&Key::Text("glitch".into()));
+        assert_eq!(view.matches().len(), 2);
+        assert_eq!(view.page, FONTS);
+        view.search(&Key::Text("x".into()));
+        assert_eq!(names(&view), *NAMES, "nothing was found");
+
+        let settings = Settings::default();
+        let changes = view.handle(SettingsEvent::Font(2), &settings);
+        assert_eq!(changes[0].0, ["font", "family"]);
+        let family = changes[0].1.as_ref().and_then(Item::as_str);
+        assert_eq!(family, Some("Glitch Mono"));
+        assert!(view.handle(SettingsEvent::Font(3), &settings).is_empty());
+    }
+
+    #[test]
     fn search_finds_settings_and_moves_through_them() {
         let mut view = SettingsView::default();
         let pages = |view: &SettingsView| -> Vec<usize> {
             view.matches().iter().map(|(page, _)| *page).collect()
         };
-        assert_eq!(pages(&view), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(pages(&view), [0, 1, 2, 3, 4, 5, 6]);
         view.search(&Key::Text(" ".into()));
         assert!(!view.end_search());
         view.search(&Key::Text("MODE".into()));
@@ -654,7 +759,7 @@ mod tests {
         assert_eq!(view.page, 4);
         view.search(&Key::Last);
         view.search(&Key::Move(1));
-        assert_eq!(view.page, 5);
+        assert_eq!(view.page, 6);
         // The search ends, but not the page that was found.
         view.search(&Key::Text("wall".into()));
         view.search(&Key::Launch);

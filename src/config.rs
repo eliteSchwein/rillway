@@ -21,6 +21,7 @@ const HEADER: &str = "# Written by Rillway. These settings take precedence over 
 pub(crate) struct Settings {
     pub(crate) wallpaper: Wallpaper,
     pub(crate) theme: Theme,
+    pub(crate) font: Font,
     pub(crate) bar: Bar,
     pub(crate) dashboard: Dashboard,
     pub(crate) tray: Tray,
@@ -117,6 +118,21 @@ impl Transition {
         match self {
             Self::Glitch => "glitch",
             Self::None => "none",
+        }
+    }
+}
+
+/// The font of Rillway itself, except for the clocks.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, rename_all = "kebab-case")]
+pub(crate) struct Font {
+    pub(crate) family: String,
+}
+
+impl Default for Font {
+    fn default() -> Self {
+        Self {
+            family: crate::fonts::BUILT_IN.into(),
         }
     }
 }
