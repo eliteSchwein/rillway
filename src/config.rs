@@ -175,19 +175,21 @@ pub(crate) enum SoundStyle {
     Servo,
     Glass,
     Pulse,
+    Hologram,
     Neon,
     Hacked,
     Street,
 }
 
 impl SoundStyle {
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::Latch,
         Self::Notes,
         Self::Power,
         Self::Servo,
         Self::Glass,
         Self::Pulse,
+        Self::Hologram,
         Self::Neon,
         Self::Hacked,
         Self::Street,
@@ -201,6 +203,7 @@ impl SoundStyle {
             Self::Servo => "servo",
             Self::Glass => "glass",
             Self::Pulse => "pulse",
+            Self::Hologram => "hologram",
             Self::Neon => "neon",
             Self::Hacked => "hacked",
             Self::Street => "street",

@@ -769,7 +769,7 @@ mod tests {
             ),
             (SettingsEvent::LockSounds(false), "lock.sounds", "false"),
             (
-                SettingsEvent::SoundStyle(8),
+                SettingsEvent::SoundStyle(9),
                 "lock.sound-style",
                 "\"street\"",
             ),

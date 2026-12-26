@@ -37,6 +37,10 @@ impl Sound {
             (SoundStyle::Glass, Self::Unlock) => include_bytes!("../sounds/glass-unlock.flac"),
             (SoundStyle::Pulse, Self::Lock) => include_bytes!("../sounds/pulse-lock.flac"),
             (SoundStyle::Pulse, Self::Unlock) => include_bytes!("../sounds/pulse-unlock.flac"),
+            (SoundStyle::Hologram, Self::Lock) => include_bytes!("../sounds/hologram-lock.flac"),
+            (SoundStyle::Hologram, Self::Unlock) => {
+                include_bytes!("../sounds/hologram-unlock.flac")
+            }
             (SoundStyle::Neon, Self::Lock) => include_bytes!("../sounds/neon-lock.flac"),
             (SoundStyle::Neon, Self::Unlock) => include_bytes!("../sounds/neon-unlock.flac"),
             (SoundStyle::Hacked, Self::Lock) => include_bytes!("../sounds/hacked-lock.flac"),

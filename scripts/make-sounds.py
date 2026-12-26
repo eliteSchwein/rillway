@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Creates the sounds of the lock screen in sounds/. Needs numpy and ffmpeg.
 
-There are nine styles, which all go down while the screen locks, and up while it unlocks. Six
+There are ten styles, which all go down while the screen locks, and up while it unlocks. Seven
 are short and quiet:
 
 - latch: the small clicks of a door latch
@@ -10,6 +10,7 @@ are short and quiet:
 - servo: a small motor that turns, and shuts with a clunk
 - glass: glassy chimes in minor
 - pulse: plucks of a muted synth bass
+- hologram: a shimmering projection that collapses, and powers up
 
 Three are long and loud:
 
@@ -184,6 +185,27 @@ def pluck(frequency, length, brightness, speed):
   tone = saw(steady * 0.997) + saw(steady * 1.004, 2) + np.sin(phase(steady / 2))
   cutoff = 90 + brightness * np.exp(-time * 14)
   return fade(decay(np.tanh(lowpass(tone, cutoff, 0.45) * 0.9), speed), 0.004, 0.08)
+
+
+def shimmer(pitch, detune):
+  """The light of a hologram: an airy chord that swims, with the buzz of its scan lines."""
+  time = np.arange(len(pitch)) / RATE
+  tone = np.zeros(len(pitch))
+  for index, (frequency, share) in enumerate(((220, 0.7), (330, 0.6), (523.3, 0.45), (987.8, 0.2))):
+    swim = 1 + 0.003 * np.sin(2 * np.pi * (3.1 + index) * time + index)
+    angle = phase(frequency * detune * pitch * swim)
+    tone += share * np.sin(angle + 0.5 * np.sin(2 * angle))
+  return tone * (0.8 + 0.2 * np.sin(2 * np.pi * 55 * time))
+
+
+def flicker(gaps, length):
+  """Dims the light in the gaps, given as (start, end) in seconds."""
+  time = seconds(length)
+  light = np.ones(len(time))
+  for start, end in gaps:
+    light[(time >= start) & (time < end)] = 0.08
+  # Hard edges would click.
+  return np.convolve(light, np.hanning(240) / np.hanning(240).sum(), "same")
 
 
 class Sound:
@@ -436,6 +458,45 @@ def pulse_unlock():
   sound.save(0.16, 6, 0.34)
 
 
+def hologram_lock():
+  sound = Sound("hologram-lock", 1.9)
+  length = LOCK_HIT
+  # Sinks slowly at first, and then collapses.
+  pitch = glide([(0, 1), (0.45, 0.94), (0.8, 0.62), (1, 0.16)], length)
+  light = flicker(((0.2, 0.235), (0.42, 0.45), (0.48, 0.53), (0.7, 0.72), (0.75, 0.79)), length)
+  for detune, side in ((0.996, -0.7), (1.004, 0.7)):
+    sound.add(fade(shimmer(pitch, detune) * light, 0.06, 0.03), 0, 0.13, side)
+  # The picture shrinks to a line.
+  line = glide([(0, 3200), (1, 160)], 0.22)
+  sound.add(fade(np.sin(phase(line)), 0.08, 0.01), LOCK_HIT - 0.22, 0.07)
+  sound.add(sound.click(2000, 160), LOCK_HIT, 0.35)
+  sound.add(thump(140, 46, 0.5, 9), LOCK_HIT, 0.7)
+  # The last light fades.
+  rest = seconds(0.5)
+  sound.add(shimmer(np.full(len(rest), 0.5), 1) * np.exp(-rest * 11), LOCK_HIT, 0.07)
+  sound.save(0.2, 5, 0.36)
+
+
+def hologram_unlock():
+  sound = Sound("hologram-unlock", 1.8)
+  sound.add(sound.click(2000, 160), 0, 0.4)
+  sound.add(thump(80, 52, 0.3, 13), 0, 0.4)
+  # Goes on after the picture is there, and fades away.
+  length = UNLOCK_HIT + 0.75
+  hit = UNLOCK_HIT / length
+  pitch = glide([(0, 0.25), (hit * 0.6, 0.75), (hit, 1), (1, 1)], length)
+  light = flicker(((0.09, 0.14), (0.18, 0.25), (0.3, 0.33), (0.42, 0.44)), length)
+  strength = ramp([(0, 0.35), (hit, 1), (1, 0.25)], length)
+  for detune, side in ((0.996, -0.7), (1.004, 0.7)):
+    tone = shimmer(pitch, detune) * light * strength
+    sound.add(fade(tone, 0.03, 0.6), 0, 0.13, side)
+  line = glide([(0, 200), (1, 2600)], 0.25)
+  sound.add(fade(np.sin(phase(line)), 0.12, 0.02), UNLOCK_HIT - 0.25, 0.05)
+  sound.add(chime(1318.5, 0.8, 7), UNLOCK_HIT, 0.1)
+  sound.add(thump(100, 60, 0.35, 12), UNLOCK_HIT, 0.4)
+  sound.save(0.22, 5, 0.32)
+
+
 def neon_lock():
   sound = Sound("neon-lock", 2.9)
   # A minor seventh that sinks by an octave while it gets darker.
@@ -613,6 +674,8 @@ if __name__ == "__main__":
   glass_unlock()
   pulse_lock()
   pulse_unlock()
+  hologram_lock()
+  hologram_unlock()
   neon_lock()
   neon_unlock()
   hacked_lock()
