@@ -4716,6 +4716,24 @@ mod tests {
     }
 
     #[test]
+    fn control_center_leads_to_settings_and_wallpapers() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
+        let window = &ui.center_window.window;
+        let (width, height) = center_ui::SIZE;
+        render(window, width, height);
+        for x in [79.0, 150.0] {
+            click(window, width as f32 - x, 15.0);
+        }
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [SETTINGS, WALLPAPERS].map(UiEvent::SwitchTo)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn launcher_rows_can_be_pointed_at_clicked_and_scrolled() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         let (sender, events) = mpsc::channel();

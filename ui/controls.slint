@@ -1,4 +1,4 @@
-import { BarText, ClickArea, Theme } from "common.slint";
+import { BarText, ClickArea, Icon, Theme } from "common.slint";
 
 // How all buttons in the windows react to the pointer: red sweeps in from the left. Their
 // text turns dark meanwhile, and moves aside by `shift` if it starts at the left.
@@ -29,7 +29,9 @@ export component Sweep inherits Rectangle {
 }
 
 export component SlantedButton inherits Rectangle {
+    // Only read out if there is an icon, which is shown instead.
     in property <string> text;
+    in property <string> icon;
     in property <bool> enabled: true;
     callback clicked;
 
@@ -37,7 +39,7 @@ export component SlantedButton inherits Rectangle {
     private property <float> w: self.width / 1px - 1;
     private property <string> outline: "M 9 0 L " + root.w + " 0 L " + (root.w - 9) + " 21 L 0 21 Z";
 
-    width: label.preferred-width + 28px;
+    width: root.icon != "" ? 42px : label.preferred-width + 28px;
     height: 22px;
     opacity: root.enabled ? 1 : 0.35;
 
@@ -62,11 +64,19 @@ export component SlantedButton inherits Rectangle {
         width: parent.width - 20px;
         horizontal-alignment: center;
         overflow: elide;
-        text: root.text;
+        text: root.icon != "" ? "" : root.text;
         color: root.hovered ? Theme.ink : Theme.text;
         animate color { duration: Theme.hover-time; }
         font-size: 13px;
         letter-spacing: 1px;
+    }
+
+    if root.icon != "": Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        commands: root.icon;
+        stroke: root.hovered ? Theme.ink : Theme.text;
+        animate stroke { duration: Theme.hover-time; }
     }
 
     touch := ClickArea {
