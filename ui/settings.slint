@@ -225,8 +225,6 @@ component SliderRow inherits SettingRow {
     in property <string> value-text;
     callback moved(float);
 
-    @children
-
     SlantedSlider {
         width: 180px;
         value: root.value;
@@ -469,6 +467,11 @@ export component SettingsWindow inherits Window {
     in property <bool> window-pictures;
     in property <bool> fingerprint;
     in property <bool> lock-before-sleep;
+    in property <bool> lock-sounds;
+    in property <[string]> sound-styles;
+    in property <int> sound-style;
+    // Whether there is anything to hear.
+    in property <bool> can-play-sounds;
     in property <float> lock-volume;
     in property <string> lock-volume-text;
     // Why there was no dialog to choose files.
@@ -517,6 +520,8 @@ export component SettingsWindow inherits Window {
     callback set-window-pictures(bool);
     callback set-fingerprint(bool);
     callback set-lock-before-sleep(bool);
+    callback set-lock-sounds(bool);
+    callback set-sound-style(int);
     callback set-lock-volume(float);
     callback play-lock-sounds;
     callback reset;
@@ -1029,18 +1034,37 @@ export component SettingsWindow inherits Window {
                     toggled => { root.set-lock-before-sleep(!root.lock-before-sleep); }
                 }
 
-                if root.page == 5: SliderRow {
-                    text: "Sound";
-                    details: "Lock and unlock";
-                    value: root.lock-volume;
-                    value-text: root.lock-volume-text;
-                    moved(value) => { root.set-lock-volume(value); }
+                if root.page == 5: Heading { text: "SOUND"; height: 34px; }
+
+                if root.page == 5: ToggleRow {
+                    text: "Lock and unlock";
+                    details: root.lock-sounds ? "Can be heard" : "Muted";
+                    checked: root.lock-sounds;
+                    toggled => { root.set-lock-sounds(!root.lock-sounds); }
+                }
+
+                if root.page == 5: SettingRow {
+                    text: "Style";
+
+                    SlantedTabs {
+                        width: 240px;
+                        tabs: root.sound-styles;
+                        current: root.sound-style;
+                        selected(i) => { root.set-sound-style(i); }
+                    }
 
                     SlantedButton {
                         text: "PLAY";
-                        enabled: root.lock-volume > 0;
+                        enabled: root.can-play-sounds;
                         clicked => { root.play-lock-sounds(); }
                     }
+                }
+
+                if root.page == 5: SliderRow {
+                    text: "Volume";
+                    value: root.lock-volume;
+                    value-text: root.lock-volume-text;
+                    moved(value) => { root.set-lock-volume(value); }
                 }
 
                 if (root.page == 3 || root.page == 6) && root.problem != "": SettingRow {

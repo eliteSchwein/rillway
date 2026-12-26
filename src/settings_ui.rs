@@ -8,11 +8,12 @@ use toml_edit::{Array, Item, Table, value};
 use crate::{
     BarRow, FontTile, SchemeTile, SettingsPage, SettingsWindow, TemplateRow,
     avatar::Avatar,
-    config::{self, Colors, Config, Element, Mode, Settings, Transition},
+    config::{self, Colors, Config, Element, Mode, Settings, SoundStyle, Transition},
     fonts,
     launcher::Key,
     models,
     palette::Rgb,
+    sounds,
     theme::{self, Preview, TEMPLATES},
 };
 
@@ -83,7 +84,9 @@ const PAGES: [Page; 8] = [
             "Window contents",
             "Fingerprint",
             "Sleep",
-            "Sound volume",
+            "Sound",
+            "Mute",
+            "Volume",
         ],
     },
     Page {
@@ -152,6 +155,9 @@ pub(crate) enum SettingsEvent {
     WindowPictures(bool),
     Fingerprint(bool),
     LockBeforeSleep(bool),
+    LockSounds(bool),
+    /// Contains the position in `SoundStyle::ALL`.
+    SoundStyle(usize),
     LockVolume(f32),
     /// Which bars to change: 0 for all, or a monitor.
     Screen(usize),
@@ -442,6 +448,13 @@ impl SettingsView {
             SettingsEvent::WindowPictures(is_on) => (&["lock", "window-pictures"], value(is_on)),
             SettingsEvent::Fingerprint(is_on) => (&["lock", "fingerprint"], value(is_on)),
             SettingsEvent::LockBeforeSleep(is_on) => (&["lock", "before-sleep"], value(is_on)),
+            SettingsEvent::LockSounds(is_on) => (&["lock", "sounds"], value(is_on)),
+            SettingsEvent::SoundStyle(index) => {
+                let Some(style) = SoundStyle::ALL.get(index) else {
+                    return Vec::new();
+                };
+                (&["lock", "sound-style"], value(style.name()))
+            }
             SettingsEvent::LockVolume(position) => {
                 // Steps of 5 %, written without the errors of binary fractions.
                 let steps = (f64::from(position) * 20.0).round();
@@ -614,6 +627,14 @@ impl SettingsView {
         window.set_window_pictures(lock.window_pictures);
         window.set_fingerprint(lock.fingerprint);
         window.set_lock_before_sleep(lock.before_sleep);
+        window.set_lock_sounds(lock.sounds);
+        window.set_can_play_sounds(sounds::is_audible(lock));
+        let styles = SoundStyle::ALL.map(|style| style.name().to_uppercase().into());
+        window.set_sound_styles(models::update(window.get_sound_styles(), styles.into()));
+        let style = SoundStyle::ALL
+            .iter()
+            .position(|style| *style == lock.sound_style);
+        window.set_sound_style(style.unwrap_or_default() as i32);
         let volume = lock.sound_volume.clamp(0.0, 1.0);
         window.set_lock_volume(volume);
         window.set_lock_volume_text(if volume > 0.0 {
@@ -745,6 +766,12 @@ mod tests {
                 SettingsEvent::Fingerprint(false),
                 "lock.fingerprint",
                 "false",
+            ),
+            (SettingsEvent::LockSounds(false), "lock.sounds", "false"),
+            (
+                SettingsEvent::SoundStyle(2),
+                "lock.sound-style",
+                "\"street\"",
             ),
             (SettingsEvent::LockVolume(0.0), "lock.sound-volume", "0.0"),
             (SettingsEvent::LockVolume(0.71), "lock.sound-volume", "0.7"),

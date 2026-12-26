@@ -669,7 +669,7 @@ impl Locker {
         }
         let now = Instant::now();
         self.stage = Stage::Unlocking(now, self.stage.progress(now));
-        sounds::play(Sound::Unlock, self.settings.lock.sound_volume);
+        sounds::play(Sound::Unlock, &self.settings.lock);
         self.password = empty_password();
         self.facts.is_accepted = true;
         self.show_password();
@@ -717,7 +717,7 @@ impl Locker {
                 .as_ref()
                 .is_some_and(|session| session.is_going_to_sleep().unwrap_or(false));
         if !is_unwanted {
-            sounds::play(Sound::Lock, self.settings.lock.sound_volume);
+            sounds::play(Sound::Lock, &self.settings.lock);
         }
     }
 

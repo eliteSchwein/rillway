@@ -164,11 +164,36 @@ pub(crate) struct Tray {
     pub(crate) hidden: Vec<String>,
 }
 
+/// What locking and unlocking sound like.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum SoundStyle {
+    #[default]
+    Neon,
+    Hacked,
+    Street,
+}
+
+impl SoundStyle {
+    pub(crate) const ALL: [Self; 3] = [Self::Neon, Self::Hacked, Self::Street];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Neon => "neon",
+            Self::Hacked => "hacked",
+            Self::Street => "street",
+        }
+    }
+}
+
 /// The lock screen.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, rename_all = "kebab-case")]
 pub(crate) struct Lock {
-    /// Of locking and unlocking, from 0 to 1.
+    /// Whether locking and unlocking can be heard.
+    pub(crate) sounds: bool,
+    pub(crate) sound_style: SoundStyle,
+    /// From 0 to 1.
     pub(crate) sound_volume: f32,
     /// Shown next to the name. Empty for the picture of the account.
     pub(crate) picture: String,
@@ -183,6 +208,8 @@ pub(crate) struct Lock {
 impl Default for Lock {
     fn default() -> Self {
         Self {
+            sounds: true,
+            sound_style: SoundStyle::default(),
             sound_volume: 0.5,
             picture: String::new(),
             before_sleep: true,

@@ -844,6 +844,8 @@ impl Ui {
         settings.on_remove_lock_picture(move || remove(()));
         settings.on_set_window_pictures(on(events, SettingsEvent::WindowPictures));
         settings.on_set_fingerprint(on(events, SettingsEvent::Fingerprint));
+        settings.on_set_lock_sounds(on(events, SettingsEvent::LockSounds));
+        settings.on_set_sound_style(on(events, move |i| SettingsEvent::SoundStyle(index(i))));
         settings.on_set_lock_volume(on(events, SettingsEvent::LockVolume));
         settings.on_play_lock_sounds({
             let events = events.clone();
@@ -2442,7 +2444,7 @@ impl Panel {
                     }
                 }
                 UiEvent::PlayLockSounds => {
-                    sounds::preview(self.config.settings().lock.sound_volume);
+                    sounds::preview(&self.config.settings().lock);
                 }
                 UiEvent::Choose(kind) => self.open_file_dialog(kind),
                 UiEvent::CloseSettings => self.close_settings(),
@@ -5619,7 +5621,13 @@ mod tests {
             clicked(400.0, 339.0),
             event(SettingsEvent::LockBeforeSleep(false))
         );
-        assert_eq!(clicked(730.0, 395.0), [UiEvent::PlayLockSounds]);
+        // Below another heading.
+        assert_eq!(
+            clicked(400.0, 431.0),
+            event(SettingsEvent::LockSounds(false))
+        );
+        assert_eq!(clicked(810.0, 487.0), event(SettingsEvent::SoundStyle(1)));
+        assert_eq!(clicked(974.0, 487.0), [UiEvent::PlayLockSounds]);
         open(6);
         assert_eq!(clicked(400.0, 113.0), event(SettingsEvent::Matugen(false)));
         open(7);

@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Creates the sounds of the lock screen in sounds/. Needs numpy and ffmpeg.
 
-Wide analog synths in minor with a long echo: they sink while the screen locks, and rise while
-it unlocks. The chord at the end of the animation has to match LOCK_TIME and UNLOCK_TIME in
+There are three styles, which all go down while the screen locks, and up while it unlocks:
+
+- neon: wide analog synths in minor with a long echo
+- hacked: a broken connection, with stuttering zaps and the chatter of data
+- street: a growling, distorted bass
+
+The hit at the end of the animation has to match LOCK_TIME and UNLOCK_TIME in
 src/lock_scene.rs.
 """
 
@@ -46,7 +51,13 @@ def saw(frequency, start=0.0):
   return result * 0.6
 
 
-def lowpass(signal, cutoff, damping):
+def ramp(points, length):
+  """Like `glide`, but in even steps, which also allows zero."""
+  shares, values = zip(*points)
+  return np.interp(seconds(length) / length, shares, values)
+
+
+def lowpass(signal, cutoff, damping, bandpass=False):
   low = band = 0.0
   result = np.empty(len(signal))
   step = np.sin(np.pi * np.minimum(cutoff, RATE / 6.5) / RATE)
@@ -55,8 +66,40 @@ def lowpass(signal, cutoff, damping):
     for _ in range(2):
       band += step[i] * (signal[i] - low - damping * band)
       low += step[i] * band
-    result[i] = low
+    result[i] = band if bandpass else low
   return result
+
+
+def crush(signal, bits, hold):
+  """Sounds like an old sampler: few levels, and only every few samples a new one."""
+  held = signal[np.arange(len(signal)) // hold * hold]
+  levels = 2 ** (bits - 1)
+  return np.round(held * levels) / levels
+
+
+def zap(frequency, ratio, index, second_ratio=None):
+  """A tone whose frequency another one shakes, which sounds metallic."""
+  angle = phase(frequency)
+  shake = angle * ratio
+  if second_ratio:
+    shake = shake + 1.5 * np.sin(angle * second_ratio)
+  return np.sin(angle + index * np.sin(shake))
+
+
+def stutter(signal, at, piece, count, falloff=0.0):
+  """Repeats a short piece, like a connection that hangs."""
+  start, size = int(at * RATE), int(piece * RATE)
+  part = fade(signal[start : start + size].copy(), 0.001, 0.003)
+  signal = signal.copy()
+  for turn in range(count):
+    to = start + turn * size
+    signal[to : to + size] = part[: len(signal[to : to + size])] * (1 - falloff * turn)
+  return signal
+
+
+def growl(frequency, cutoff, damping=0.35, drive=4):
+  tone = saw(frequency * 0.993) + saw(frequency * 1.008, 2) + saw(frequency * 0.5, 1) * 0.8
+  return np.tanh(lowpass(np.tanh(tone * 1.5), cutoff, damping) * drive)
 
 
 def fade(signal, attack, release):
@@ -76,6 +119,15 @@ def sub(start, end, length, speed):
 
 def tick(frequency):
   return decay(np.sin(phase(np.full(1400, frequency))), 150)
+
+
+def beep(frequency, count, speed):
+  return decay(np.sign(np.sin(phase(np.full(count, frequency)))), speed)
+
+
+def wobble(speeds, length):
+  """Swings between 0 and 1, at speeds that change."""
+  return 0.5 + 0.5 * np.sin(phase(ramp(speeds, length)) - 1.2)
 
 
 class Sound:
@@ -113,11 +165,29 @@ class Sound:
       tone *= np.exp(-np.clip(time - attack, 0, None) * speed)
       self.add(tone, at, gain, (index - 2) / 2.4)
 
-  def add_snap(self, at, length, gain):
-    """Coarse noise, like from an old sampler."""
-    noise = self.random.standard_normal(int(length * RATE))
-    held = noise[np.arange(len(noise)) // 3 * 3]
-    self.add(decay(np.round(held * 8) / 8, 70), at, gain)
+  def noise(self, length):
+    return self.random.standard_normal(int(length * RATE))
+
+  def add_snap(self, at, length, gain, side=0.0):
+    self.add(decay(crush(self.noise(length), 4, 3), 70), at, gain, side)
+
+  def add_growls(self, make, at, gain):
+    """One on each side, slightly out of tune with each other."""
+    for side in (-0.8, 0.8):
+      self.add(make(), at, gain * 0.7, side)
+
+  def chatter(self, length, lowest, highest, rate, density=0.7):
+    """Tones like data on an old phone line."""
+    result = np.zeros(int(length * RATE))
+    size = int(RATE / rate)
+    for start in range(0, len(result), size):
+      if self.random.random() < density:
+        count = int(size * self.random.uniform(0.35, 0.95))
+        frequency = lowest * (highest / lowest) ** self.random.random()
+        tone = np.sign(np.sin(phase(np.full(count, frequency))))
+        room = len(result[start : start + count])
+        result[start : start + count] += tone[:room] * self.random.uniform(0.4, 1)
+    return crush(result, 5, 5)
 
   def save(self, room, speed, peak=0.62):
     """Adds the echo of a large room and writes the file."""
@@ -151,8 +221,8 @@ class Sound:
     )
 
 
-def lock():
-  sound = Sound("lock", 2.9)
+def neon_lock():
+  sound = Sound("neon-lock", 2.9)
   # A minor seventh that sinks by an octave while it gets darker.
   sound.add_pad(
     (220, 261.6, 329.6, 392),
@@ -173,8 +243,8 @@ def lock():
   sound.save(0.42, 3)
 
 
-def unlock():
-  sound = Sound("unlock", 2.5)
+def neon_unlock():
+  sound = Sound("neon-unlock", 2.5)
   sound.add_pad(
     (220, 329.6, 392, 493.9),
     glide([(0, 0.5), (0.7, 0.89), (1, 1)], UNLOCK_HIT),
@@ -192,6 +262,133 @@ def unlock():
   sound.save(0.45, 3.2)
 
 
+def hacked_lock():
+  sound = Sound("hacked-lock", 1.9)
+  length = LOCK_HIT
+  tone = zap(
+    glide([(0, 1400), (0.5, 260), (1, 48)], length),
+    1.41,
+    ramp([(0, 1), (0.6, 7), (1, 3)], length),
+    0.5,
+  )
+  tone = stutter(crush(tone, 5, 6), 0.22, 0.045, 4)
+  tone = stutter(tone, 0.52, 0.028, 6, 0.05)
+  # The connection is gone for a moment.
+  time = seconds(length)
+  tone[(time > 0.44) & (time < 0.48)] = 0
+  sound.add(fade(tone, 0.004, 0.02), 0, 0.34)
+  sound.add(sound.chatter(0.8, 900, 5200, 34), 0.1, 0.085, -0.7)
+  sound.add(sound.chatter(0.8, 700, 4200, 27), 0.12, 0.085, 0.7)
+  # Faster and faster, until it shuts.
+  for step, at in enumerate((0.70, 0.78, 0.84, 0.885, 0.92, 0.945, 0.965, 0.98)):
+    sound.add(beep(330.0 * 1.06**-step, 900, 180), at, 0.16, (-1) ** step * 0.5)
+  sound.add(sub(190, 41, 0.75, 5.5), LOCK_HIT, 0.8)
+  sound.add_snap(LOCK_HIT, 0.05, 0.5)
+  time = seconds(0.6)
+  slam = zap(np.full(len(time), 82.4), 2.76, 7 * np.exp(-time * 9), 0.5)
+  sound.add(crush(decay(slam, 7), 6, 4), LOCK_HIT, 0.36)
+  rest = decay(sound.chatter(0.35, 1200, 6000, 40, 0.45), 7)
+  sound.add(rest, LOCK_HIT + 0.12, 0.07, 0.5)
+  sound.add(rest, LOCK_HIT + 0.22, 0.04, -0.6)
+  sound.save(0.22, 7)
+
+
+def hacked_unlock():
+  sound = Sound("hacked-unlock", 1.4)
+  length = UNLOCK_HIT
+  tone = zap(
+    glide([(0, 55), (0.6, 420), (1, 2300)], length),
+    1.41,
+    ramp([(0, 5), (0.7, 6), (1, 1)], length),
+    0.5,
+  )
+  tone = stutter(crush(tone, 5, 5), 0.16, 0.05, 3)
+  tone = stutter(tone, 0.40, 0.026, 5)
+  sound.add(fade(tone, 0.004, 0.006), 0, 0.32)
+  sound.add_snap(0, 0.03, 0.35)
+  sound.add(sound.chatter(0.6, 900, 6000, 38), 0.03, 0.08, -0.7)
+  sound.add(sound.chatter(0.6, 800, 5000, 31), 0.03, 0.08, 0.7)
+  sound.add(sub(170, 55, 0.45, 8), UNLOCK_HIT, 0.7)
+  sound.add_snap(UNLOCK_HIT, 0.05, 0.42)
+  time = seconds(0.7)
+  for index, note in enumerate((220, 261.6, 329.6, 493.9)):
+    tone = zap(np.full(len(time), note), 2, 3.5 * np.exp(-time * 12))
+    at = UNLOCK_HIT + 0.012 * index
+    sound.add(crush(decay(tone, 6.5), 7, 3), at, 0.15, (index - 1.5) / 2)
+  for step in range(3):
+    at = UNLOCK_HIT + 0.13 + 0.075 * step
+    sound.add(beep(1318.5, 1100, 130), at, 0.08 / (step + 1), (-1) ** step * 0.7)
+  sound.save(0.25, 6.5)
+
+
+def street_lock():
+  sound = Sound("street-lock", 2.1)
+  length = LOCK_HIT
+  # Three notes, each lower than the one before.
+  bass = glide(
+    [(0, 110), (0.25, 110), (0.3, 82.4), (0.62, 82.4), (0.68, 65.4), (1, 43)], length
+  )
+  swing = wobble([(0, 5), (0.5, 11), (1, 26)], length)
+  cutoff = 180 + 2300 * swing**2 * ramp([(0, 1), (1, 0.55)], length)
+  sound.add_growls(
+    lambda: fade(growl(bass * sound.random.uniform(0.997, 1.003), cutoff), 0.006, 0.015),
+    0,
+    0.33,
+  )
+  # The part that sounds as if it talks.
+  bright = growl(bass, np.full(len(bass), 5000.0), drive=2)
+  voice = fade(lowpass(bright, 600 + 1500 * swing, 0.12, bandpass=True), 0.01, 0.02)
+  sound.add(np.tanh(voice * 2), 0, 0.13)
+  air = lowpass(sound.noise(length), glide([(0, 6000), (1, 400)], length), 0.3, bandpass=True)
+  sound.add(crush(np.tanh(fade(air, 0.2, 0.01) * 0.6), 6, 4), 0, 0.1)
+  for step, share in enumerate((0.3, 0.63)):
+    sound.add_snap(length * share, 0.06, 0.28, (-1) ** step * 0.4)
+  sound.add(sub(220, 41.2, 0.9, 4.2), LOCK_HIT, 0.85)
+  sound.add_snap(LOCK_HIT, 0.08, 0.6)
+  time = seconds(1.0)
+  cutoff_after = 200 + 3800 * np.exp(-time * 9)
+  sound.add_growls(
+    lambda: decay(
+      growl(np.full(len(time), 41.2 * sound.random.uniform(0.996, 1.004)), cutoff_after), 4.5
+    ),
+    LOCK_HIT,
+    0.34,
+  )
+  time_metal = seconds(0.8)
+  metal = zap(np.full(len(time_metal), 311.0), 3.53, 5 * np.exp(-time_metal * 7))
+  sound.add(decay(metal, 7), LOCK_HIT, 0.13, 0.3)
+  sound.save(0.16, 6)
+
+
+def street_unlock():
+  sound = Sound("street-unlock", 1.6)
+  length = UNLOCK_HIT
+  bass = glide([(0, 41.2), (0.35, 55), (0.4, 82.4), (0.7, 110), (1, 165)], length)
+  swing = wobble([(0, 8), (1, 30)], length)
+  cutoff = 250 + 4600 * swing * ramp([(0, 0.2), (1, 1)], length)
+  sound.add_growls(
+    lambda: fade(growl(bass * sound.random.uniform(0.997, 1.003), cutoff), 0.01, 0.008),
+    0,
+    0.32,
+  )
+  air = lowpass(sound.noise(length), glide([(0, 500), (1, 7000)], length), 0.3, bandpass=True)
+  air = fade(air * ramp([(0, 0.1), (1, 1)], length), 0.02, 0.004)
+  sound.add(crush(np.tanh(air * 0.7), 6, 3), 0, 0.16)
+  sound.add_snap(0, 0.04, 0.35)
+  sound.add(sub(200, 55, 0.6, 6), UNLOCK_HIT, 0.75)
+  sound.add_snap(UNLOCK_HIT, 0.08, 0.5)
+  time = seconds(0.8)
+  cutoff = 400 + 5200 * np.exp(-time * 8)
+  for index, note in enumerate((110, 164.8, 220, 261.6)):
+    tone = growl(np.full(len(time), note), cutoff, drive=2.5)
+    sound.add(decay(tone, 5.5), UNLOCK_HIT, 0.13, (index - 1.5) / 1.8)
+  sound.save(0.2, 6)
+
+
 if __name__ == "__main__":
-  lock()
-  unlock()
+  neon_lock()
+  neon_unlock()
+  hacked_lock()
+  hacked_unlock()
+  street_lock()
+  street_unlock()
