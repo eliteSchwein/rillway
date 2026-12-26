@@ -86,7 +86,7 @@ Networks need NetworkManager and Bluetooth needs BlueZ.
 
 ## Lock screen
 
-`loginctl lock-session`, the button in the control center and `rillway lock` lock all monitors. The desktop tilts and comes apart into its layers: the wallpaper, each window, and the bar. Unlocking puts it together again. The windows are shown as they were when the screen was locked. Those with the `no_screen_share` rule, or all of them with `window-pictures = false`, appear as locked. The picture of the user is `~/.face` or the one from AccountsService.
+`loginctl lock-session`, the button in the control center and `rillway lock` lock all monitors. The desktop tilts and comes apart into its layers: the wallpaper, each window, and the bar. Unlocking puts it together again. The windows are shown as they were when the screen was locked. Those with the `no_screen_share` rule, or all of them with `window-pictures = false`, appear as locked. The picture next to your name is `~/.face` or the one from AccountsService. The page `Lock screen` in the settings, or `picture` in the configuration, replaces it with any JPEG, PNG or WebP image. Photos are cut to a square; images with transparency, such as logos, are shown as a whole.
 
 - Enter checks the password, Escape or Ctrl+U deletes it. An empty one is not checked, so accounts without a password can only be unlocked with `loginctl`
 - With a fingerprint reader that `fprintd` supports and a finger enrolled with `fprintd-enroll`, the field shows a fingerprint. Touch the reader at any time instead of typing the password; no PAM rules are needed for that. After five wrong fingers, only the password works. `fingerprint = false` turns it off
@@ -121,7 +121,7 @@ The page `Bar` in the settings hides elements, and moves them within the left, c
 
 ## Settings
 
-Click the cog in the control center or run `rillway settings`. It is a normal window with the app ID `rillway-settings` that floats, can be moved at its title and resized, and closes with Escape. `CHANGE` and `BROWSE` open the file dialog of the system through the desktop portal (`xdg-desktop-portal` with a backend such as `xdg-desktop-portal-gtk` or `-kde`). Type to search, or use the arrow keys to switch between the pages. `RESET` on the page `Config` returns everything except for the wallpaper to `deploy.cfg`.
+Click the cog in the control center or run `rillway settings`. It is a normal window with the app ID `rillway-settings` that floats, can be moved at its title and resized, and closes with Escape. `GALLERY` on the page `Wallpaper` opens the wallpaper picker. `CHANGE` and `BROWSE` open the file dialog of the system through the desktop portal (`xdg-desktop-portal` with a backend such as `xdg-desktop-portal-gtk` or `-kde`). Type to search, or use the arrow keys to switch between the pages. `RESET` on the page `Config` returns everything except for the wallpaper to `deploy.cfg`.
 
 Rillway reads two files in `~/.config/rillway`:
 

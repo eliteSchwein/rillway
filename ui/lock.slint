@@ -1,3 +1,4 @@
+import { Avatar, CutShape } from "avatar.slint";
 import { BarText, ClockText, Icon, Icons, Tag, Theme } from "common.slint";
 import { Alarm, DeniedLabel } from "locked-window.slint";
 
@@ -25,19 +26,6 @@ export struct LockTile {
     text: string,
     // Something that needs attention soon.
     warns: bool,
-}
-
-// A shape with two opposite corners cut off.
-component CutShape inherits Path {
-    in property <float> cut: 12;
-    // Slint keeps room for the line, so that it ends exactly at the edges.
-    private property <float> w: (self.width - self.stroke-width) / 1px;
-    private property <float> h: (self.height - self.stroke-width) / 1px;
-
-    viewbox-width: root.w;
-    viewbox-height: root.h;
-    commands: "M " + root.cut + " 0 L " + root.w + " 0 L " + root.w + " " + (root.h - root.cut) + " L " + (root.w - root.cut) + " " + root.h + " L 0 " + root.h + " L 0 " + root.cut + " Z";
-    stroke-width: 1.5px;
 }
 
 component Digit inherits ClockText {
@@ -304,38 +292,12 @@ export component LockPanel inherits Window {
             }
         }
 
-        // The picture of the user, or their initial.
-        avatar := Rectangle {
+        avatar := Avatar {
             x: 0px;
             y: 208px;
-            width: 88px;
-            height: 88px;
-
-            CutShape {
-                width: 100%;
-                height: 100%;
-                fill: Theme.red-faint;
-                stroke: Theme.red;
-            }
-
-            if root.has-picture: Image {
-                width: 100%;
-                height: 100%;
-                source: root.picture;
-            }
-
-            if !root.has-picture: BarText {
-                text: root.initial;
-                color: Theme.red;
-                font-size: 56px;
-            }
-
-            CutShape {
-                width: 100%;
-                height: 100%;
-                fill: transparent;
-                stroke: Theme.red;
-            }
+            picture: root.picture;
+            has-picture: root.has-picture;
+            initial: root.initial;
         }
 
         BarText {

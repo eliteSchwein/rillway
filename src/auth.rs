@@ -72,7 +72,7 @@ mod pam {
 }
 
 /// The user that Rillway runs as.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct User {
     pub(crate) name: String,
     /// Empty if it is not set.
@@ -80,6 +80,19 @@ pub(crate) struct User {
 }
 
 impl User {
+    pub(crate) fn shown_name(&self) -> &str {
+        match self.full_name.is_empty() {
+            true => &self.name,
+            false => &self.full_name,
+        }
+    }
+
+    /// Stands in for a missing picture.
+    pub(crate) fn initial(&self) -> String {
+        let first = self.shown_name().chars().take(1);
+        first.flat_map(char::to_uppercase).collect()
+    }
+
     /// Asks the system instead of the environment, because this decides whose password counts.
     pub(crate) fn current() -> io::Result<Self> {
         let mut buffer = vec![0; 16 * 1024];

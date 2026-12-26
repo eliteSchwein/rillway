@@ -196,7 +196,7 @@ pub(crate) fn run_screen(is_locked: bool) -> Result<(), Box<dyn Error>> {
         desktops: HashMap::new(),
         studio,
         painter,
-        panels: Panels::new(user),
+        panels: Panels::new(user, &settings.lock.picture),
         settings,
         session,
         passwords,

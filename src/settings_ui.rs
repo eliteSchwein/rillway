@@ -7,6 +7,7 @@ use toml_edit::{Array, Item, Table, value};
 
 use crate::{
     BarRow, FontTile, SchemeTile, SettingsPage, SettingsWindow, TemplateRow,
+    avatar::Avatar,
     config::{self, Colors, Config, Element, Mode, Settings, Transition},
     fonts,
     launcher::Key,
@@ -18,7 +19,7 @@ use crate::{
 /// The size at first, if the monitor is large enough.
 pub(crate) const SIZE: (u32, u32) = (1040, 640);
 /// Below it, the settings would no longer fit next to their names.
-pub(crate) const MIN_SIZE: (u32, u32) = (580, 496);
+pub(crate) const MIN_SIZE: (u32, u32) = (580, 552);
 struct Page {
     title: &'static str,
     details: &'static str,
@@ -27,7 +28,7 @@ struct Page {
 }
 
 /// In the order of their contents in `settings.slint`.
-const PAGES: [Page; 7] = [
+const PAGES: [Page; 8] = [
     Page {
         title: "Wallpaper",
         details: "Image, folder, animation",
@@ -72,6 +73,11 @@ const PAGES: [Page; 7] = [
         title: "Font",
         details: "Of texts and clocks",
         settings: &["Typeface", "Clocks"],
+    },
+    Page {
+        title: "Lock screen",
+        details: "Picture, privacy, fingerprint",
+        settings: &["Logo", "Picture", "Window contents", "Fingerprint", "Sleep"],
     },
     Page {
         title: "Apps",
@@ -134,6 +140,11 @@ pub(crate) enum SettingsEvent {
     Font(usize),
     Template(usize),
     Glitch(bool),
+    /// Returns to the picture of the account.
+    RemoveLockPicture,
+    WindowPictures(bool),
+    Fingerprint(bool),
+    LockBeforeSleep(bool),
     /// Which bars to change: 0 for all, or a monitor.
     Screen(usize),
     /// Turns the chosen bars on or off.
@@ -170,6 +181,8 @@ pub(crate) struct SettingsView {
     previews: HashMap<&'static str, Preview>,
     /// Why the colors could not be changed.
     problem: String,
+    /// The picture on the lock screen, once it was loaded.
+    avatar: Option<Avatar>,
 }
 
 impl SettingsView {
@@ -344,6 +357,10 @@ impl SettingsView {
         self.problem = problem;
     }
 
+    pub(crate) fn set_avatar(&mut self, avatar: Option<Avatar>) {
+        self.avatar = avatar;
+    }
+
     pub(crate) fn set_dialog_problem(&mut self, problem: String) {
         self.dialog_problem = problem;
     }
@@ -412,6 +429,11 @@ impl SettingsView {
                 };
                 (&["wallpaper", "transition"], value(transition.name()))
             }
+            // Also hides one from `deploy.cfg`.
+            SettingsEvent::RemoveLockPicture => (&["lock", "picture"], value("")),
+            SettingsEvent::WindowPictures(is_on) => (&["lock", "window-pictures"], value(is_on)),
+            SettingsEvent::Fingerprint(is_on) => (&["lock", "fingerprint"], value(is_on)),
+            SettingsEvent::LockBeforeSleep(is_on) => (&["lock", "before-sleep"], value(is_on)),
             SettingsEvent::Screen(index) => {
                 self.screen = index.checked_sub(1);
                 return Vec::new();
@@ -458,6 +480,7 @@ impl SettingsView {
                 (&["dashboard", "monitors"], value(monitors))
             }
             SettingsEvent::Page(page) => {
+                self.dialog_problem.clear();
                 if page < PAGES.len() {
                     self.page = page;
                 }
@@ -472,6 +495,7 @@ impl SettingsView {
                     (&["theme"], None),
                     (&["font"], None),
                     (&["notifications"], None),
+                    (&["lock"], None),
                     (&["wallpaper", "folder"], None),
                     (&["wallpaper", "transition"], None),
                     (&["wallpaper", "duration"], None),
@@ -562,6 +586,21 @@ impl SettingsView {
         window.set_image_name(name.to_string_lossy().as_ref().into());
         window.set_folder(wallpaper.folder.as_str().into());
         window.set_dialog_problem(self.dialog_problem.as_str().into());
+        let lock = &settings.lock;
+        window.set_own_lock_picture(!lock.picture.is_empty());
+        window.set_lock_picture_name(
+            config::expand(&lock.picture)
+                .file_name()
+                .map_or_else(SharedString::default, |name| {
+                    name.to_string_lossy().as_ref().into()
+                }),
+        );
+        window.set_lock_picture_works(
+            lock.picture.is_empty() || self.avatar.as_ref().is_none_or(|avatar| avatar.is_chosen),
+        );
+        window.set_window_pictures(lock.window_pictures);
+        window.set_fingerprint(lock.fingerprint);
+        window.set_lock_before_sleep(lock.before_sleep);
         let special = wallpaper
             .monitors
             .values()
@@ -681,6 +720,12 @@ mod tests {
     #[test]
     fn clicks_become_settings() {
         for (event, key, value) in [
+            (SettingsEvent::RemoveLockPicture, "lock.picture", "\"\""),
+            (
+                SettingsEvent::Fingerprint(false),
+                "lock.fingerprint",
+                "false",
+            ),
             (SettingsEvent::Light(true), "theme.mode", "\"light\""),
             (SettingsEvent::Contrast(0.0), "theme.contrast", "-1.0"),
             (SettingsEvent::Contrast(0.66), "theme.contrast", "0.3"),
@@ -765,7 +810,7 @@ mod tests {
         let pages = |view: &SettingsView| -> Vec<usize> {
             view.matches().iter().map(|(page, _)| *page).collect()
         };
-        assert_eq!(pages(&view), [0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(pages(&view), [0, 1, 2, 3, 4, 5, 6, 7]);
         view.search(&Key::Text(" ".into()));
         assert!(!view.end_search());
         view.search(&Key::Text("MODE".into()));
@@ -782,7 +827,7 @@ mod tests {
         assert_eq!(view.page, 4);
         view.search(&Key::Last);
         view.search(&Key::Move(1));
-        assert_eq!(view.page, 6);
+        assert_eq!(view.page, 7);
         // The search ends, but not the page that was found.
         view.search(&Key::Text("wall".into()));
         view.search(&Key::Launch);

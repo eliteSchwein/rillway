@@ -84,6 +84,8 @@ use crate::{
     TopBar, TrayMenu, TrayWindow, WallpaperPicker, activity,
     activity_ui::{self, ActivityView},
     agenda::{self, Request as AgendaRequest},
+    auth::User,
+    avatar,
     bar_layout::{Arrangement, Layout as BarLayout, Side},
     calendar_ui::{self, CalendarEvent, CalendarView},
     capture::{
@@ -835,6 +837,12 @@ impl Ui {
         };
         settings.on_choose_folder(choose(file_dialog::Kind::Folder));
         settings.on_choose_image(choose(file_dialog::Kind::Image));
+        settings.on_choose_lock_picture(choose(file_dialog::Kind::LockPicture));
+        let remove = on(events, |()| SettingsEvent::RemoveLockPicture);
+        settings.on_remove_lock_picture(move || remove(()));
+        settings.on_set_window_pictures(on(events, SettingsEvent::WindowPictures));
+        settings.on_set_fingerprint(on(events, SettingsEvent::Fingerprint));
+        settings.on_set_lock_before_sleep(on(events, SettingsEvent::LockBeforeSleep));
         let reset = on(events, |()| SettingsEvent::Reset);
         settings.on_reset(move || reset(()));
         settings.on_select_page(on(events, move |i| SettingsEvent::Page(index(i))));
@@ -1036,6 +1044,15 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let (pictures, picture_source) = channel::channel();
     let picture_requests =
         thumbnails::start_previews(move |path, pixels| pictures.send((path, pixels)).is_ok())?;
+    let (avatars, avatar_source) = channel::channel();
+    // Only the picture in the settings needs to know who it is.
+    let user = User::current()
+        .inspect_err(|error| eprintln!("rillway: could not find the user: {error}"))
+        .unwrap_or_default();
+    ui.settings.set_initial(user.initial().into());
+    let avatar_requests = avatar::start(user, move |chosen, avatar| {
+        avatars.send((chosen, avatar)).is_ok()
+    })?;
     let default_look = Look::read(&ui.calendar.global::<Theme>());
 
     let (reports, report_source) = channel::channel();
@@ -1116,6 +1133,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         shown_previews: None,
         picture_requests,
         shown_picture: None,
+        avatar_requests,
+        shown_avatar: None,
         // Filled as soon as the event loop reports the outputs.
         bars: Vec::new(),
         next_bar_id: 0,
@@ -1268,6 +1287,22 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
                     SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&pixels, width, height);
                 panel.ui.settings.set_picture(Image::from_rgba8(pixels));
                 panel.ui.settings.set_has_picture(true);
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
+        .insert_source(avatar_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg((chosen, avatar)) = event
+                && panel.shown_avatar == Some(chosen)
+            {
+                let settings = &panel.ui.settings;
+                settings.set_has_lock_picture(avatar.is_some());
+                if let Some(avatar) = &avatar {
+                    settings.set_lock_picture(Image::from_rgba8(avatar.pixels.clone()));
+                }
+                panel.settings.set_avatar(avatar);
+                panel.show_settings();
             }
         })
         .map_err(|error| error.error)?;
@@ -1926,6 +1961,9 @@ struct Panel {
     /// Reads the wallpaper for the settings.
     picture_requests: Sender<PathBuf>,
     shown_picture: Option<PathBuf>,
+    avatar_requests: Sender<String>,
+    /// The setting that the picture on the page of the lock screen belongs to.
+    shown_avatar: Option<String>,
     bars: Vec<Bar>,
     next_bar_id: u32,
     /// The control center or a tray menu; only one is open at a time.
@@ -3394,6 +3432,8 @@ impl Panel {
         // Lets another one be opened if the portal never answers.
         self.is_file_dialog_open = false;
         self.is_settings_focused = false;
+        // The file can have other contents by the next time.
+        self.shown_avatar = None;
         if let Some(settings) = self.settings_surface.take() {
             settings
                 .surface
@@ -3407,10 +3447,19 @@ impl Panel {
         if self.is_file_dialog_open {
             return;
         }
-        let settings = &self.config.settings().wallpaper;
+        let settings = self.config.settings();
+        let folder = match kind {
+            file_dialog::Kind::Folder | file_dialog::Kind::Image => {
+                config::expand(&settings.wallpaper.folder)
+            }
+            file_dialog::Kind::LockPicture => config::expand(&settings.lock.picture)
+                .parent()
+                .filter(|folder| folder.is_dir())
+                .map_or_else(|| config::expand("~"), Path::to_path_buf),
+        };
         let request = file_dialog::Request {
             kind,
-            folder: config::expand(&settings.folder),
+            folder,
             parent: self
                 .settings_surface
                 .as_ref()
@@ -3440,11 +3489,14 @@ impl Panel {
                     self.save_settings(&[(&["wallpaper", "folder"], folder)]);
                     Ok(())
                 }
-                file_dialog::Kind::Image if thumbnails::is_image(&path) => {
-                    self.set_wallpaper(&path, None)
-                }
-                file_dialog::Kind::Image => {
+                _ if !thumbnails::is_image(&path) => {
                     Err("only JPEG, PNG and WebP images are supported".into())
+                }
+                file_dialog::Kind::Image => self.set_wallpaper(&path, None),
+                file_dialog::Kind::LockPicture => {
+                    let picture = Some(toml_edit::value(config::shorten(&path)));
+                    self.save_settings(&[(&["lock", "picture"], picture)]);
+                    Ok(())
                 }
             }
         });
@@ -3513,6 +3565,13 @@ impl Panel {
         self.settings.set_monitors(monitors);
         self.settings.set_fonts(fonts::installed());
         self.settings.show(&self.ui.settings, &self.config);
+        if self.shown_avatar.as_ref() != Some(&settings.lock.picture) {
+            let chosen = settings.lock.picture.clone();
+            self.shown_avatar = Some(chosen.clone());
+            if self.avatar_requests.send(chosen).is_err() {
+                eprintln!("rillway: the picture of the lock screen is no longer updated");
+            }
+        }
         let image = self.shown_wallpapers.main_image();
         if self.shown_picture.as_deref() != image {
             self.shown_picture = image.map(Path::to_path_buf);
@@ -5472,10 +5531,10 @@ mod tests {
         let event = |event| [UiEvent::Settings(event)];
         assert_eq!(clicked(300.0, 15.0), [UiEvent::MoveSettings]);
         assert_eq!(clicked(1010.0, 15.0), [UiEvent::CloseSettings]);
-        assert_eq!(clicked(765.0, 308.0), [UiEvent::RandomWallpaper]);
-        assert_eq!(clicked(765.0, 280.0), [UiEvent::SwitchTo(WALLPAPERS)]);
+        assert_eq!(clicked(970.0, 308.0), [UiEvent::RandomWallpaper]);
+        assert_eq!(clicked(765.0, 308.0), [UiEvent::SwitchTo(WALLPAPERS)]);
         assert_eq!(
-            clicked(850.0, 280.0),
+            clicked(870.0, 308.0),
             [UiEvent::Choose(file_dialog::Kind::Image)]
         );
         assert_eq!(
@@ -5532,8 +5591,27 @@ mod tests {
         render(window, width, height);
         assert_eq!(clicked(400.0, 220.0), event(SettingsEvent::Font(7)));
         open(5);
-        assert_eq!(clicked(400.0, 113.0), event(SettingsEvent::Matugen(false)));
+        assert_eq!(
+            clicked(460.0, 175.0),
+            [UiEvent::Choose(file_dialog::Kind::LockPicture)]
+        );
+        // There is no picture to remove.
+        assert_eq!(clicked(560.0, 175.0), []);
+        assert_eq!(
+            clicked(400.0, 227.0),
+            event(SettingsEvent::WindowPictures(false))
+        );
+        assert_eq!(
+            clicked(400.0, 283.0),
+            event(SettingsEvent::Fingerprint(false))
+        );
+        assert_eq!(
+            clicked(400.0, 339.0),
+            event(SettingsEvent::LockBeforeSleep(false))
+        );
         open(6);
+        assert_eq!(clicked(400.0, 113.0), event(SettingsEvent::Matugen(false)));
+        open(7);
         // Only the second click counts.
         assert_eq!(clicked(970.0, 225.0), []);
         assert_eq!(clicked(970.0, 225.0), event(SettingsEvent::Reset));

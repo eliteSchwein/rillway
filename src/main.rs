@@ -3,6 +3,7 @@ mod activity_ui;
 mod agenda;
 mod apps;
 mod auth;
+mod avatar;
 mod bar_layout;
 mod battery;
 mod bluetooth;

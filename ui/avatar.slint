@@ -1,0 +1,50 @@
+import { BarText, Theme } from "common.slint";
+
+// A shape with two opposite corners cut off.
+export component CutShape inherits Path {
+    in property <float> cut: 12;
+    // Slint keeps room for the line, so that it ends exactly at the edges.
+    private property <float> w: (self.width - self.stroke-width) / 1px;
+    private property <float> h: (self.height - self.stroke-width) / 1px;
+
+    viewbox-width: root.w;
+    viewbox-height: root.h;
+    commands: "M " + root.cut + " 0 L " + root.w + " 0 L " + root.w + " " + (root.h - root.cut) + " L " + (root.w - root.cut) + " " + root.h + " L 0 " + root.h + " L 0 " + root.cut + " Z";
+    stroke-width: 1.5px;
+}
+
+// The picture of the user, or their initial.
+export component Avatar inherits Rectangle {
+    in property <image> picture;
+    in property <bool> has-picture;
+    in property <string> initial;
+
+    width: 88px;
+    height: 88px;
+
+    CutShape {
+        width: 100%;
+        height: 100%;
+        fill: Theme.red-faint;
+        stroke: Theme.red;
+    }
+
+    if root.has-picture: Image {
+        width: 100%;
+        height: 100%;
+        source: root.picture;
+    }
+
+    if !root.has-picture: BarText {
+        text: root.initial;
+        color: Theme.red;
+        font-size: 56px;
+    }
+
+    CutShape {
+        width: 100%;
+        height: 100%;
+        fill: transparent;
+        stroke: Theme.red;
+    }
+}

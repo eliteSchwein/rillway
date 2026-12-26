@@ -20,6 +20,8 @@ const PATH: &str = "/org/freedesktop/portal/desktop";
 pub(crate) enum Kind {
     Folder,
     Image,
+    /// For the lock screen.
+    LockPicture,
 }
 
 pub(crate) struct Request {
@@ -65,6 +67,7 @@ fn choose(request: &Request) -> zbus::Result<Option<PathBuf>> {
     let (title, is_folder) = match request.kind {
         Kind::Folder => ("Choose the folder with your wallpapers", true),
         Kind::Image => ("Choose a wallpaper", false),
+        Kind::LockPicture => ("Choose a picture for the lock screen", false),
     };
     // The portal expects a zero at the end, because names do not have to be valid text.
     let mut folder = request.folder.as_os_str().as_bytes().to_vec();

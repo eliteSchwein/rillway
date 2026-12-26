@@ -9,10 +9,8 @@ use std::{
 };
 
 use chrono::{DateTime, Local};
-use image::imageops::{self, FilterType};
 use slint::{
-    ComponentHandle, Image, ModelRc, PhysicalSize, Rgba8Pixel, SharedPixelBuffer, SharedString,
-    VecModel,
+    ComponentHandle, Image, ModelRc, PhysicalSize, SharedString, VecModel,
     platform::{
         WindowEvent, set_platform,
         software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor},
@@ -22,8 +20,9 @@ use slint::{
 use crate::{
     LockFinger, LockIcon, LockLabel, LockPanel, LockPlate, LockTile, Theme,
     auth::User,
+    avatar,
     battery::State as BatteryState,
-    config::{self, Colors as ColorSource, Settings},
+    config::{Colors as ColorSource, Settings},
     fingerprint::Finger,
     fonts::{self, Fonts},
     hyprland::{self, State},
@@ -41,10 +40,6 @@ use crate::{
 
 /// How long to wait for pictures of the desktop. Locking is more important than showing it.
 const PATIENCE: Duration = Duration::from_millis(600);
-/// Twice as large as shown on a small screen.
-const AVATAR_SIZE: u32 = 176;
-/// The part of the avatar that each cut corner takes away.
-const AVATAR_CUT: f32 = 12.0 / 88.0;
 /// How many pixels of the stand-in for a locked window belong to one of its design.
 const PLATE_SCALE: f32 = 2.0;
 
@@ -217,9 +212,10 @@ pub(crate) struct Panels {
 }
 
 impl Panels {
-    pub(crate) fn new(user: User) -> Self {
+    pub(crate) fn new(user: User, picture: &str) -> Self {
+        let avatar = avatar::load(picture, &user);
         Self {
-            avatar: load_avatar(&user),
+            avatar: avatar.map(|avatar| Image::from_rgba8(avatar.pixels)),
             user,
             panels: Vec::new(),
         }
@@ -236,13 +232,10 @@ impl Panels {
             return Ok(());
         }
         let panel = studio.panel(unit)?;
-        let name = match self.user.full_name.is_empty() {
-            true => &self.user.name,
-            false => &self.user.full_name,
-        };
-        panel.ui.set_user(name.to_uppercase().into());
-        let initial: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
-        panel.ui.set_initial(initial.into());
+        panel
+            .ui
+            .set_user(self.user.shown_name().to_uppercase().into());
+        panel.ui.set_initial(self.user.initial().into());
         if let Some(avatar) = &self.avatar {
             panel.ui.set_picture(avatar.clone());
             panel.ui.set_has_picture(true);
@@ -350,40 +343,6 @@ pub(crate) fn tiles(snapshot: &Snapshot) -> Vec<LockTile> {
         tile(icon, format!("{}%", battery.percent), battery.is_low())
     }));
     tiles
-}
-
-/// The picture that the user chose for their account.
-fn load_avatar(user: &User) -> Option<Image> {
-    let mut paths: Vec<PathBuf> = config::home()
-        .map(|home| [home.join(".face"), home.join(".face.icon")])
-        .into_iter()
-        .flatten()
-        .collect();
-    paths.push(Path::new("/var/lib/AccountsService/icons").join(&user.name));
-    let picture = paths.iter().find_map(|path| {
-        let reader = image::ImageReader::open(path).ok()?;
-        reader.with_guessed_format().ok()?.decode().ok()
-    })?;
-    Some(Image::from_rgba8(cut_avatar(&picture.into_rgba8())))
-}
-
-/// Returns the middle of the picture without two of its corners.
-fn cut_avatar(picture: &image::RgbaImage) -> SharedPixelBuffer<Rgba8Pixel> {
-    let length = picture.width().min(picture.height());
-    let (x, y) = (
-        (picture.width() - length) / 2,
-        (picture.height() - length) / 2,
-    );
-    let square = imageops::crop_imm(picture, x, y, length, length).to_image();
-    let mut square = imageops::resize(&square, AVATAR_SIZE, AVATAR_SIZE, FilterType::Triangle);
-    let cut = AVATAR_CUT * AVATAR_SIZE as f32;
-    for (x, y, pixel) in square.enumerate_pixels_mut() {
-        let sum = (x + y) as f32 + 1.0;
-        let inside = (sum - cut).min(2.0 * AVATAR_SIZE as f32 - sum - cut);
-        let coverage = (inside / 2.0 + 0.5).clamp(0.0, 1.0);
-        pixel.0[3] = (f32::from(pixel.0[3]) * coverage) as u8;
-    }
-    SharedPixelBuffer::clone_from_slice(&square, AVATAR_SIZE, AVATAR_SIZE)
 }
 
 /// What the label of a level says.
@@ -684,20 +643,6 @@ mod tests {
     }
 
     #[test]
-    fn avatars_lose_two_corners() {
-        let picture = image::RgbaImage::from_pixel(60, 20, image::Rgba([10, 20, 30, 255]));
-        let avatar = cut_avatar(&picture);
-        assert_eq!(
-            (avatar.width(), avatar.height()),
-            (AVATAR_SIZE, AVATAR_SIZE)
-        );
-        let alpha = |x: u32, y: u32| avatar.as_slice()[(y * AVATAR_SIZE + x) as usize].a;
-        let last = AVATAR_SIZE - 1;
-        assert_eq!((alpha(0, 0), alpha(last, last)), (0, 0));
-        assert_eq!((alpha(last, 0), alpha(0, last)), (255, 255));
-    }
-
-    #[test]
     fn tiles_tell_what_matters() {
         let texts = |snapshot: &Snapshot| -> Vec<String> {
             let tiles = tiles(snapshot).into_iter();
@@ -774,7 +719,7 @@ mod tests {
             full_name: "Jane Doe".into(),
         };
         let mut facts = Facts::default();
-        let mut panels = Panels::new(user);
+        let mut panels = Panels::new(user, "");
         let size = (960, 540);
         let layout = Layout::new(size, 1.0, desktop.names.len());
         let labels = studio

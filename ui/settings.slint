@@ -1,3 +1,4 @@
+import { Avatar } from "avatar.slint";
 import { BarText, ClickArea, Icon, Theme } from "common.slint";
 import { Heading, SlantedButton, SlantedSlider, SlantedTabs, SlantedToggle, Sweep } from "controls.slint";
 import { PopupFrame } from "popup.slint";
@@ -455,6 +456,17 @@ export component SettingsWindow inherits Window {
     in property <bool> has-picture;
     // How many monitors have another one.
     in property <int> special-monitors;
+    // On the lock screen.
+    in property <image> lock-picture;
+    in property <bool> has-lock-picture;
+    in property <string> initial;
+    // Whether it was chosen here, instead of for the account.
+    in property <bool> own-lock-picture;
+    in property <string> lock-picture-name;
+    in property <bool> lock-picture-works: true;
+    in property <bool> window-pictures;
+    in property <bool> fingerprint;
+    in property <bool> lock-before-sleep;
     // Why there was no dialog to choose files.
     in property <string> dialog-problem;
     // All together, and then each of them.
@@ -496,6 +508,11 @@ export component SettingsWindow inherits Window {
     // Open the dialog of the system.
     callback choose-folder;
     callback choose-image;
+    callback choose-lock-picture;
+    callback remove-lock-picture;
+    callback set-window-pictures(bool);
+    callback set-fingerprint(bool);
+    callback set-lock-before-sleep(bool);
     callback reset;
     callback wallpapers;
     callback random-wallpaper;
@@ -514,6 +531,7 @@ export component SettingsWindow inherits Window {
         "M 1 2 L 13 2 L 13 10 L 1 10 Z M 4 13 L 10 13 M 3.5 7.5 L 5 7.5 L 6.5 4 L 8 8 L 9 6 L 10.5 6",
         "M 7 1 L 11 6.5 A 4.6 4.6 0 1 1 3 6.5 Z M 7 11 A 2.4 2.4 0 0 0 9.2 8.6",
         "M 1.5 12.5 L 6 1.5 L 8 1.5 L 12.5 12.5 M 3.3 8.5 L 10.7 8.5",
+        "M 2 6 L 12 6 L 12 13 L 2 13 Z M 4 6 L 4 4 A 3 3 0 0 1 10 4 L 10 6 M 7 8.5 L 7 10.5",
         "M 1.5 1.5 L 6 1.5 L 6 6 L 1.5 6 Z M 8 1.5 L 12.5 1.5 L 12.5 6 L 8 6 Z M 1.5 8 L 6 8 L 6 12.5 L 1.5 12.5 Z M 8 8 L 12.5 8 L 12.5 12.5 L 8 12.5 Z",
         "M 2.5 1 L 8.5 1 L 11.5 4 L 11.5 13 L 2.5 13 Z M 8.5 1 L 8.5 4 L 11.5 4 M 5 7 L 9 7 M 5 10 L 9 10",
     ];
@@ -697,24 +715,36 @@ export component SettingsWindow inherits Window {
 
                         Rectangle { vertical-stretch: 1; }
 
-                        HorizontalLayout {
-                            alignment: start;
-                            spacing: 6px;
+                        buttons := Rectangle {
+                            // All in one line, or the last one below the others.
+                            private property <bool> wide: self.width >= 240px;
+                            private property <length> part: (self.width - (self.wide ? 2 : 1) * 6px) / (self.wide ? 3 : 2);
+
+                            height: self.wide ? 22px : 50px;
 
                             SlantedButton {
-                                text: "CHOOSE";
+                                x: 0px;
+                                y: 0px;
+                                width: buttons.part;
+                                text: "GALLERY";
                                 clicked => { root.wallpapers(); }
                             }
 
                             SlantedButton {
+                                x: buttons.part + 6px;
+                                y: 0px;
+                                width: buttons.part;
                                 text: "BROWSE";
                                 clicked => { root.choose-image(); }
                             }
-                        }
 
-                        SlantedButton {
-                            text: "RANDOM";
-                            clicked => { root.random-wallpaper(); }
+                            SlantedButton {
+                                x: buttons.wide ? 2 * (buttons.part + 6px) : 0px;
+                                y: buttons.wide ? 0px : 28px;
+                                width: buttons.wide ? buttons.part : buttons.width;
+                                text: "RANDOM";
+                                clicked => { root.random-wallpaper(); }
+                            }
                         }
                     }
                 }
@@ -729,7 +759,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.page == 0 && root.dialog-problem != "": SettingRow {
+                if (root.page == 0 || root.page == 5) && root.dialog-problem != "": SettingRow {
                     text: "Nothing could be chosen";
                     details: root.dialog-problem;
                     details-color: Theme.yellow;
@@ -907,22 +937,108 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if (root.page == 3 || root.page == 5) && root.problem != "": SettingRow {
+                if root.page == 5: Rectangle {
+                    height: 112px;
+                    background: Theme.ink;
+
+                    avatar := Avatar {
+                        x: 12px;
+                        y: 12px;
+                        picture: root.lock-picture;
+                        has-picture: root.has-lock-picture;
+                        initial: root.initial;
+                    }
+
+                    VerticalLayout {
+                        x: 116px;
+                        y: 12px;
+                        width: parent.width - self.x - 16px;
+                        height: avatar.height;
+                        spacing: 4px;
+
+                        BarText {
+                            text: "PICTURE OR LOGO";
+                            color: Theme.red;
+                            font-size: 13px;
+                            letter-spacing: 1px;
+                        }
+
+                        BarText {
+                            min-width: 0px;
+                            text: root.own-lock-picture ? root.lock-picture-name
+                                : root.has-lock-picture ? "The one of your account" : "None";
+                            overflow: elide;
+                            color: Theme.text;
+                            font-size: 16px;
+                        }
+
+                        BarText {
+                            min-width: 0px;
+                            text: root.lock-picture-works ? "Next to your name" : "It cannot be read";
+                            overflow: elide;
+                            color: root.lock-picture-works ? Theme.cyan : Theme.yellow;
+                            font-size: 13px;
+                        }
+
+                        Rectangle { vertical-stretch: 1; }
+
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 6px;
+
+                            SlantedButton {
+                                width: 92px;
+                                text: "BROWSE";
+                                clicked => { root.choose-lock-picture(); }
+                            }
+
+                            SlantedButton {
+                                width: 92px;
+                                text: "REMOVE";
+                                enabled: root.own-lock-picture;
+                                clicked => { root.remove-lock-picture(); }
+                            }
+                        }
+                    }
+                }
+
+                if root.page == 5: ToggleRow {
+                    text: "Window contents";
+                    details: root.window-pictures ? "Shows what was open" : "Windows appear as locked";
+                    checked: root.window-pictures;
+                    toggled => { root.set-window-pictures(!root.window-pictures); }
+                }
+
+                if root.page == 5: ToggleRow {
+                    text: "Fingerprint";
+                    details: "Unlocks, too, if one is enrolled with fprintd";
+                    checked: root.fingerprint;
+                    toggled => { root.set-fingerprint(!root.fingerprint); }
+                }
+
+                if root.page == 5: ToggleRow {
+                    text: "Before sleep";
+                    details: "Locks when the computer suspends";
+                    checked: root.lock-before-sleep;
+                    toggled => { root.set-lock-before-sleep(!root.lock-before-sleep); }
+                }
+
+                if (root.page == 3 || root.page == 6) && root.problem != "": SettingRow {
                     text: "The colors could not be changed";
                     details: root.problem;
                     details-color: Theme.yellow;
                 }
 
-                if root.page == 5: ToggleRow {
+                if root.page == 6: ToggleRow {
                     text: "Color apps like the wallpaper";
                     details: "Uses matugen";
                     checked: root.matugen;
                     toggled => { root.set-matugen(!root.matugen); }
                 }
 
-                if root.page == 5: Heading { text: "APPS"; height: 34px; }
+                if root.page == 6: Heading { text: "APPS"; height: 34px; }
 
-                for template[i] in root.page == 5 ? root.templates : []: ToggleRow {
+                for template[i] in root.page == 6 ? root.templates : []: ToggleRow {
                     height: 46px;
                     text: template.name;
                     details: template.available ? "" : "Not found on this computer";
@@ -931,7 +1047,7 @@ export component SettingsWindow inherits Window {
                     toggled => { root.toggle-template(i); }
                 }
 
-                if root.page == 6: SettingRow {
+                if root.page == 7: SettingRow {
                     text: "deploy.cfg";
                     details: root.deployed-path;
 
@@ -943,7 +1059,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.page == 6: SettingRow {
+                if root.page == 7: SettingRow {
                     text: "user.cfg";
                     details: root.changed-path;
 
@@ -955,7 +1071,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.page == 6: SettingRow {
+                if root.page == 7: SettingRow {
                     text: "Reset";
                     details: "Returns to deploy.cfg, but keeps the wallpaper";
 
@@ -970,7 +1086,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.page == 6: SettingRow {
+                if root.page == 7: SettingRow {
                     text: "Version";
 
                     BarText {
