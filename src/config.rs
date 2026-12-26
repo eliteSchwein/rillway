@@ -169,16 +169,29 @@ pub(crate) struct Tray {
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum SoundStyle {
     #[default]
+    Latch,
+    Notes,
+    Power,
     Neon,
     Hacked,
     Street,
 }
 
 impl SoundStyle {
-    pub(crate) const ALL: [Self; 3] = [Self::Neon, Self::Hacked, Self::Street];
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Latch,
+        Self::Notes,
+        Self::Power,
+        Self::Neon,
+        Self::Hacked,
+        Self::Street,
+    ];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::Latch => "latch",
+            Self::Notes => "notes",
+            Self::Power => "power",
             Self::Neon => "neon",
             Self::Hacked => "hacked",
             Self::Street => "street",

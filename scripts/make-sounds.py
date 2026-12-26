@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
 """Creates the sounds of the lock screen in sounds/. Needs numpy and ffmpeg.
 
-There are three styles, which all go down while the screen locks, and up while it unlocks:
+There are six styles, which all go down while the screen locks, and up while it unlocks. Three
+are short and quiet:
+
+- latch: the small clicks of a door latch
+- notes: soft notes with a faint echo
+- power: a low hum that switches off and on
+
+Three are long and loud:
 
 - neon: wide analog synths in minor with a long echo
 - hacked: a broken connection, with stuttering zaps and the chatter of data
@@ -130,6 +137,25 @@ def wobble(speeds, length):
   return 0.5 + 0.5 * np.sin(phase(ramp(speeds, length)) - 1.2)
 
 
+def thump(start, end, length, speed):
+  """Like `sub`, but soft."""
+  frequency = end + (start - end) * np.exp(-seconds(length) * 40)
+  return fade(decay(np.sin(phase(frequency)), speed), 0.002, 0.05)
+
+
+def note(frequency, length, speed, brightness):
+  """Brighter at the start, then almost a plain tone."""
+  time = seconds(length)
+  angle = 2 * np.pi * frequency * time
+  tone = np.sin(angle + brightness * np.exp(-time * 22) * np.sin(2 * angle))
+  return fade(decay(tone, speed), 0.004, 0.08)
+
+
+def hum(pitch, cutoff):
+  frequency = 55.0 * pitch
+  return lowpass(saw(frequency * 0.998) + saw(frequency * 1.003, 1), cutoff, 0.8)
+
+
 class Sound:
   def __init__(self, name, length):
     self.name = name
@@ -170,6 +196,23 @@ class Sound:
 
   def add_snap(self, at, length, gain, side=0.0):
     self.add(decay(crush(self.noise(length), 4, 3), 70), at, gain, side)
+
+  def click(self, frequency, speed=260):
+    noise = self.noise(0.03)
+    return decay(lowpass(noise, np.full(len(noise), float(frequency)), 0.5, bandpass=True), speed)
+
+  def air(self, points, length, attack, release):
+    noise = self.noise(length)
+    return fade(lowpass(noise, glide(points, length), 0.7, bandpass=True), attack, release)
+
+  def add_note(self, frequency, at, gain):
+    """With two duller echoes, one on each side."""
+    for delay, share, side, brightness in (
+      (0, 1, 0, 0.8),
+      (0.17, 0.28, -0.6, 0.3),
+      (0.34, 0.1, 0.6, 0.3),
+    ):
+      self.add(note(frequency, 0.7, 7, brightness), at + delay, 0.3 * gain * share, side)
 
   def add_growls(self, make, at, gain):
     """One on each side, slightly out of tune with each other."""
@@ -219,6 +262,73 @@ class Sound:
       input=(result.T * 32767).astype("<i2").tobytes(),
       check=True,
     )
+
+
+def latch_lock():
+  sound = Sound("latch-lock", 1.7)
+  sound.add(sound.click(2600), 0, 0.6, -0.3)
+  sound.add(sound.air([(0, 1500), (1, 350)], LOCK_HIT - 0.1, 0.35, 0.25), 0.05, 0.07)
+  sound.add(sound.click(3200), LOCK_HIT - 0.09, 0.5, 0.25)
+  sound.add(sound.click(1700, 150), LOCK_HIT, 0.55)
+  sound.add(thump(120, 52, 0.35, 13), LOCK_HIT, 0.75)
+  sound.save(0.1, 9, 0.4)
+
+
+def latch_unlock():
+  sound = Sound("latch-unlock", 1.2)
+  sound.add(sound.click(1700, 150), 0, 0.45)
+  sound.add(thump(95, 60, 0.2, 20), 0, 0.4)
+  sound.add(sound.click(3200), 0.08, 0.5, -0.25)
+  sound.add(sound.air([(0, 400), (1, 2200)], UNLOCK_HIT - 0.05, 0.3, 0.12), 0.05, 0.07)
+  sound.add(sound.click(2800), UNLOCK_HIT, 0.5, 0.2)
+  sound.add(thump(110, 70, 0.22, 18), UNLOCK_HIT, 0.35)
+  sound.save(0.1, 9, 0.45)
+
+
+def notes_lock():
+  sound = Sound("notes-lock", 2.1)
+  sound.add_note(587.3, 0, 0.8)
+  sound.add_note(293.7, LOCK_HIT, 1)
+  sound.add(sound.click(2400), 0, 0.12)
+  sound.add(thump(90, 55, 0.4, 11), LOCK_HIT, 0.45)
+  sound.save(0.16, 5, 0.32)
+
+
+def notes_unlock():
+  sound = Sound("notes-unlock", 1.7)
+  sound.add_note(293.7, 0, 0.8)
+  sound.add_note(440, UNLOCK_HIT * 0.5, 0.7)
+  sound.add_note(587.3, UNLOCK_HIT, 1)
+  sound.add(sound.click(2400), 0, 0.12)
+  sound.add(thump(80, 60, 0.4, 11), UNLOCK_HIT, 0.45)
+  sound.save(0.16, 5, 0.32)
+
+
+def power_lock():
+  sound = Sound("power-lock", 1.6)
+  length = LOCK_HIT + 0.03
+  tone = hum(
+    glide([(0, 2), (0.5, 1.7), (1, 0.75)], length),
+    glide([(0, 420), (0.4, 600), (1, 90)], length),
+  )
+  sound.add(fade(tone, 0.12, 0.05), 0, 0.2)
+  sound.add(sound.click(1900, 170), LOCK_HIT, 0.32)
+  sound.add(thump(100, 48, 0.4, 11), LOCK_HIT, 0.65)
+  sound.save(0.12, 7, 0.38)
+
+
+def power_unlock():
+  sound = Sound("power-unlock", 1.5)
+  sound.add(sound.click(2300, 200), 0, 0.25)
+  # Goes on for a moment, and fades away.
+  length = UNLOCK_HIT + 0.5
+  tone = hum(
+    glide([(0, 0.75), (0.5, 1.7), (1, 2)], length),
+    glide([(0, 90), (0.55, 900), (1, 130)], length),
+  )
+  sound.add(fade(tone, 0.05, 0.45), 0, 0.2)
+  sound.add(sound.click(2800), UNLOCK_HIT, 0.25)
+  sound.save(0.12, 7, 0.24)
 
 
 def neon_lock():
@@ -386,6 +496,12 @@ def street_unlock():
 
 
 if __name__ == "__main__":
+  latch_lock()
+  latch_unlock()
+  notes_lock()
+  notes_unlock()
+  power_lock()
+  power_unlock()
   neon_lock()
   neon_unlock()
   hacked_lock()

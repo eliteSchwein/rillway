@@ -5626,8 +5626,9 @@ mod tests {
             clicked(400.0, 431.0),
             event(SettingsEvent::LockSounds(false))
         );
-        assert_eq!(clicked(810.0, 487.0), event(SettingsEvent::SoundStyle(1)));
-        assert_eq!(clicked(974.0, 487.0), [UiEvent::PlayLockSounds]);
+        assert_eq!(clicked(730.0, 487.0), [UiEvent::PlayLockSounds]);
+        assert_eq!(clicked(660.0, 546.0), event(SettingsEvent::SoundStyle(1)));
+        assert_eq!(clicked(900.0, 592.0), event(SettingsEvent::SoundStyle(5)));
         open(6);
         assert_eq!(clicked(400.0, 113.0), event(SettingsEvent::Matugen(false)));
         open(7);

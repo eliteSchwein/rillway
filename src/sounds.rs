@@ -25,6 +25,12 @@ impl Sound {
     /// Created by `scripts/make-sounds.py`.
     fn file(self, style: SoundStyle) -> &'static [u8] {
         match (style, self) {
+            (SoundStyle::Latch, Self::Lock) => include_bytes!("../sounds/latch-lock.flac"),
+            (SoundStyle::Latch, Self::Unlock) => include_bytes!("../sounds/latch-unlock.flac"),
+            (SoundStyle::Notes, Self::Lock) => include_bytes!("../sounds/notes-lock.flac"),
+            (SoundStyle::Notes, Self::Unlock) => include_bytes!("../sounds/notes-unlock.flac"),
+            (SoundStyle::Power, Self::Lock) => include_bytes!("../sounds/power-lock.flac"),
+            (SoundStyle::Power, Self::Unlock) => include_bytes!("../sounds/power-unlock.flac"),
             (SoundStyle::Neon, Self::Lock) => include_bytes!("../sounds/neon-lock.flac"),
             (SoundStyle::Neon, Self::Unlock) => include_bytes!("../sounds/neon-unlock.flac"),
             (SoundStyle::Hacked, Self::Lock) => include_bytes!("../sounds/hacked-lock.flac"),
