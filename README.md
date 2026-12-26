@@ -101,7 +101,7 @@ The templates in `matugen/` come from DankMaterialShell and have their own licen
 
 ## Settings
 
-Click `SETTINGS` in the control center or run `rillway settings`. It is a normal window with the app ID `rillway-settings` that floats, can be moved at its title and resized, and closes with Escape. Type to search, or use the arrow keys to switch between the pages. `RESET` on the page `Config` returns everything except for the wallpaper to `deploy.cfg`.
+Click `SETTINGS` in the control center or run `rillway settings`. It is a normal window with the app ID `rillway-settings` that floats, can be moved at its title and resized, and closes with Escape. `CHANGE` and `BROWSE` open the file dialog of the system through the desktop portal (`xdg-desktop-portal` with a backend such as `xdg-desktop-portal-gtk` or `-kde`). Type to search, or use the arrow keys to switch between the pages. `RESET` on the page `Config` returns everything except for the wallpaper to `deploy.cfg`.
 
 Rillway reads two files in `~/.config/rillway`:
 

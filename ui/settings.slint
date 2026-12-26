@@ -281,67 +281,6 @@ component SchemeChoice inherits Rectangle {
     }
 }
 
-component FolderField inherits Rectangle {
-    in property <string> text;
-    in property <bool> editing;
-    in property <bool> wrong;
-    callback clicked;
-
-    private property <bool> cursor-lit: true;
-
-    changed text => { root.cursor-lit = true; }
-
-    Timer {
-        interval: 530ms;
-        running: root.editing;
-        triggered => { root.cursor-lit = !root.cursor-lit; }
-    }
-
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: self.width / 1px - 1;
-        viewbox-height: self.height / 1px - 1;
-        commands: "M 9 0 L " + (self.width / 1px - 1) + " 0 L " + (self.width / 1px - 10) + " " + (self.height / 1px - 1) + " L 0 " + (self.height / 1px - 1) + " Z";
-        fill: Theme.ink;
-        stroke: root.wrong ? Theme.yellow : root.editing ? Theme.cyan : touch.has-hover ? Theme.red : Theme.red-muted;
-        stroke-width: 1px;
-    }
-
-    Rectangle {
-        x: 14px;
-        width: parent.width - 28px;
-        clip: true;
-
-        typed := BarText {
-            // Keeps the end visible.
-            x: min(0px, parent.width - self.width - 4px);
-            width: self.preferred-width;
-            height: 100%;
-            text: root.text;
-            color: Theme.text;
-            font-size: 15px;
-        }
-
-        if root.editing: Rectangle {
-            x: typed.x + typed.width + 1px;
-            width: 2px;
-            height: 14px;
-            background: Theme.cyan;
-            visible: root.cursor-lit;
-        }
-    }
-
-    touch := ClickArea {
-        accessible-label: "Folder";
-        clicked => {
-            if !root.editing {
-                root.clicked();
-            }
-        }
-    }
-}
-
 component Search inherits Rectangle {
     in property <string> text;
     in property <bool> compact;
@@ -427,8 +366,8 @@ export component SettingsWindow inherits Window {
     in property <bool> has-picture;
     // How many monitors have another one.
     in property <int> special-monitors;
-    in property <bool> editing;
-    in property <bool> folder-wrong;
+    // Why there was no dialog to choose files.
+    in property <string> dialog-problem;
     in property <bool> do-not-disturb;
     in property <string> deployed-path;
     in property <bool> has-deployed;
@@ -444,7 +383,9 @@ export component SettingsWindow inherits Window {
     callback set-glitch(bool);
     callback set-duration(float);
     callback set-do-not-disturb(bool);
-    callback edit-folder;
+    // Open the dialog of the system.
+    callback choose-folder;
+    callback choose-image;
     callback reset;
     callback wallpapers;
     callback random-wallpaper;
@@ -644,9 +585,19 @@ export component SettingsWindow inherits Window {
 
                         Rectangle { vertical-stretch: 1; }
 
-                        SlantedButton {
-                            text: "CHOOSE";
-                            clicked => { root.wallpapers(); }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 6px;
+
+                            SlantedButton {
+                                text: "CHOOSE";
+                                clicked => { root.wallpapers(); }
+                            }
+
+                            SlantedButton {
+                                text: "BROWSE";
+                                clicked => { root.choose-image(); }
+                            }
                         }
 
                         SlantedButton {
@@ -658,18 +609,18 @@ export component SettingsWindow inherits Window {
 
                 if root.page == 0: SettingRow {
                     text: "Folder";
-                    details: root.folder-wrong ? "This folder does not exist"
-                        : root.editing ? "Enter saves, Esc cancels" : "Where to look for images";
-                    details-color: root.folder-wrong ? Theme.yellow : root.editing ? Theme.cyan : Theme.text-muted;
+                    details: root.folder;
 
-                    FolderField {
-                        width: root.compact ? 200px : 320px;
-                        height: 24px;
-                        text: root.folder;
-                        editing: root.editing;
-                        wrong: root.folder-wrong;
-                        clicked => { root.edit-folder(); }
+                    SlantedButton {
+                        text: "CHANGE";
+                        clicked => { root.choose-folder(); }
                     }
+                }
+
+                if root.page == 0 && root.dialog-problem != "": SettingRow {
+                    text: "Nothing could be chosen";
+                    details: root.dialog-problem;
+                    details-color: Theme.yellow;
                 }
 
                 if root.page == 0: Heading { text: "ANIMATION"; height: 34px; }

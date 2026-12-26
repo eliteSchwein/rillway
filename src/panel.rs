@@ -29,9 +29,15 @@ use smithay_client_toolkit::{
     delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
     delegate_registry, delegate_seat, delegate_shm, delegate_xdg_shell, delegate_xdg_window,
     output::{OutputHandler, OutputState},
-    reexports::protocols::wp::{
-        cursor_shape::v1::client::wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
-        viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+    reexports::protocols::{
+        wp::{
+            cursor_shape::v1::client::wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+            viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+        },
+        xdg::foreign::zv2::client::{
+            zxdg_exported_v2::{self, ZxdgExportedV2},
+            zxdg_exporter_v2::ZxdgExporterV2,
+        },
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -82,7 +88,7 @@ use crate::{
     center::{self, Direction, PowerAction},
     center_ui::{self, CenterView, Event as CenterEvent},
     config::{self, Colors, Config, Settings},
-    controls,
+    controls, file_dialog,
     focus::FocusView,
     hyprland::{self, State},
     ipc::{self, Call, MediaKey, PanelCommand},
@@ -167,6 +173,8 @@ enum UiEvent {
     Settings(SettingsEvent),
     MoveSettings,
     RandomWallpaper,
+    /// Opens the dialog of the system.
+    Choose(file_dialog::Kind),
     CloseSettings,
     /// Replaces the open window.
     SwitchTo(&'static str),
@@ -602,8 +610,12 @@ impl Ui {
         settings.on_set_glitch(on(events, SettingsEvent::Glitch));
         settings.on_set_duration(on(events, SettingsEvent::Duration));
         settings.on_set_do_not_disturb(on(events, SettingsEvent::DoNotDisturb));
-        let edit = on(events, |()| SettingsEvent::EditFolder);
-        settings.on_edit_folder(move || edit(()));
+        let choose = |kind| {
+            let events = events.clone();
+            move || emit(&events, UiEvent::Choose(kind))
+        };
+        settings.on_choose_folder(choose(file_dialog::Kind::Folder));
+        settings.on_choose_image(choose(file_dialog::Kind::Image));
         let reset = on(events, |()| SettingsEvent::Reset);
         settings.on_reset(move || reset(()));
         settings.on_select_page(on(events, move |i| SettingsEvent::Page(index(i))));
@@ -789,6 +801,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         theme::start_previews(move |scheme, colors| previews.send((scheme, colors)).is_ok())?;
     let (thumbnails, thumbnail_source) = channel::channel();
     let thumbnail_requests = thumbnails::start(move |update| thumbnails.send(update).is_ok())?;
+    let (file_results, file_source) = channel::channel::<FileResult>();
     let (pictures, picture_source) = channel::channel();
     let picture_requests =
         thumbnails::start_previews(move |path, pixels| pictures.send((path, pixels)).is_ok())?;
@@ -817,6 +830,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         compositor,
         layer_shell,
         xdg_shell: XdgShell::bind(&globals, &qh)?,
+        exporter: globals.bind(&qh, 1..=1, ()).ok(),
         qh: qh.clone(),
         // These protocols are optional; the panel works without the features they enable.
         viewporter: globals.bind(&qh, 1..=1, ()).ok(),
@@ -848,6 +862,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         settings: SettingsView::default(),
         settings_surface: None,
         is_settings_focused: false,
+        is_file_dialog_open: false,
+        file_results,
         last_press: None,
         preview_requests,
         shown_previews: None,
@@ -965,6 +981,14 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
                     panel.apply_look();
                 }
                 panel.show_settings();
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
+        .insert_source(file_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg((kind, result)) = event {
+                panel.use_file(kind, result);
             }
         })
         .map_err(|error| error.error)?;
@@ -1123,9 +1147,20 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     }
 }
 
+impl Drop for SettingsSurface {
+    fn drop(&mut self) {
+        if let Some(exported) = &self.exported {
+            exported.destroy();
+        }
+    }
+}
+
 /// The window with the settings.
 struct SettingsSurface {
     surface: SlintSurface<XdgWindow>,
+    /// Lets dialogs of other programs belong to the window. Known once the compositor sent it.
+    exported: Option<ZxdgExportedV2>,
+    handle: Option<String>,
     /// How large it begins.
     size: (u32, u32),
     /// Whether it still pretends that its size cannot change.
@@ -1410,6 +1445,9 @@ impl Pointer {
     }
 }
 
+/// What was chosen in a file dialog.
+type FileResult = (file_dialog::Kind, Result<Option<PathBuf>, String>);
+
 struct Panel {
     connection: Connection,
     registry: RegistryState,
@@ -1421,6 +1459,7 @@ struct Panel {
     layer_shell: LayerShell,
     /// Creates normal windows.
     xdg_shell: XdgShell,
+    exporter: Option<ZxdgExporterV2>,
     qh: QueueHandle<Self>,
     viewporter: Option<WpViewporter>,
     window_capture: Option<HyprlandToplevelExportManagerV1>,
@@ -1458,6 +1497,8 @@ struct Panel {
     settings: SettingsView,
     settings_surface: Option<SettingsSurface>,
     is_settings_focused: bool,
+    is_file_dialog_open: bool,
+    file_results: channel::Sender<FileResult>,
     /// The last time a button was pressed, which allows to move a window.
     last_press: Option<(wl_seat::WlSeat, u32)>,
     preview_requests: Sender<ThemeRequest>,
@@ -1897,6 +1938,7 @@ impl Panel {
                         eprintln!("rillway: could not change the wallpaper: {error}");
                     }
                 }
+                UiEvent::Choose(kind) => self.open_file_dialog(kind),
                 UiEvent::CloseSettings => self.close_settings(),
                 UiEvent::SwitchTo(window) => {
                     // The settings can open another window, too.
@@ -2362,6 +2404,10 @@ impl Panel {
         let window =
             self.xdg_shell
                 .create_window(surface, WindowDecorations::RequestClient, &self.qh);
+        let exported = self
+            .exporter
+            .as_ref()
+            .map(|exporter| exporter.export_toplevel(window.wl_surface(), &self.qh, ()));
         window.set_title("Rillway settings");
         window.set_app_id("rillway-settings");
         // Tiling compositors let windows float whose size cannot change.
@@ -2371,6 +2417,8 @@ impl Panel {
         let mut surface = SlintSurface::new(window, self.ui.settings_window.clone());
         surface.scale = scale;
         self.settings_surface = Some(SettingsSurface {
+            exported,
+            handle: None,
             surface,
             size,
             is_fixed: true,
@@ -2380,8 +2428,10 @@ impl Panel {
     }
 
     fn close_settings(&mut self) {
-        self.settings.cancel();
         self.settings.end_search();
+        self.settings.set_dialog_problem(String::new());
+        // Lets another one be opened if the portal never answers.
+        self.is_file_dialog_open = false;
         self.is_settings_focused = false;
         if let Some(settings) = self.settings_surface.take() {
             settings
@@ -2390,6 +2440,59 @@ impl Panel {
                 .window
                 .dispatch_event(WindowEvent::PointerExited);
         }
+    }
+
+    fn open_file_dialog(&mut self, kind: file_dialog::Kind) {
+        if self.is_file_dialog_open {
+            return;
+        }
+        let settings = &self.config.settings().wallpaper;
+        let request = file_dialog::Request {
+            kind,
+            folder: config::expand(&settings.folder),
+            parent: self
+                .settings_surface
+                .as_ref()
+                .and_then(|settings| settings.handle.clone()),
+        };
+        let results = self.file_results.clone();
+        let result = file_dialog::open(request, move |kind, result| {
+            // Nobody is interested anymore if Rillway ends.
+            results.send((kind, result)).ok();
+        });
+        match result {
+            Ok(()) => self.is_file_dialog_open = true,
+            Err(error) => self.settings.set_dialog_problem(error.to_string()),
+        }
+        self.show_settings();
+    }
+
+    fn use_file(&mut self, kind: file_dialog::Kind, result: Result<Option<PathBuf>, String>) {
+        self.is_file_dialog_open = false;
+        let result = result.and_then(|path| {
+            let Some(path) = path else {
+                return Ok(());
+            };
+            match kind {
+                file_dialog::Kind::Folder => {
+                    let folder = Some(toml_edit::value(config::shorten(&path)));
+                    self.save_settings(&[(&["wallpaper", "folder"], folder)]);
+                    Ok(())
+                }
+                file_dialog::Kind::Image if thumbnails::is_image(&path) => {
+                    self.set_wallpaper(&path, None)
+                }
+                file_dialog::Kind::Image => {
+                    Err("only JPEG, PNG and WebP images are supported".into())
+                }
+            }
+        });
+        if let Err(error) = &result {
+            eprintln!("rillway: could not use the chosen file: {error}");
+        }
+        self.settings
+            .set_dialog_problem(result.err().unwrap_or_default());
+        self.show_settings();
     }
 
     fn move_settings(&self) {
@@ -2409,22 +2512,15 @@ impl Panel {
 
     fn press_settings_key(&mut self, event: &KeyEvent) {
         if event.keysym == Keysym::Escape {
-            if self.settings.is_editing() {
-                self.settings.cancel();
-            } else if !self.settings.end_search() {
+            if !self.settings.end_search() {
                 self.close_settings();
             }
             self.show_settings();
         } else if let Some(key) =
             LauncherKey::read(event.keysym, event.utf8.as_deref(), self.is_ctrl_pressed)
         {
-            if self.settings.is_editing() {
-                let changes = self.settings.press(&key);
-                self.save_settings(&changes);
-            } else {
-                self.settings.search(&key);
-                self.show_settings();
-            }
+            self.settings.search(&key);
+            self.show_settings();
         }
     }
 
@@ -3610,6 +3706,24 @@ impl Dispatch<HyprlandToplevelExportFrameV1, ()> for Panel {
     }
 }
 
+impl Dispatch<ZxdgExportedV2, ()> for Panel {
+    fn event(
+        panel: &mut Self,
+        exported: &ZxdgExportedV2,
+        event: zxdg_exported_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_exported_v2::Event::Handle { handle } = event
+            && let Some(settings) = &mut panel.settings_surface
+            && settings.exported.as_ref() == Some(exported)
+        {
+            settings.handle = Some(handle);
+        }
+    }
+}
+
 impl ShmHandler for Panel {
     fn shm_state(&mut self) -> &mut Shm {
         &mut self.shm
@@ -3635,6 +3749,7 @@ delegate_pointer!(Panel);
 delegate_keyboard!(Panel);
 delegate_registry!(Panel);
 delegate_noop!(Panel: WpViewporter);
+delegate_noop!(Panel: ZxdgExporterV2);
 delegate_noop!(Panel: WpViewport);
 delegate_noop!(Panel: HyprlandToplevelExportManagerV1);
 
@@ -4065,7 +4180,14 @@ mod tests {
         assert_eq!(clicked(1010.0, 15.0), [UiEvent::CloseSettings]);
         assert_eq!(clicked(765.0, 308.0), [UiEvent::RandomWallpaper]);
         assert_eq!(clicked(765.0, 280.0), [UiEvent::SwitchTo(WALLPAPERS)]);
-        assert_eq!(clicked(900.0, 370.0), event(SettingsEvent::EditFolder));
+        assert_eq!(
+            clicked(850.0, 280.0),
+            [UiEvent::Choose(file_dialog::Kind::Image)]
+        );
+        assert_eq!(
+            clicked(970.0, 361.0),
+            [UiEvent::Choose(file_dialog::Kind::Folder)]
+        );
         assert_eq!(clicked(400.0, 460.0), event(SettingsEvent::Glitch(false)));
 
         let mut open = |page: usize| {

@@ -11,6 +11,7 @@ mod center;
 mod center_ui;
 mod config;
 mod controls;
+mod file_dialog;
 mod focus;
 mod gpu;
 mod history;

@@ -104,7 +104,6 @@ pub(crate) enum SettingsEvent {
     Template(usize),
     Glitch(bool),
     DoNotDisturb(bool),
-    EditFolder,
     /// Contains the position among all pages.
     Page(usize),
     /// Returns to `deploy.cfg`.
@@ -118,21 +117,14 @@ pub(crate) type Changes = Vec<(&'static [&'static str], Option<Item>)>;
 pub(crate) struct SettingsView {
     page: usize,
     query: String,
-    /// The folder while it is being edited.
-    draft: Option<String>,
-    is_draft_wrong: bool,
+    /// Why no file or folder could be chosen.
+    dialog_problem: String,
     previews: HashMap<&'static str, Preview>,
     /// Why the colors could not be changed.
     problem: String,
 }
 
 impl SettingsView {
-    /// Ends the editing of the folder.
-    pub(crate) fn cancel(&mut self) {
-        self.draft = None;
-        self.is_draft_wrong = false;
-    }
-
     /// Returns whether there was a search to end.
     pub(crate) fn end_search(&mut self) -> bool {
         let was_searching = !self.query.is_empty();
@@ -174,10 +166,6 @@ impl SettingsView {
         }
     }
 
-    pub(crate) fn is_editing(&self) -> bool {
-        self.draft.is_some()
-    }
-
     pub(crate) fn update_preview(&mut self, scheme: &'static str, preview: Preview) {
         self.previews.insert(scheme, preview);
     }
@@ -186,28 +174,11 @@ impl SettingsView {
         self.problem = problem;
     }
 
-    /// Edits the folder, and returns the change once it is confirmed.
-    pub(crate) fn press(&mut self, key: &Key) -> Changes {
-        let Some(draft) = &mut self.draft else {
-            return Vec::new();
-        };
-        self.is_draft_wrong = false;
-        if *key != Key::Launch {
-            key.edit(draft);
-            return Vec::new();
-        }
-        let folder = draft.trim().to_owned();
-        if !config::expand(&folder).is_dir() {
-            self.is_draft_wrong = true;
-            return Vec::new();
-        }
-        self.cancel();
-        vec![(&["wallpaper", "folder"], Some(value(folder)))]
+    pub(crate) fn set_dialog_problem(&mut self, problem: String) {
+        self.dialog_problem = problem;
     }
 
     pub(crate) fn handle(&mut self, event: SettingsEvent, settings: &Settings) -> Changes {
-        // A click elsewhere ends it without a change.
-        self.cancel();
         let (keys, value): (&'static [&'static str], Item) = match event {
             SettingsEvent::Matugen(is_on) => (&["theme", "matugen"], value(is_on)),
             SettingsEvent::Light(is_light) => {
@@ -259,10 +230,6 @@ impl SettingsView {
             }
             SettingsEvent::DoNotDisturb(is_on) => {
                 (&["notifications", "do-not-disturb"], value(is_on))
-            }
-            SettingsEvent::EditFolder => {
-                self.draft = Some(settings.wallpaper.folder.clone());
-                return Vec::new();
             }
             SettingsEvent::Page(page) => {
                 if page < PAGES.len() {
@@ -352,9 +319,8 @@ impl SettingsView {
         window.set_duration_text(format!("{:.1} s", wallpaper.duration as f32 / 1000.0).into());
         let name = Path::new(&wallpaper.image).file_stem().unwrap_or_default();
         window.set_image_name(name.to_string_lossy().as_ref().into());
-        window.set_editing(self.is_editing());
-        window.set_folder_wrong(self.is_draft_wrong);
-        window.set_folder(self.draft.as_ref().unwrap_or(&wallpaper.folder).into());
+        window.set_folder(wallpaper.folder.as_str().into());
+        window.set_dialog_problem(self.dialog_problem.as_str().into());
         let special = wallpaper
             .monitors
             .values()
@@ -477,24 +443,5 @@ mod tests {
             toggle(&names[..1], "kitty").to_string(),
             "[\"gtk\", \"kitty\"]"
         );
-    }
-
-    #[test]
-    fn folder_has_to_exist() {
-        let mut view = SettingsView::default();
-        let settings = Settings::default();
-        assert!(view.handle(SettingsEvent::EditFolder, &settings).is_empty());
-        view.press(&Key::DeleteAll);
-        view.press(&Key::Text("/does/not/exist".into()));
-        assert!(view.press(&Key::Launch).is_empty());
-        assert!(view.is_editing() && view.is_draft_wrong);
-        view.press(&Key::DeleteAll);
-        view.press(&Key::Text("/tmp".into()));
-        assert_eq!(view.press(&Key::Launch).len(), 1);
-        assert!(!view.is_editing());
-        // Anything else ends it.
-        view.handle(SettingsEvent::EditFolder, &settings);
-        view.handle(SettingsEvent::Matugen(false), &settings);
-        assert!(!view.is_editing());
     }
 }
