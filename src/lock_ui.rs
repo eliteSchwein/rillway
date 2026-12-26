@@ -11,8 +11,8 @@ use std::{
 use chrono::{DateTime, Local};
 use image::imageops::{self, FilterType};
 use slint::{
-    Color, ComponentHandle, Image, ModelRc, PhysicalSize, Rgba8Pixel, SharedPixelBuffer,
-    SharedString, VecModel,
+    ComponentHandle, Image, ModelRc, PhysicalSize, Rgba8Pixel, SharedPixelBuffer, SharedString,
+    VecModel,
     platform::{
         WindowEvent, set_platform,
         software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor},
@@ -47,10 +47,6 @@ const AVATAR_CUT: f32 = 12.0 / 88.0;
 /// How many pixels of the stand-in for a locked window belong to one of its design.
 const PLATE_SCALE: f32 = 2.0;
 
-/// In degrees.
-const MIN_HUE_DISTANCE: f32 = 70.0;
-const MIN_SATURATION: f32 = 0.68;
-
 /// Creates the parts of the interface.
 pub(crate) struct Studio {
     windows: Windows,
@@ -78,9 +74,6 @@ impl Studio {
     ) -> Result<Rc<MinimalSoftwareWindow>, Box<dyn Error>> {
         if let Some(look) = &self.look {
             look.apply(theme);
-            let (warm, cold) = neon(theme.get_red(), theme.get_cyan());
-            theme.set_red(warm);
-            theme.set_cyan(cold);
         }
         component.show()?;
         let window = self.windows.borrow_mut().pop();
@@ -156,21 +149,6 @@ impl Studio {
         let pixels = draw(&window, size).ok_or("a window was not drawn")?;
         renderer.upload(size.0, size.1, &pixels)
     }
-}
-
-/// Makes the main colors of a wallpaper shine, because many wallpapers have pale ones. They also
-/// have to be different enough to tell them apart.
-fn neon(warm: Color, cold: Color) -> (Color, Color) {
-    let (mut warm, mut cold) = (warm.to_hsva(), cold.to_hsva());
-    let distance = (warm.hue - cold.hue).rem_euclid(360.0);
-    if distance.min(360.0 - distance) < MIN_HUE_DISTANCE {
-        cold.hue = (warm.hue + 180.0) % 360.0;
-    }
-    for color in [&mut warm, &mut cold] {
-        color.saturation = color.saturation.max(MIN_SATURATION);
-        color.value = 1.0;
-    }
-    (warm.into(), cold.into())
 }
 
 /// The size in pixels.
@@ -699,25 +677,6 @@ mod tests {
     }
 
     #[test]
-    fn pale_colors_shine_and_stay_different() {
-        let (warm, cold) = neon(
-            Color::from_rgb_u8(255, 181, 140),
-            Color::from_rgb_u8(200, 200, 138),
-        );
-        let (warm, cold) = (warm.to_hsva(), cold.to_hsva());
-        for color in [&warm, &cold] {
-            assert!(color.saturation > MIN_SATURATION - 0.01 && color.value > 0.99);
-        }
-        assert!(((warm.hue - cold.hue).abs() - 180.0).abs() < 2.0);
-        // Colors that shine already stay as they are.
-        let colors = (
-            Color::from_rgb_u8(255, 40, 40),
-            Color::from_rgb_u8(40, 240, 255),
-        );
-        assert_eq!(neon(colors.0, colors.1), colors);
-    }
-
-    #[test]
     fn avatars_lose_two_corners() {
         let picture = image::RgbaImage::from_pixel(60, 20, image::Rgba([10, 20, 30, 255]));
         let avatar = cut_avatar(&picture);
@@ -818,20 +777,19 @@ mod tests {
         assert!(panels.update(&renderer).unwrap());
         assert!(!panels.update(&renderer).unwrap());
         let layers = desktop.layers(size);
-        let render_at = |panels: &Panels, progress, time, motion| {
+        let render_at = |panels: &Panels, progress, time| {
             let scene = Scene {
                 layout: &layout,
-                pose: Pose::new(progress).swaying(motion),
+                pose: Pose::new(progress),
                 layers: &layers,
                 labels: &labels,
                 panel: panels.texture(layout.unit),
                 tick: 3.0,
                 time,
-                motion,
             };
             render_with(&renderer, size, || painter.paint(size, &scene))
         };
-        let render = |panels: &Panels, progress| render_at(panels, progress, 1.0, 0.0);
+        let render = |panels: &Panels, progress| render_at(panels, progress, 1.0);
         let pixel = |image: &[u8], x: i32, y: i32| {
             let start = ((y * size.0 + x) * 4) as usize;
             [image[start], image[start + 1], image[start + 2]]
@@ -846,34 +804,18 @@ mod tests {
         assert!(last.chunks(4).any(|pixel| pixel[1] > 180 && pixel[0] < 20));
         assert_ne!(pixel(&last, 200, 200), [0, 200, 0]);
 
-        // Without any other motion, only the warning on the locked window and its reflection move.
-        let later = render_at(&panels, 1.0, 1.7, 0.0);
+        // Only the warning on the locked window moves.
+        let later = render_at(&panels, 1.0, 1.7);
         let moved: Vec<usize> = (0..last.len() / 4)
             .filter(|index| later[index * 4..][..4] != last[index * 4..][..4])
             .collect();
         assert!(moved.len() > 500, "{} pixels moved", moved.len());
-        let (area, pose) = (layers[2].area, Pose::new(1.0));
-        let places = [
-            layout.quad(&area, 2, &pose),
-            layout.reflection(&area, 2, &pose),
-        ]
-        .map(|quad| quad.corners.map(|corner| corner.0));
-        let places = places.as_flattened();
-        let left = places.iter().copied().fold(f32::INFINITY, f32::min) - 1.0;
-        let right = places.iter().copied().fold(0.0, f32::max) + 1.0;
+        let corners = layout.corners(&layers[2].area, 2, &Pose::new(1.0));
+        let (left, right) = (corners[0].0 - 1.0, corners[3].0 + 1.0);
         assert!(
             moved
                 .iter()
                 .all(|index| (left..=right).contains(&((index % 960) as f32)))
-        );
-
-        // The city moves on its own.
-        let later = render_at(&panels, 1.0, 1.0, 5.0);
-        let is_sky = |index: &usize| index % 960 > 400 && index / 960 < 300;
-        assert!(
-            (0..last.len() / 4)
-                .filter(is_sky)
-                .any(|index| later[index * 4..][..4] != last[index * 4..][..4])
         );
 
         // The password only changes the panel.

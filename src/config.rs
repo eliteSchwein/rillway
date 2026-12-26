@@ -155,8 +155,6 @@ pub(crate) struct Lock {
     pub(crate) window_pictures: bool,
     /// Whether a finger can replace the password.
     pub(crate) fingerprint: bool,
-    /// Whether the city and the layers move while the screen is locked.
-    pub(crate) motion: bool,
 }
 
 impl Default for Lock {
@@ -165,7 +163,6 @@ impl Default for Lock {
             before_sleep: true,
             window_pictures: true,
             fingerprint: true,
-            motion: true,
         }
     }
 }
