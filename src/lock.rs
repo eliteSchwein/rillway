@@ -429,7 +429,8 @@ impl Locker {
         let desktop = &self.desktops[&monitor];
         let points = (logical.0 as i32, logical.1 as i32);
         let pixels = mode.map_or(points, |mode| pixel_size(logical, mode));
-        let layout = Layout::new(pixels, desktop.names.len());
+        let scale = pixels.0 as f32 / points.0.max(1) as f32;
+        let layout = Layout::new(pixels, scale, desktop.names.len());
         let labels = self
             .studio
             .labels(&self.renderer, &desktop.names, layout.unit)?;

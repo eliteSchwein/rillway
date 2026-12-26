@@ -21,6 +21,9 @@ const RIGHT_EDGE: f32 = 0.892;
 const HEIGHT_LIMIT: f32 = 0.84;
 /// Smaller text would not be readable.
 const MIN_UNIT: f32 = 0.6;
+/// How much of the additional size of large screens the text and the panel use. They would be
+/// huge if they grew as much as the screen.
+const GROWTH: f32 = 0.35;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Point(pub(crate) f32, pub(crate) f32);
@@ -100,6 +103,16 @@ impl Pose {
     }
 }
 
+/// The size of one pixel of the design on a desktop of this size.
+pub(crate) fn unit(width: f32, height: f32) -> f32 {
+    let fitting = (width / 1920.0).min(height / 1080.0);
+    if fitting > 1.0 {
+        1.0 + (fitting - 1.0) * GROWTH
+    } else {
+        fitting.max(MIN_UNIT)
+    }
+}
+
 /// Slow at both ends.
 fn ease(progress: f32) -> f32 {
     if progress < 0.5 {
@@ -123,9 +136,10 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    pub(crate) fn new(size: (i32, i32), levels: usize) -> Self {
+    /// `size` is in pixels, of which `scale` belong to one of the desktop.
+    pub(crate) fn new(size: (i32, i32), scale: f32, levels: usize) -> Self {
         let (width, height) = (size.0.max(1) as f32, size.1.max(1) as f32);
-        let unit = (width / 1920.0).min(height / 1080.0).max(MIN_UNIT);
+        let unit = scale * unit(width / scale, height / scale);
         let steps = levels.saturating_sub(1) as f32;
         // The size of the tilted desktop without any scaling.
         let tilted = (
@@ -237,7 +251,7 @@ mod tests {
     #[test]
     fn the_animation_begins_with_the_desktop() {
         for size in SIZES {
-            let layout = Layout::new(size, 5);
+            let layout = Layout::new(size, 1.0, 5);
             let window = Area {
                 x: 100.0,
                 y: 50.0,
@@ -260,7 +274,7 @@ mod tests {
         assert_eq!((pose.panel, pose.label(8, 9)), (1.0, 1.0));
         for size in SIZES {
             for levels in 1..=WINDOW_LEVELS + 2 {
-                let layout = Layout::new(size, levels);
+                let layout = Layout::new(size, 1.0, levels);
                 let pixels = |size: (f32, f32)| {
                     let scaled = |length: f32| (length * layout.unit).round() as u32;
                     (scaled(size.0), scaled(size.1))
@@ -285,8 +299,18 @@ mod tests {
     }
 
     #[test]
+    fn large_screens_do_not_get_huge_text() {
+        let unit = |size, scale| Layout::new(size, scale, 4).unit;
+        assert_eq!(unit((1920, 1080), 1.0), 1.0);
+        assert!((unit((3840, 2160), 1.0) - 1.35).abs() < 0.001);
+        // Has as much room as a small screen, only with more pixels.
+        assert_eq!(unit((3840, 2160), 2.0), 2.0);
+        assert_eq!(unit((1024, 600), 1.0), MIN_UNIT);
+    }
+
+    #[test]
     fn layers_move_without_jumps() {
-        let layout = Layout::new((1920, 1080), 4);
+        let layout = Layout::new((1920, 1080), 1.0, 4);
         let corner = |step: i32| layout.plane(3, &Pose::new(step as f32 / 200.0))[1];
         for step in 0..200 {
             let (from, to) = (corner(step), corner(step + 1));

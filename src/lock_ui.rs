@@ -26,7 +26,7 @@ use crate::{
     config::{self, Colors as ColorSource, Settings},
     hyprland::{self, State},
     lock_gl::{Colors, Content, Layer, Painter},
-    lock_scene::{Area, LABEL_SIZE, Layout, PANEL_SIZE, WINDOW_LEVELS},
+    lock_scene::{self, Area, LABEL_SIZE, PANEL_SIZE, WINDOW_LEVELS},
     look::Look,
     models,
     panel::{BAR_HEIGHT, SlintPlatform, Windows},
@@ -607,7 +607,7 @@ fn visible_windows<'a>(state: &'a State, monitor: &str) -> Vec<VisibleWindow<'a>
     else {
         return Vec::new();
     };
-    let unit = Layout::new((width as i32, height as i32), 1).unit;
+    let unit = lock_scene::unit(width, height);
     state
         .windows_on(monitor, workspace)
         .into_iter()
@@ -641,7 +641,7 @@ mod tests {
     use super::*;
     use crate::{
         lock_gl::Scene,
-        lock_scene::Pose,
+        lock_scene::{Layout, Pose},
         wallpaper_gl::tests::{offscreen, render_with},
     };
 
@@ -754,7 +754,7 @@ mod tests {
         let mut facts = Facts::default();
         let mut panels = Panels::new(user);
         let size = (960, 540);
-        let layout = Layout::new(size, desktop.names.len());
+        let layout = Layout::new(size, 1.0, desktop.names.len());
         let labels = studio
             .labels(&renderer, &desktop.names, layout.unit)
             .unwrap();
