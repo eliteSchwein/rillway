@@ -37,6 +37,8 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) struct Item {
     /// Bus name directly followed by the object path.
     pub(crate) address: String,
+    /// Stays the same when the application restarts.
+    pub(crate) id: String,
     pub(crate) title: String,
     pub(crate) icon: Option<Icon>,
     pub(crate) attention: bool,
@@ -48,6 +50,7 @@ impl Item {
     pub(crate) fn for_test(index: usize) -> Self {
         Self {
             address: format!("app{index}/item"),
+            id: format!("app{index}"),
             title: format!("App {index}"),
             icon: None,
             attention: false,
@@ -344,7 +347,13 @@ impl Tray {
             .then(|| icon("Attention"))
             .flatten()
             .or_else(|| icon(""));
+        // All Electron applications count their icons with the same names.
+        let id = match text("Id") {
+            Some(id) if !id.starts_with("chrome_status_icon") => id.to_owned(),
+            _ => self.process_name(service).unwrap_or_default(),
+        };
         Ok(Some(Item {
+            id,
             title: text("Title").or(text("Id")).unwrap_or("Tray").to_owned(),
             menu: text("Menu")
                 .filter(|path| *path != "/" && *path != "/NO_DBUSMENU")
@@ -353,6 +362,14 @@ impl Tray {
             attention,
             address: address.to_owned(),
         }))
+    }
+
+    fn process_name(&self, service: &str) -> Option<String> {
+        let name = service.try_into().ok()?;
+        let bus = DBusProxy::new(&self.connection).ok()?;
+        let process = bus.get_connection_unix_process_id(name).ok()?;
+        let name = std::fs::read_to_string(format!("/proc/{process}/comm")).ok()?;
+        Some(name.trim_end().to_owned())
     }
 
     fn activate(&self, address: &str) -> zbus::Result<Option<Menu>> {

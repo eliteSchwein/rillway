@@ -34,7 +34,7 @@ Next to them are the icon and title of the focused window. The icon comes from t
 
 ## Tray
 
-The section left of the CPU shows the tray icons of running applications on outputs at least 700 pixels wide. If there is not enough room, the last slot counts the hidden icons. Icons that need attention are underlined in yellow.
+The section left of the CPU shows the tray icons of running applications on outputs at least 700 pixels wide. The arrow after them opens a window with all icons, also those without enough room in the bar. Its switches decide which icons are in the bar and which are only in the window. Icons that need attention are underlined in yellow, and so is the arrow for those that are only in the window.
 
 - Left click: open the application, or its menu if it only has one
 - Right click: open the menu
@@ -101,7 +101,7 @@ The templates in `matugen/` come from DankMaterialShell and have their own licen
 
 ## Bar
 
-The page `Bar` in the settings hides elements, and moves them within the left, center and right group. With a monitor chosen at the top, elements are only hidden there; the order is the same on all of them. Windows open below their element, and new notifications appear on the side of the bell. If a monitor is too narrow, the bar leaves out what is less important. Everything that opens a window also works with the commands below while its element is hidden.
+The page `Bar` in the settings hides elements, and moves them within the left, center and right group. With a monitor chosen at the top, elements are only hidden there; the order is the same on all of them. Windows open below their element, and new notifications appear on the side of the bell. `DISABLE ALL`, or `DISABLE` for a single monitor, turns off whole bars and gives their space to the windows; everything returns as it was with `ENABLE`. `rillway bars` does the same for all monitors. `Background` sets how solid the bars are. If a monitor is too narrow, the bar leaves out what is less important. Everything that opens a window also works with the commands below while its element is hidden.
 
 ## Settings
 
@@ -158,9 +158,10 @@ Applications come from the desktop entries, including newly installed ones. With
 
 | Command | Effect |
 |---|---|
-| `launcher`, `notifications`, `radio`, `calendar`, `system`, `control-center`, `desktops`, `activity`, `wallpapers`, `settings` | toggle the window on the focused monitor; `open` or `close` can follow |
+| `launcher`, `notifications`, `radio`, `calendar`, `system`, `control-center`, `desktops`, `activity`, `wallpapers`, `tray`, `settings` | toggle the window on the focused monitor; `open` or `close` can follow |
 | `close` | close whichever window is open |
 | `dnd [toggle\|on\|off\|status]` | "do not disturb"; prints the new state |
+| `bars [toggle\|on\|off\|status]` | the bars of all monitors; prints the new state |
 | `volume up\|down [percent]`, `volume mute` | default audio output, 5% without a number |
 | `mic mute` | default microphone |
 | `brightness up\|down [percent]` | built-in screens, needs `brightnessctl` |

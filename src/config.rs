@@ -22,6 +22,7 @@ pub(crate) struct Settings {
     pub(crate) wallpaper: Wallpaper,
     pub(crate) theme: Theme,
     pub(crate) bar: Bar,
+    pub(crate) tray: Tray,
     pub(crate) notifications: Notifications,
 }
 
@@ -136,6 +137,13 @@ impl Colors {
     }
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "kebab-case")]
+pub(crate) struct Tray {
+    /// The IDs of the icons that are only in the window of the tray.
+    pub(crate) hidden: Vec<String>,
+}
+
 /// A part of the bar.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
@@ -186,6 +194,10 @@ impl Element {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, rename_all = "kebab-case")]
 pub(crate) struct Bar {
+    /// Otherwise there are none on any monitor, whatever their own settings are.
+    pub(crate) enabled: bool,
+    /// How solid the background is, from 0 to 1.
+    pub(crate) opacity: f32,
     pub(crate) left: Vec<Element>,
     pub(crate) center: Vec<Element>,
     pub(crate) right: Vec<Element>,
@@ -195,17 +207,29 @@ pub(crate) struct Bar {
     pub(crate) monitors: BTreeMap<String, BarMonitor>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, rename_all = "kebab-case")]
 pub(crate) struct BarMonitor {
+    pub(crate) enabled: bool,
     /// In addition to those that are hidden everywhere.
     pub(crate) hidden: Vec<Element>,
+}
+
+impl Default for BarMonitor {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hidden: Vec::new(),
+        }
+    }
 }
 
 impl Default for Bar {
     fn default() -> Self {
         let [left, center, right] = [0..4, 4..5, 5..10].map(|range| Element::ALL[range].to_vec());
         Self {
+            enabled: true,
+            opacity: 0.7,
             left,
             center,
             right,
@@ -248,6 +272,10 @@ impl Bar {
         let special = self.monitors.get(monitor);
         self.hidden.contains(&element)
             || special.is_some_and(|monitor| monitor.hidden.contains(&element))
+    }
+
+    pub(crate) fn is_enabled(&self, monitor: &str) -> bool {
+        self.enabled && self.monitors.get(monitor).is_none_or(|bar| bar.enabled)
     }
 
     /// Shows or hides something on one monitor, or on all of them.

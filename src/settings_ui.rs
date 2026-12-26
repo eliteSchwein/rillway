@@ -36,6 +36,8 @@ const PAGES: [Page; 5] = [
         title: "Bar",
         details: "Layout, buttons, screens",
         settings: &[
+            "Disable all",
+            "Background",
             "App menu",
             "Notifications",
             "Desktops",
@@ -117,6 +119,9 @@ pub(crate) enum SettingsEvent {
     Glitch(bool),
     /// Which bars to change: 0 for all, or a monitor.
     Screen(usize),
+    /// Turns the chosen bars on or off.
+    ToggleBars,
+    BarOpacity(f32),
     /// Contain the position in `Element::ALL`.
     ToggleElement(usize),
     /// The second value is whether to move it to the right.
@@ -201,6 +206,32 @@ impl SettingsView {
 
     fn monitor(&self) -> Option<&str> {
         self.monitors.get(self.screen?).map(String::as_str)
+    }
+
+    /// Whether the chosen bars are on, a description, and whether that can be changed.
+    fn bar_state(&self, bar: &config::Bar) -> (bool, String, bool) {
+        if let Some(monitor) = self.monitor() {
+            let details = match (bar.enabled, bar.is_enabled(monitor)) {
+                (false, _) => "Off on all screens",
+                (true, true) => "On",
+                (true, false) => "Off on this screen",
+            };
+            return (bar.is_enabled(monitor), details.into(), bar.enabled);
+        }
+        let off: Vec<&str> = self
+            .monitors
+            .iter()
+            .map(String::as_str)
+            .filter(|monitor| !bar.is_enabled(monitor))
+            .collect();
+        let details = if !bar.enabled {
+            "Off on all screens".into()
+        } else if off.is_empty() {
+            "On".into()
+        } else {
+            format!("Off on {}", off.join(", "))
+        };
+        (bar.enabled, details, true)
     }
 
     fn bar_rows(&self, bar: &config::Bar) -> Vec<BarRow> {
@@ -311,6 +342,20 @@ impl SettingsView {
                 self.screen = index.checked_sub(1);
                 return Vec::new();
             }
+            SettingsEvent::ToggleBars => {
+                let mut bar = settings.bar.clone();
+                let Some(monitor) = self.monitor() else {
+                    return vec![(&["bar", "enabled"], Some(value(!bar.enabled)))];
+                };
+                let special = bar.monitors.entry(monitor.into()).or_default();
+                special.enabled = !special.enabled;
+                (&["bar", "monitors"], save_monitors(&bar))
+            }
+            SettingsEvent::BarOpacity(position) => {
+                // Steps of 5 %, written without the errors of binary fractions.
+                let steps = (f64::from(position) * 20.0).round();
+                (&["bar", "opacity"], value(steps / 20.0))
+            }
             SettingsEvent::ToggleElement(index) => {
                 let Some(element) = Element::ALL.get(index) else {
                     return Vec::new();
@@ -341,6 +386,7 @@ impl SettingsView {
                 // The wallpaper itself stays, because it is not changed here.
                 return vec![
                     (&["bar"], None),
+                    (&["tray"], None),
                     (&["theme"], None),
                     (&["notifications"], None),
                     (&["wallpaper", "folder"], None),
@@ -433,6 +479,13 @@ impl SettingsView {
             .collect();
         window.set_screens(models::update(window.get_screens(), screens));
         window.set_screen(self.screen.map_or(0, |screen| screen as i32 + 1));
+        let (bars_on, bars_details, can_toggle) = self.bar_state(&settings.bar);
+        window.set_bars_on(bars_on);
+        window.set_bars_details(bars_details.into());
+        window.set_can_toggle_bars(can_toggle);
+        let opacity = settings.bar.opacity.clamp(0.0, 1.0);
+        window.set_bar_opacity(opacity);
+        window.set_bar_opacity_text(format!("{:.0}%", opacity * 100.0).into());
         let rows = self.bar_rows(&settings.bar);
         window.set_bar_rows(models::update(window.get_bar_rows(), rows));
         let ([deployed, changed], has_deployed) = config.paths();
@@ -488,6 +541,7 @@ fn save_monitors(bar: &config::Bar) -> Item {
     monitors.set_implicit(true);
     for (name, monitor) in &bar.monitors {
         let mut table = Table::new();
+        table.insert("enabled", value(monitor.enabled));
         table.insert("hidden", names(&monitor.hidden));
         monitors.insert(name, Item::Table(table));
     }
@@ -528,6 +582,7 @@ mod tests {
             (SettingsEvent::Light(true), "theme.mode", "\"light\""),
             (SettingsEvent::Contrast(0.0), "theme.contrast", "-1.0"),
             (SettingsEvent::Contrast(0.66), "theme.contrast", "0.3"),
+            (SettingsEvent::BarOpacity(0.34), "bar.opacity", "0.35"),
             (SettingsEvent::Duration(0.0), "wallpaper.duration", "200"),
             (SettingsEvent::Duration(1.0), "wallpaper.duration", "3000"),
             (
@@ -618,6 +673,36 @@ mod tests {
         view.handle(SettingsEvent::Screen(2), &settings);
         view.set_monitors(vec!["DP-1".into()]);
         assert_eq!(view.monitor(), None);
+    }
+
+    #[test]
+    fn bars_can_be_turned_off_together_or_alone() {
+        let mut view = SettingsView::default();
+        view.set_monitors(vec!["DP-1".into(), "DP-2".into()]);
+        let mut settings = Settings::default();
+        let changes = view.handle(SettingsEvent::ToggleBars, &settings);
+        assert_eq!(changes[0].0, ["bar", "enabled"]);
+        assert_eq!(changes[0].1.as_ref().unwrap().as_bool(), Some(false));
+
+        view.handle(SettingsEvent::Screen(2), &settings);
+        let changes = view.handle(SettingsEvent::ToggleBars, &settings);
+        let monitors = changes[0].1.as_ref().unwrap();
+        assert_eq!(monitors["DP-2"]["enabled"].as_bool(), Some(false));
+        settings
+            .bar
+            .monitors
+            .entry("DP-2".into())
+            .or_default()
+            .enabled = false;
+        let state = view.bar_state(&settings.bar);
+        assert_eq!(state, (false, "Off on this screen".into(), true));
+        view.handle(SettingsEvent::Screen(0), &settings);
+        let state = view.bar_state(&settings.bar);
+        assert_eq!(state, (true, "Off on DP-2".into(), true));
+        // A single one cannot be turned on while all are off.
+        settings.bar.enabled = false;
+        view.handle(SettingsEvent::Screen(1), &settings);
+        assert!(!view.bar_state(&settings.bar).2);
     }
 
     #[test]

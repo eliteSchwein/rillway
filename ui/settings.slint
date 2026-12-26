@@ -387,6 +387,12 @@ export component SettingsWindow inherits Window {
     in property <[string]> screens;
     in property <int> screen;
     in property <[BarRow]> bar-rows;
+    // Of the chosen screen.
+    in property <bool> bars-on;
+    in property <string> bars-details;
+    in property <bool> can-toggle-bars;
+    in property <float> bar-opacity;
+    in property <string> bar-opacity-text;
     in property <string> deployed-path;
     in property <bool> has-deployed;
     in property <string> changed-path;
@@ -401,6 +407,8 @@ export component SettingsWindow inherits Window {
     callback set-glitch(bool);
     callback set-duration(float);
     callback select-screen(int);
+    callback toggle-bars;
+    callback set-bar-opacity(float);
     callback toggle-element(int);
     // The second value is whether to move it to the right.
     callback move-element(int, bool);
@@ -670,6 +678,25 @@ export component SettingsWindow inherits Window {
                         current: root.screen;
                         selected(i) => { root.select-screen(i); }
                     }
+                }
+
+                if root.page == 1: SettingRow {
+                    text: root.screen == 0 ? "Bars" : "Bar";
+                    details: root.bars-details;
+
+                    SlantedButton {
+                        text: (root.bars-on ? "DISABLE" : "ENABLE") + (root.screen == 0 ? " ALL" : "");
+                        enabled: root.can-toggle-bars;
+                        clicked => { root.toggle-bars(); }
+                    }
+                }
+
+                if root.page == 1 && root.screen == 0: SliderRow {
+                    text: "Background";
+                    details: "How solid it is";
+                    value: root.bar-opacity;
+                    value-text: root.bar-opacity-text;
+                    moved(value) => { root.set-bar-opacity(value); }
                 }
 
                 for row in root.page == 1 ? root.bar-rows : []: VerticalLayout {

@@ -65,6 +65,9 @@ impl Default for Layout {
 
 impl Layout {
     pub(crate) fn new(settings: &config::Bar, monitor: &str) -> Self {
+        if !settings.is_enabled(monitor) {
+            return Self([Vec::new(), Vec::new(), Vec::new()]);
+        }
         let settings = settings.completed();
         let visible = |elements: &[Element]| {
             elements
@@ -74,6 +77,10 @@ impl Layout {
                 .collect()
         };
         Self([&settings.left, &settings.center, &settings.right].map(|group| visible(group)))
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.iter().all(Vec::is_empty)
     }
 
     pub(crate) fn side(&self, element: Element) -> Option<Side> {
@@ -372,6 +379,10 @@ impl Arrangement {
         true
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.borrow().is_empty()
+    }
+
     pub(crate) fn side(&self, element: Element) -> Option<Side> {
         self.0.borrow().side(element)
     }
@@ -480,6 +491,16 @@ mod tests {
         assert!(!first.clock.shown && !second.clock.shown && !first.center.shown);
         assert_eq!(first.desktops.x, first.apps.x + first.apps.width + GAP);
         assert_eq!(Layout::new(&settings, "DP-1").side(Element::Clock), None);
+    }
+
+    #[test]
+    fn bars_can_be_disabled() {
+        let mut settings = config::Bar::default();
+        settings.monitors.entry("DP-1".into()).or_default().enabled = false;
+        assert!(Layout::new(&settings, "DP-1").is_empty());
+        assert_eq!(Layout::new(&settings, "DP-2"), Layout::default());
+        settings.enabled = false;
+        assert!(Layout::new(&settings, "DP-2").is_empty());
     }
 
     #[test]

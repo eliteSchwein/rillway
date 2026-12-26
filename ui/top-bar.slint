@@ -172,7 +172,9 @@ component Plate inherits Path {
     // scale at exactly one, which otherwise shortens wide plates noticeably.
     viewbox-width: self.width / 1px - 1;
     viewbox-height: 33;
-    fill: Theme.surface;
+    in property <float> solidity;
+
+    fill: Theme.surface.with-alpha(root.solidity);
     stroke: Theme.outline;
     stroke-width: 1px;
 }
@@ -362,7 +364,13 @@ export component TopBar inherits Window {
     in property <string> audio-reading: "—";
     in property <bool> audio-active;
     in property <bool> muted;
+    // From 0 (transparent) to 1.
+    in property <float> plate-solidity: 0.7;
+    // Those that are not only in the window of the tray.
     in property <[TrayItem]> tray;
+    in property <bool> has-tray;
+    // Whether an icon that is only there needs attention.
+    in property <bool> tray-attention;
     in property <[DesktopCell]> desktops;
     // Whether the focused window is on this monitor. The other two stay while it disappears.
     in property <bool> window-focused;
@@ -407,7 +415,8 @@ export component TopBar inherits Window {
         date-width: root.date-width,
         has-media: root.has-media,
         media-width: ceil(media-label.preferred-width / 1px) * 1px,
-        tray: root.tray.length,
+        // The arrow comes after the icons.
+        tray: root.has-tray ? root.tray.length + 1 : 0,
         meters: root.first-gpu + root.gpus.length,
         activity-width: root.recordings * 24px + (root.update-count > 0 ? 20px + ceil(update-label.preferred-width / 1px) * 1px : -10px),
     });
@@ -429,6 +438,7 @@ export component TopBar inherits Window {
     callback hover-desktop(int, bool, length);
     // The second argument is the middle of the icon.
     callback tray-activate(string, length);
+    callback toggle-tray;
     callback tray-menu(string, length);
     callback tray-activate-secondary(string);
     private property <BarSection> apps-section: root.geometry.apps;
@@ -482,8 +492,8 @@ export component TopBar inherits Window {
     private property <int> first-gpu: root.has-battery ? 3 : 2;
     // The battery takes the place of another meter if there is no room for all, or -1.
     out property <int> battery-slot: root.has-battery ? min(2, root.meters - 1) : -1;
-    // The last slot counts the icons that do not fit.
-    private property <int> tray-icons: root.tray.length > root.tray-section.count ? root.tray-section.count - 1 : root.tray.length;
+    // The last slot belongs to the arrow. Icons that do not fit are in its window.
+    private property <int> tray-icons: min(root.tray.length, root.tray-section.count - 1);
 
     title: "Rillway";
     preferred-width: 1600px;
@@ -494,12 +504,14 @@ export component TopBar inherits Window {
 
     // Extends past the window so that its left stroke stays off screen.
     if root.geometry.left.shown: Plate {
+        solidity: root.plate-solidity;
         x: -8px;
         width: root.geometry.left.right - self.x;
         commands: "M 0 -2 L " + (self.width / 1px - 1) + " -2 L " + (self.width / 1px - 1) + " 19 L " + (self.width / 1px - 15) + " 33 L 0 33 Z";
     }
 
     if root.geometry.center.shown: Plate {
+        solidity: root.plate-solidity;
         x: root.geometry.center.left;
         width: root.geometry.center.right - self.x;
         commands: "M 0 -2 L " + (self.width / 1px - 1) + " -2 L " + (self.width / 1px - 1) + " 19 L " + (self.width / 1px - 15) + " 33 L 14 33 L 0 19 Z";
@@ -507,6 +519,7 @@ export component TopBar inherits Window {
 
     // Extends past the window so that its right stroke stays off screen.
     if root.geometry.right.shown: Plate {
+        solidity: root.plate-solidity;
         x: root.geometry.right.left;
         width: root.width + 8px - self.x;
         commands: "M 0 -2 L " + (self.width / 1px - 1) + " -2 L " + (self.width / 1px - 1) + " 33 L 14 33 L 0 19 Z";
@@ -873,14 +886,36 @@ export component TopBar inherits Window {
         }
     }
 
-    if root.tray-section.shown && root.tray-section.count > root.tray-icons: BarText {
+    tray-arrow := Rectangle {
+        private property <bool> lit: tray-touch.has-hover || root.open-overlay == "TRAY";
+
         x: root.tray-section.x + root.tray-icons * 26px;
         width: 26px;
-        height: 100%;
-        text: "+" + (root.tray.length - root.tray-icons);
-        horizontal-alignment: center;
-        color: Theme.text-muted;
-        font-size: 15px;
+        height: 34px;
+        visible: root.tray-section.shown;
+
+        Icon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 12px;
+            commands: root.open-overlay == "TRAY" ? "M 2 9.5 L 7 4.5 L 12 9.5" : "M 2 4.5 L 7 9.5 L 12 4.5";
+            stroke: tray-arrow.lit ? Theme.cyan : Theme.text;
+            animate stroke { duration: Theme.hover-time; }
+        }
+
+        Rectangle {
+            y: 31px;
+            width: root.tray-attention || tray-arrow.lit ? 20px : 0px;
+            height: 3px;
+            background: root.tray-attention ? Theme.yellow : Theme.cyan;
+            animate width { duration: Theme.hover-time; easing: ease-out; }
+        }
+
+        tray-touch := ClickArea {
+            enabled: root.tray-section.shown;
+            accessible-label: "All tray icons";
+            clicked => { root.toggle-tray(); }
+        }
     }
 
     if root.meters > 0 && root.battery-slot != 0: Meter {

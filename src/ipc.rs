@@ -20,10 +20,11 @@ Usage: rillway [command]
 Without a command, Rillway starts the bar. The commands control the running one:
 
   launcher | notifications | radio | calendar | system | control-center | desktops
-  | activity | wallpapers | settings
+  | activity | wallpapers | tray | settings
                       [toggle | open | close]   a window on the focused monitor
   close               close whichever window is open
   dnd                 [toggle | on | off | status]
+  bars                [toggle | on | off | status]   on all monitors
   volume              up [percent] | down [percent] | mute
   mic                 mute
   brightness          up [percent] | down [percent]
@@ -52,6 +53,7 @@ pub(crate) enum Window {
     Desktops,
     Activity,
     Wallpapers,
+    Tray,
     Settings,
 }
 
@@ -86,6 +88,8 @@ pub(crate) enum PanelCommand {
     CloseWindow,
     /// Only answers with the state for `None`.
     DoNotDisturb(Option<Change>),
+    /// The same for the bars of all monitors.
+    Bars(Option<Change>),
     Media(MediaKey),
     /// Picks any other image for `None`.
     Wallpaper(Option<PathBuf>),
@@ -141,6 +145,7 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Command, String> {
         ["desktops", change @ ..] => window(Window::Desktops, change)?,
         ["activity", change @ ..] => window(Window::Activity, change)?,
         ["wallpapers", change @ ..] => window(Window::Wallpapers, change)?,
+        ["tray", change @ ..] => window(Window::Tray, change)?,
         ["settings", change @ ..] => window(Window::Settings, change)?,
         ["wallpaper", "random"] => Command::Panel(PanelCommand::Wallpaper(None)),
         ["wallpaper", image] => {
@@ -158,6 +163,10 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Command, String> {
         ["dnd", "on"] => Command::Panel(PanelCommand::DoNotDisturb(Some(Change::On))),
         ["dnd", "off"] => Command::Panel(PanelCommand::DoNotDisturb(Some(Change::Off))),
         ["dnd", "status"] => Command::Panel(PanelCommand::DoNotDisturb(None)),
+        ["bars"] | ["bars", "toggle"] => Command::Panel(PanelCommand::Bars(Some(Change::Toggle))),
+        ["bars", "on"] => Command::Panel(PanelCommand::Bars(Some(Change::On))),
+        ["bars", "off"] => Command::Panel(PanelCommand::Bars(Some(Change::Off))),
+        ["bars", "status"] => Command::Panel(PanelCommand::Bars(None)),
         ["volume", "up", amount @ ..] => Command::System(Action::NudgeVolume(step(amount, 1)?)),
         ["volume", "down", amount @ ..] => Command::System(Action::NudgeVolume(step(amount, -1)?)),
         ["volume", "mute"] => Command::System(Action::ToggleMute),
@@ -300,6 +309,10 @@ mod tests {
                 "/dev/null".into()
             ))))
         );
+        let bars = |change| Ok(Command::Panel(PanelCommand::Bars(change)));
+        assert_eq!(read("bars"), bars(Some(Change::Toggle)));
+        assert_eq!(read("bars off"), bars(Some(Change::Off)));
+        assert_eq!(read("bars status"), bars(None));
         let volume = |change| Ok(Command::System(Action::NudgeVolume(change)));
         assert_eq!(read("volume up"), volume(5));
         assert_eq!(read("volume down 3"), volume(-3));
@@ -314,6 +327,7 @@ mod tests {
             "volume up -5",
             "volume up 1 2",
             "dnd maybe",
+            "bars open",
             "wallpaper",
             "wallpaper /does/not/exist.png",
         ] {

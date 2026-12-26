@@ -74,7 +74,7 @@ use wayland_client::{
 use crate::{
     ActivityWindow, AppLauncher, CalendarWindow, ControlCenter, Cursor, DesktopOverview,
     DesktopPreview, NotificationCenter, RadioWindow, SettingsWindow, SystemWindow, Theme,
-    ToastWindow, TopBar, TrayMenu, WallpaperPicker, activity,
+    ToastWindow, TopBar, TrayMenu, TrayWindow, WallpaperPicker, activity,
     activity_ui::{self, ActivityView},
     agenda::{self, Request as AgendaRequest},
     bar_layout::{Arrangement, Layout as BarLayout, Side},
@@ -124,6 +124,7 @@ const DESKTOPS: &str = "DESKTOPS";
 const NOTIFICATIONS: &str = "NOTIFICATIONS";
 const RADIO: &str = "RADIO";
 const WALLPAPERS: &str = "WALLPAPERS";
+const TRAY: &str = "TRAY";
 const SETTINGS: &str = "SETTINGS";
 const NOTIFICATIONS_SIZE: (u32, u32) = (460, 600);
 /// The part of an output that popups leave free, for bars and the gap below them.
@@ -144,10 +145,21 @@ struct BarId(u32);
 
 /// Requests that need the panel, which is not reachable from within a Slint callback.
 #[derive(Clone, Copy, Debug, PartialEq)]
+enum TrayClick {
+    Activate,
+    ActivateSecondary,
+    OpenMenu,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum UiEvent {
     /// Contains the bar that was clicked and the title.
     ToggleOverlay(BarId, &'static str),
     SelectMenuRow(usize),
+    /// From the window of the tray, with the position in the list.
+    ClickTrayItem(usize, TrayClick),
+    /// Contains the position in the list.
+    ToggleTrayItem(usize),
     /// Contains the bar, the workspace and the middle of its cell.
     EnterDesktop(BarId, i32, f32),
     LeaveDesktop(BarId, i32),
@@ -317,6 +329,7 @@ impl BarUi {
             move || emit(&events, UiEvent::ToggleOverlay(id, title))
         };
         self.bar.on_toggle_apps(toggle(APPS));
+        self.bar.on_toggle_tray(toggle(TRAY));
         self.bar.on_toggle_control_center(toggle(CONTROL_CENTER));
         self.bar.on_toggle_activity(toggle(ACTIVITY));
         self.bar.on_toggle_system(toggle(SYSTEM));
@@ -345,6 +358,8 @@ struct Ui {
     calendar_window: UiWindow,
     menu: TrayMenu,
     menu_window: UiWindow,
+    tray: TrayWindow,
+    tray_window: UiWindow,
     preview: DesktopPreview,
     preview_window: UiWindow,
     overview: DesktopOverview,
@@ -377,6 +392,8 @@ impl Ui {
         let calendar_window = UiWindow::new(&calendar, &windows)?;
         let menu = TrayMenu::new()?;
         let menu_window = UiWindow::new(&menu, &windows)?;
+        let tray = TrayWindow::new()?;
+        let tray_window = UiWindow::new(&tray, &windows)?;
         let preview = DesktopPreview::new()?;
         let preview_window = UiWindow::new(&preview, &windows)?;
         let overview = DesktopOverview::new()?;
@@ -406,6 +423,8 @@ impl Ui {
             calendar_window,
             menu,
             menu_window,
+            tray,
+            tray_window,
             preview,
             preview_window,
             overview,
@@ -435,6 +454,7 @@ impl Ui {
     fn apply_look(&self, look: &Look) {
         look.apply(&self.calendar.global::<Theme>());
         look.apply(&self.menu.global::<Theme>());
+        look.apply(&self.tray.global::<Theme>());
         look.apply(&self.preview.global::<Theme>());
         look.apply(&self.overview.global::<Theme>());
         look.apply(&self.notifications.global::<Theme>());
@@ -530,6 +550,7 @@ impl Ui {
         });
         self.connect_center(events);
         self.connect_picker(events);
+        self.connect_tray(events);
         self.connect_settings(events);
         let on_row = |event: fn(usize) -> UiEvent| {
             let events = events.clone();
@@ -554,6 +575,29 @@ impl Ui {
             move |row| {
                 if let Ok(row) = usize::try_from(row) {
                     emit(&events, UiEvent::SelectMenuRow(row));
+                }
+            }
+        });
+    }
+
+    fn connect_tray(&self, events: &Sender<UiEvent>) {
+        let on = |click: TrayClick| {
+            let events = events.clone();
+            move |index| {
+                if let Ok(index) = usize::try_from(index) {
+                    emit(&events, UiEvent::ClickTrayItem(index, click));
+                }
+            }
+        };
+        self.tray.on_activate(on(TrayClick::Activate));
+        self.tray.on_open_menu(on(TrayClick::OpenMenu));
+        self.tray
+            .on_activate_secondary(on(TrayClick::ActivateSecondary));
+        self.tray.on_toggle({
+            let events = events.clone();
+            move |index| {
+                if let Ok(index) = usize::try_from(index) {
+                    emit(&events, UiEvent::ToggleTrayItem(index));
                 }
             }
         });
@@ -625,6 +669,9 @@ impl Ui {
         settings.on_set_glitch(on(events, SettingsEvent::Glitch));
         settings.on_set_duration(on(events, SettingsEvent::Duration));
         settings.on_select_screen(on(events, move |i| SettingsEvent::Screen(index(i))));
+        let toggle_bars = on(events, |()| SettingsEvent::ToggleBars);
+        settings.on_toggle_bars(move || toggle_bars(()));
+        settings.on_set_bar_opacity(on(events, SettingsEvent::BarOpacity));
         settings.on_toggle_element(on(events, move |i| SettingsEvent::ToggleElement(index(i))));
         settings.on_move_element({
             let events = events.clone();
@@ -913,6 +960,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         desktops: State::default(),
         tray,
         tray_items: Vec::new(),
+        hidden_tray: Vec::new(),
         history: History::default(),
         notification_requests,
         do_not_disturb: false,
@@ -1403,26 +1451,49 @@ impl Bar {
         is_replaced
     }
 
-    fn show_tray(&self, items: &[tray::Item], compositor: &CompositorState) {
-        tray_ui::show_items(&self.ui, items, self.surface.scale);
+    fn show_tray(&self, items: &[tray::Item], hidden: &[String], compositor: &CompositorState) {
+        tray_ui::show_items(&self.ui, items, hidden, self.surface.scale);
         // The plate grows and shrinks with the number of icons.
         self.update_input_region(compositor);
     }
 
+    /// Windows can use the space of an empty bar. Applied by the next commit.
+    fn reserve_space(&self) {
+        let height = if self.arrangement.is_empty() {
+            0
+        } else {
+            BAR_HEIGHT as i32
+        };
+        self.surface.layer.set_exclusive_zone(height);
+    }
+
     /// Below an element if possible, or else where it would usually be.
     fn placement(&self, element: Element, width: u32) -> Placement {
+        let section = Arrangement::section(&self.ui, element);
+        let middle = section
+            .shown
+            .then_some((section.touch_left + section.touch_right) / 2.0);
+        self.placement_at(element, middle, width)
+    }
+
+    /// The middle of the arrow after the tray icons, if it is shown.
+    fn tray_arrow(&self) -> Option<f32> {
+        let tray = Arrangement::section(&self.ui, Element::Tray);
+        let icons = (tray.count - 1).min(self.ui.get_tray().row_count() as i32);
+        tray.shown.then_some(tray.x + icons as f32 * 26.0 + 13.0)
+    }
+
+    /// Below a position within the element.
+    fn placement_at(&self, element: Element, middle: Option<f32>, width: u32) -> Placement {
         let available = self.surface.logical_size.map_or(0, |(width, _)| width) as i32;
         let width = width as i32;
-        let section = Arrangement::section(&self.ui, element);
-        let side = self.arrangement.side(element);
-        let Some(side) = side.filter(|_| section.shown) else {
+        let Some((side, middle)) = self.arrangement.side(element).zip(middle) else {
             return match BarLayout::default().side(element) {
                 Some(Side::Left) => Placement::Left(0),
                 Some(Side::Right) => Placement::Right(0),
                 Some(Side::Center) | None => Placement::Center,
             };
         };
-        let middle = (section.touch_left + section.touch_right) / 2.0;
         let left = (middle as i32 - width / 2).clamp(0, (available - width).max(0));
         match side {
             Side::Left => Placement::Left(left),
@@ -1581,6 +1652,8 @@ struct Panel {
     desktops: State,
     tray: Sender<Request>,
     tray_items: Vec<tray::Item>,
+    /// The IDs of those that are only in the window of the tray.
+    hidden_tray: Vec<String>,
     history: History,
     notification_requests: Sender<notifications::Request>,
     do_not_disturb: bool,
@@ -1624,8 +1697,10 @@ impl Panel {
             .and_then(|info| info.name)
             .unwrap_or_default();
         let contents = self.ui.new_bar()?;
-        let layout = BarLayout::new(&self.config.settings().bar, &output_name);
+        let settings = &self.config.settings().bar;
+        let layout = BarLayout::new(settings, &output_name);
         contents.arrangement.set(&contents.bar, layout);
+        contents.bar.set_plate_solidity(settings.opacity);
         contents.connect(id, &self.ui_event_sender);
         controls::connect(&contents.bar, self.actions.clone());
         let anchor = self.menu_anchor.clone();
@@ -1660,9 +1735,7 @@ impl Panel {
         );
         layer.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
         layer.set_size(0, BAR_HEIGHT);
-        layer.set_exclusive_zone(BAR_HEIGHT as i32);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-        layer.commit();
         let mut bar = Bar {
             id,
             output_name,
@@ -1672,8 +1745,10 @@ impl Panel {
             surface: SlintSurface::new(layer, contents.window),
             focus: FocusView::default(),
         };
+        bar.reserve_space();
+        bar.surface.layer.commit();
         bar.show_desktops(&self.desktops, &self.compositor);
-        bar.show_tray(&self.tray_items, &self.compositor);
+        bar.show_tray(&self.tray_items, &self.hidden_tray, &self.compositor);
         self.bars.push(bar);
         Ok(())
     }
@@ -1890,6 +1965,7 @@ impl Panel {
         let visible = self.reveal.visible();
         self.ui.calendar.set_reveal(visible);
         self.ui.menu.set_reveal(visible);
+        self.ui.tray.set_reveal(visible);
         self.ui.overview.set_reveal(visible);
         self.ui.notifications.set_reveal(visible);
         self.ui.radio.set_reveal(visible);
@@ -1923,6 +1999,8 @@ impl Panel {
                         self.update_menu();
                     }
                 }
+                UiEvent::ClickTrayItem(index, click) => self.click_tray_item(index, click),
+                UiEvent::ToggleTrayItem(index) => self.toggle_tray_item(index),
                 UiEvent::EnterDesktop(bar, workspace, middle) => {
                     self.hovered = Some(Hovered {
                         bar,
@@ -2037,6 +2115,7 @@ impl Panel {
             ACTIVITY => self.open_activity(bar),
             SYSTEM => self.open_system(bar),
             CALENDAR => self.open_calendar(bar),
+            TRAY => self.open_tray(bar),
             WALLPAPERS => self.open_picker(bar),
             SETTINGS => self.open_settings(),
             _ => {}
@@ -2070,6 +2149,7 @@ impl Panel {
                     ipc::Window::Desktops => DESKTOPS,
                     ipc::Window::Activity => ACTIVITY,
                     ipc::Window::Wallpapers => WALLPAPERS,
+                    ipc::Window::Tray => TRAY,
                     ipc::Window::Settings => SETTINGS,
                 };
                 let is_open = self.overlay == Some(title);
@@ -2083,6 +2163,7 @@ impl Panel {
                     if self.overlay != Some(title) {
                         return Err(match window {
                             ipc::Window::Radio => "no media player is running",
+                            ipc::Window::Tray => "the tray is empty",
                             _ => "the window is unavailable",
                         }
                         .into());
@@ -2095,6 +2176,17 @@ impl Panel {
                     self.set_do_not_disturb(change.apply(self.do_not_disturb));
                 }
                 return Ok(if self.do_not_disturb { "on" } else { "off" }.into());
+            }
+            PanelCommand::Bars(change) => {
+                let is_on = self.config.settings().bar.enabled;
+                let new = change.map_or(is_on, |change| change.apply(is_on));
+                if new != is_on {
+                    self.save_settings(&[(&["bar", "enabled"], Some(toml_edit::value(new)))]);
+                    if self.config.settings().bar.enabled != new {
+                        return Err("could not save the settings".into());
+                    }
+                }
+                return Ok(if new { "on" } else { "off" }.into());
             }
             PanelCommand::Wallpaper(image) => {
                 let image = match image {
@@ -2413,13 +2505,21 @@ impl Panel {
             wallpaper,
             theme,
             bar: bar_settings,
+            tray,
             notifications,
         } = self.config.settings().clone();
         for bar in &self.bars {
+            bar.ui.set_plate_solidity(bar_settings.opacity);
             let layout = BarLayout::new(&bar_settings, &bar.output_name);
             if bar.arrangement.set(&bar.ui, layout) {
                 bar.update_input_region(&self.compositor);
+                bar.reserve_space();
+                bar.surface.layer.commit();
             }
+        }
+        if tray.hidden != self.hidden_tray {
+            self.hidden_tray = tray.hidden;
+            self.show_tray_items();
         }
         let wallpapers = Wallpapers::new(&wallpaper);
         if wallpapers != self.shown_wallpapers {
@@ -3122,13 +3222,95 @@ impl Panel {
         self.overview = Some(Overview { view, pictures });
     }
 
+    fn show_tray_items(&mut self) {
+        for bar in &self.bars {
+            bar.show_tray(&self.tray_items, &self.hidden_tray, &self.compositor);
+        }
+        if self.overlay != Some(TRAY) {
+            return;
+        }
+        let Some(bar) = self.popup_bar.and_then(|id| self.bar(id)) else {
+            return;
+        };
+        if self.tray_items.is_empty() {
+            self.close_popup();
+            return;
+        }
+        let height = self.limit_height(bar, tray_ui::window_height(&self.tray_items));
+        if let Some(popup) = &self.popup {
+            popup.layer.set_size(tray_ui::WINDOW_WIDTH, height);
+            popup.layer.commit();
+            self.show_tray_window(popup.scale);
+        }
+    }
+
+    fn show_tray_window(&self, scale: u32) {
+        tray_ui::show_window(&self.ui.tray, &self.tray_items, &self.hidden_tray, scale);
+    }
+
+    fn open_tray(&mut self, id: BarId) {
+        let Some(bar) = self.bar(id) else {
+            return;
+        };
+        if self.tray_items.is_empty() {
+            return;
+        }
+        let width = tray_ui::WINDOW_WIDTH;
+        let height = self.limit_height(bar, tray_ui::window_height(&self.tray_items));
+        let placement = bar.placement_at(Element::Tray, bar.tray_arrow(), width);
+        self.show_tray_window(bar.surface.scale);
+        bar.ui.set_open_overlay(TRAY.into());
+        self.overlay = Some(TRAY);
+        self.ui.tray.set_mirrored(placement.is_left());
+        self.open_popup(
+            id,
+            self.ui.tray_window.clone(),
+            (width, height),
+            placement,
+            "rillway-tray",
+        );
+    }
+
+    fn click_tray_item(&mut self, index: usize, click: TrayClick) {
+        let Some(item) = self.tray_items.get(index) else {
+            return;
+        };
+        let address = item.address.clone();
+        let request = match click {
+            TrayClick::Activate => Request::Activate(address),
+            TrayClick::ActivateSecondary => Request::ActivateSecondary(address),
+            TrayClick::OpenMenu => Request::OpenMenu(address),
+        };
+        // A menu opens where the window was.
+        if let Some(bar) = self.popup_bar.and_then(|id| self.bar(id)) {
+            let width = bar.surface.logical_size.map_or(0, |(width, _)| width) as f32;
+            let middle = bar.tray_arrow().unwrap_or(width);
+            self.menu_anchor.set(Some((bar.id, middle)));
+        }
+        // Stays until the menu arrives, which replaces it.
+        if click != TrayClick::OpenMenu {
+            self.close_popup();
+        }
+        if self.tray.send(request).is_err() {
+            eprintln!("rillway: the tray has stopped");
+        }
+    }
+
+    fn toggle_tray_item(&mut self, index: usize) {
+        let Some(item) = self.tray_items.get(index) else {
+            return;
+        };
+        let hidden: toml_edit::Array = tray_ui::toggle(&self.hidden_tray, &item.id)
+            .into_iter()
+            .collect();
+        self.save_settings(&[(&["tray", "hidden"], Some(toml_edit::value(hidden)))]);
+    }
+
     fn show_tray(&mut self, update: Update) {
         match update {
             Update::Items(items) => {
                 self.tray_items = items;
-                for bar in &self.bars {
-                    bar.show_tray(&self.tray_items, &self.compositor);
-                }
+                self.show_tray_items();
             }
             Update::Menu(menu) => {
                 let Some((id, middle)) = self.menu_anchor.get() else {
@@ -3389,7 +3571,7 @@ impl CompositorHandler for Panel {
         if let Some(bar) = bar {
             // Loads the icons in the new resolution.
             bar.show_desktops(&self.desktops, &self.compositor);
-            bar.show_tray(&self.tray_items, &self.compositor);
+            bar.show_tray(&self.tray_items, &self.hidden_tray, &self.compositor);
         }
     }
 
@@ -4297,13 +4479,14 @@ mod tests {
             render(window, width, height);
         };
         open(1);
+        assert_eq!(clicked(970.0, 169.0), event(SettingsEvent::ToggleBars));
         // The first row is below a heading.
         assert_eq!(
-            clicked(400.0, 200.0),
+            clicked(400.0, 312.0),
             event(SettingsEvent::ToggleElement(0))
         );
         assert_eq!(
-            clicked(400.0, 248.0),
+            clicked(400.0, 360.0),
             event(SettingsEvent::ToggleElement(1))
         );
         open(2);
@@ -4615,7 +4798,7 @@ mod tests {
         let bar = ui.new_bar()?;
         let (sender, requests) = mpsc::channel();
         media::connect(&bar.bar, &sender);
-        tray_ui::show_items(&bar.bar, &tray_items(2), 1);
+        tray_ui::show_items(&bar.bar, &tray_items(2), &[], 1);
         let window = &bar.window.window;
         render(window, 1920, BAR_HEIGHT);
         let without_media = right_start(&bar);
@@ -4864,7 +5047,7 @@ mod tests {
     fn bar_has_three_groups_and_highlights_the_open_section() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         let bar = ui.new_bar()?;
-        tray_ui::show_items(&bar.bar, &tray_items(2), 1);
+        tray_ui::show_items(&bar.bar, &tray_items(2), &[], 1);
         let row = || {
             let start = BAR_HEIGHT as usize / 2 * 1600;
             render(&bar.window.window, 1600, BAR_HEIGHT)[start..start + 1600].to_vec()
@@ -4875,12 +5058,12 @@ mod tests {
         for x in [720, 1284, 1500] {
             assert_eq!(argb8888(top[x]), argb8888(closed[x]), "x={x}");
         }
-        let is_solid = |pixel: &PremultipliedRgbaColor| pixel.alpha == 255;
-        assert!(is_solid(&closed[0]) && is_solid(&closed[1599]));
+        // The wallpaper shines through the plates.
+        assert_eq!((closed[0].alpha, closed[1599].alpha), (178, 178));
         // The right group reaches the edge of the screen, so only the others end before it.
         let edges = closed
             .windows(2)
-            .filter(|pair| is_solid(&pair[0]) && !is_solid(&pair[1]))
+            .filter(|pair| pair[0].alpha > 0 && pair[1].alpha == 0)
             .count();
         assert_eq!(edges, 2);
         for x in [200, 1000] {
@@ -4893,6 +5076,8 @@ mod tests {
             settle(&bar.window.window);
             assert!(row()[x].red > closed[x].red + 50, "{title}");
         }
+        bar.bar.set_plate_solidity(1.0);
+        assert_eq!(row()[0].alpha, 255);
         Ok(())
     }
 
@@ -4974,10 +5159,10 @@ mod tests {
         render(&bar.window.window, 1600, BAR_HEIGHT);
         let without_tray = right_start(&bar);
 
-        tray_ui::show_items(&bar.bar, &tray_items(2), 1);
+        tray_ui::show_items(&bar.bar, &tray_items(2), &[], 1);
         render(&bar.window.window, 1600, BAR_HEIGHT);
         let left = right_start(&bar);
-        assert_eq!(left, without_tray - 25.0 - 2.0 * 26.0);
+        assert_eq!(left, without_tray - 25.0 - 3.0 * 26.0);
 
         // The middle of the second icon.
         let (x, y) = (left + 6.0 + 26.0 + 13.0, 17.0);
@@ -5000,7 +5185,7 @@ mod tests {
         assert_eq!(anchor.get(), x);
         assert_eq!(events.try_iter().count(), 0);
 
-        tray_ui::show_items(&bar.bar, &tray_items(100), 1);
+        tray_ui::show_items(&bar.bar, &tray_items(100), &[], 1);
         render(&bar.window.window, 1600, BAR_HEIGHT);
         let clock_right = bar.bar.get_geometry().center.right;
         assert!(right_start(&bar) >= clock_right);
@@ -5269,6 +5454,52 @@ mod tests {
     }
 
     #[test]
+    fn hidden_tray_icons_are_only_in_the_window() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let bar = ui.new_bar()?;
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
+        bar.connect(BAR, &sender);
+        let items = tray_items(3);
+        let hidden = tray_ui::toggle(&[], "app1");
+        tray_ui::show_items(&bar.bar, &items, &hidden, 1);
+        assert_eq!(bar.bar.get_tray().row_count(), 2);
+        render(&bar.window.window, 1600, BAR_HEIGHT);
+        // The arrow comes after both icons.
+        let arrow = right_start(&bar) + 6.0 + 2.5 * 26.0;
+        click(&bar.window.window, arrow, 17.0);
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [UiEvent::ToggleOverlay(BAR, TRAY)]
+        );
+        // It stays when all of them are hidden.
+        let all: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
+        tray_ui::show_items(&bar.bar, &items, &all, 1);
+        assert_eq!(bar.bar.get_geometry().tray.count, 1);
+        tray_ui::show_items(&bar.bar, &[], &all, 1);
+        assert!(!bar.bar.get_geometry().tray.shown);
+
+        tray_ui::show_window(&ui.tray, &items, &hidden, 1);
+        let window = &ui.tray_window.window;
+        let height = tray_ui::window_height(&items);
+        render(window, tray_ui::WINDOW_WIDTH, height);
+        let second = 54.0 + 40.0 + 20.0;
+        click_with(window, 100.0, second, PointerEventButton::Left);
+        click_with(window, 100.0, second, PointerEventButton::Right);
+        click(window, 266.0, second);
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [
+                UiEvent::ClickTrayItem(1, TrayClick::Activate),
+                UiEvent::ClickTrayItem(1, TrayClick::OpenMenu),
+                UiEvent::ToggleTrayItem(1),
+            ]
+        );
+        assert_eq!(tray_ui::toggle(&hidden, "app1"), Vec::<String>::new());
+        Ok(())
+    }
+
+    #[test]
     fn only_the_sections_react_to_the_pointer() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         let bar = ui.new_bar()?;
@@ -5337,7 +5568,7 @@ mod tests {
         let ui = Ui::new()?;
         let (_overlay, overlay_window) = overlay(&ui)?;
         let bar = ui.new_bar()?;
-        tray_ui::show_items(&bar.bar, &tray_items(1), 1);
+        tray_ui::show_items(&bar.bar, &tray_items(1), &[], 1);
         render(&bar.window.window, 1600, BAR_HEIGHT);
         let tray_x = right_start(&bar) + 19.0;
         let over_clickable = |ui: &UiWindow, x, y| {

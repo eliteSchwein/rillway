@@ -1,9 +1,9 @@
 use std::sync::mpsc::Sender;
 
-use slint::{ModelRc, SharedString};
+use slint::{Image, ModelRc, SharedString};
 
 use crate::{
-    MenuRow, TopBar, TrayItem, TrayMenu, icons,
+    MenuRow, TopBar, TrayEntry, TrayItem, TrayMenu, TrayWindow, icons, models,
     tray::{Item, Menu, MenuEntry, Request},
 };
 
@@ -44,14 +44,19 @@ pub(crate) fn connect(
     });
 }
 
-pub(crate) fn show_items(bar: &TopBar, items: &[Item], scale: u32) {
-    let items: Vec<TrayItem> = items
+fn load_icon(item: &Item, scale: u32) -> Option<Image> {
+    let icon = item.icon.as_ref()?;
+    icons::load(icon, ICON_SIZE * scale)
+}
+
+/// Icons with a hidden ID are only in the window of the tray.
+pub(crate) fn show_items(bar: &TopBar, items: &[Item], hidden: &[String], scale: u32) {
+    let is_hidden = |item: &&Item| hidden.contains(&item.id);
+    let shown: Vec<TrayItem> = items
         .iter()
+        .filter(|item| !is_hidden(item))
         .map(|item| {
-            let icon = item
-                .icon
-                .as_ref()
-                .and_then(|icon| icons::load(icon, ICON_SIZE * scale));
+            let icon = load_icon(item, scale);
             TrayItem {
                 address: item.address.as_str().into(),
                 title: item.title.as_str().into(),
@@ -61,7 +66,44 @@ pub(crate) fn show_items(bar: &TopBar, items: &[Item], scale: u32) {
             }
         })
         .collect();
-    bar.set_tray(ModelRc::from(items.as_slice()));
+    bar.set_has_tray(!items.is_empty());
+    bar.set_tray_attention(items.iter().filter(is_hidden).any(|item| item.attention));
+    bar.set_tray(ModelRc::from(shown.as_slice()));
+}
+
+pub(crate) const WINDOW_WIDTH: u32 = 300;
+
+/// Matches `tray-window.slint`.
+pub(crate) fn window_height(items: &[Item]) -> u32 {
+    68 + 40 * items.len() as u32
+}
+
+pub(crate) fn show_window(window: &TrayWindow, items: &[Item], hidden: &[String], scale: u32) {
+    let entries = items
+        .iter()
+        .map(|item| {
+            let icon = load_icon(item, scale);
+            TrayEntry {
+                title: item.title.as_str().into(),
+                has_icon: icon.is_some(),
+                icon: icon.unwrap_or_default(),
+                attention: item.attention,
+                in_bar: !hidden.contains(&item.id),
+            }
+        })
+        .collect();
+    window.set_entries(models::update(window.get_entries(), entries));
+}
+
+/// Hides an icon, or shows it again. Applications that are not running keep their setting.
+pub(crate) fn toggle(hidden: &[String], id: &str) -> Vec<String> {
+    let mut hidden = hidden.to_vec();
+    if hidden.iter().any(|known| known == id) {
+        hidden.retain(|known| known != id);
+    } else {
+        hidden.push(id.to_owned());
+    }
+    hidden
 }
 
 /// An open menu and the submenus that lead to the visible level.
