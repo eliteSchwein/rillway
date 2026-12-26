@@ -286,4 +286,4 @@ SLINT_BACKEND=winit-skia-opengl cargo run --locked -- --preview
 
 The interface uses a bolder and slightly larger version of [Share Tech](https://fonts.google.com/specimen/Share+Tech) by Carrois, bundled in `ui/fonts` under the [SIL Open Font License](ui/fonts/OFL.txt). It is called Rillway Tech, because the license reserves the original name. The settings can replace it with any installed font. Letters that it lacks, such as Cyrillic ones, come from the fonts of the system.
 
-Unless the settings choose another font, the clocks of the bar, the dashboard and the lock screen use [Digital-7](http://www.styleseven.com) by Sizenko Alexander if `digital-7.ttf` and `digital-7 (mono).ttf` are installed. It is only free for personal use, so it is not bundled.
+Unless the settings choose another font, the clocks of the bar, the dashboard and the lock screen use [Digital-7](http://www.styleseven.com) by Sizenko Alexander if `digital-7 (mono).ttf` is installed. It is only free for personal use, so it is not bundled.

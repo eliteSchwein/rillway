@@ -43,7 +43,10 @@ export component ClockText inherits Rectangle {
         : root.fit > 0px && root.usual-width > root.room ? root.size * (root.room / root.usual-width)
         : root.size;
 
-    preferred-width: Theme.lcd-clocks ? label.preferred-width : max(label.preferred-width, root.usual-width);
+    // The colon is as wide as the digits in this font, but needs only 180 of its 500 units.
+    private property <float> share: root.text == ":" && Theme.clock-font == "Digital-7" ? 0.36 : 1;
+
+    preferred-width: Theme.lcd-clocks ? label.preferred-width * root.share : max(label.preferred-width, root.usual-width);
     min-width: self.preferred-width;
     horizontal-stretch: 0;
 
@@ -65,8 +68,9 @@ export component ClockText inherits Rectangle {
         height: 100%;
         text: root.text;
         color: root.tint;
-        // The digits of the second one are equally wide, but its colon would be, too.
-        font-family: Theme.clock-font == "Digital-7" && root.text != ":" ? "Digital-7 Mono" : Theme.clock-font;
+        // The digits of the second one are equally wide. Slint would use the italic variant of the
+        // first one.
+        font-family: Theme.clock-font == "Digital-7" ? "Digital-7 Mono" : Theme.clock-font;
         font-size: root.font-size;
         // Its lines would be too thin for the bar.
         font-weight: Theme.lcd-clocks && root.size > 24px ? 400 : 700;

@@ -35,19 +35,12 @@ component Digit inherits ClockText {
     size: 116px;
 }
 
-component Colon inherits Rectangle {
-    width: 24px;
-
-    for index in 2: Path {
-        x: 7px - index * 2px;
-        y: 47px + index * 30px;
-        width: 11px;
-        height: 11px;
-        viewbox-width: 10;
-        viewbox-height: 10;
-        commands: "M 2 0 L 10 0 L 8 10 L 0 10 Z";
-        fill: Theme.red;
-    }
+component Colon inherits ClockText {
+    width: Theme.lcd-clocks ? 26px : clamp(self.usual-width, 24px, 28px);
+    fit: self.width;
+    size: 116px;
+    text: ":";
+    tint: Theme.red;
 }
 
 component Battery inherits Rectangle {
