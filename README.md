@@ -263,4 +263,4 @@ SLINT_BACKEND=winit-skia-opengl cargo run --locked -- --preview
 
 ## Font
 
-The interface uses [Tektur](https://fonts.google.com/specimen/Tektur) in bold and at 85% of its width, bundled in `ui/fonts` under the [SIL Open Font License](ui/fonts/OFL.txt).
+The interface uses a bolder and slightly larger version of [Share Tech](https://fonts.google.com/specimen/Share+Tech) by Carrois, bundled in `ui/fonts` under the [SIL Open Font License](ui/fonts/OFL.txt). It is called Rillway Tech, because the license reserves the original name. Letters that it lacks, such as Cyrillic ones, come from the fonts of the system.
