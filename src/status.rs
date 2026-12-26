@@ -73,6 +73,10 @@ impl Status {
         times.usage_since(self.previous_cpu.replace(times)?)
     }
 
+    pub(crate) fn time(&self) -> DateTime<Local> {
+        self.time
+    }
+
     pub(crate) fn cpu(&self) -> Option<i32> {
         self.cpu
     }

@@ -17,7 +17,7 @@ use crate::{
 /// The size at first, if the monitor is large enough.
 pub(crate) const SIZE: (u32, u32) = (1040, 640);
 /// Below it, the settings would no longer fit next to their names.
-pub(crate) const MIN_SIZE: (u32, u32) = (580, 380);
+pub(crate) const MIN_SIZE: (u32, u32) = (580, 440);
 struct Page {
     title: &'static str,
     details: &'static str,
@@ -26,7 +26,7 @@ struct Page {
 }
 
 /// In the order of their contents in `settings.slint`.
-const PAGES: [Page; 5] = [
+const PAGES: [Page; 6] = [
     Page {
         title: "Wallpaper",
         details: "Image, folder, animation",
@@ -50,6 +50,11 @@ const PAGES: [Page; 5] = [
             "Activity",
             "Screens",
         ],
+    },
+    Page {
+        title: "Dashboard",
+        details: "System monitor on a screen",
+        settings: &["Full-screen system monitor"],
     },
     Page {
         title: "Colors",
@@ -126,6 +131,8 @@ pub(crate) enum SettingsEvent {
     ToggleElement(usize),
     /// The second value is whether to move it to the right.
     MoveElement(usize, bool),
+    /// Contains the position among the monitors.
+    ToggleDashboard(usize),
     /// Contains the position among all pages.
     Page(usize),
     /// Returns to `deploy.cfg`.
@@ -376,6 +383,13 @@ impl SettingsView {
                 bar.shift(*element, forward);
                 return save_bar(&bar);
             }
+            SettingsEvent::ToggleDashboard(index) => {
+                let Some(monitor) = self.monitors.get(index) else {
+                    return Vec::new();
+                };
+                let monitors = toggle(&settings.dashboard.monitors, monitor);
+                (&["dashboard", "monitors"], value(monitors))
+            }
             SettingsEvent::Page(page) => {
                 if page < PAGES.len() {
                     self.page = page;
@@ -386,6 +400,7 @@ impl SettingsView {
                 // The wallpaper itself stays, because it is not changed here.
                 return vec![
                     (&["bar"], None),
+                    (&["dashboard"], None),
                     (&["tray"], None),
                     (&["theme"], None),
                     (&["notifications"], None),
@@ -479,6 +494,12 @@ impl SettingsView {
             .collect();
         window.set_screens(models::update(window.get_screens(), screens));
         window.set_screen(self.screen.map_or(0, |screen| screen as i32 + 1));
+        let dashboards = self
+            .monitors
+            .iter()
+            .map(|monitor| settings.dashboard.monitors.contains(monitor))
+            .collect();
+        window.set_dashboards(models::update(window.get_dashboards(), dashboards));
         let (bars_on, bars_details, can_toggle) = self.bar_state(&settings.bar);
         window.set_bars_on(bars_on);
         window.set_bars_details(bars_details.into());
@@ -616,24 +637,24 @@ mod tests {
         let pages = |view: &SettingsView| -> Vec<usize> {
             view.matches().iter().map(|(page, _)| *page).collect()
         };
-        assert_eq!(pages(&view), [0, 1, 2, 3, 4]);
+        assert_eq!(pages(&view), [0, 1, 2, 3, 4, 5]);
         view.search(&Key::Text(" ".into()));
         assert!(!view.end_search());
         view.search(&Key::Text("MODE".into()));
-        assert_eq!(view.matches(), [(2, "Dark mode, Light mode".into())]);
-        assert_eq!(view.page, 2);
+        assert_eq!(view.matches(), [(3, "Dark mode, Light mode".into())]);
+        assert_eq!(view.page, 3);
         view.search(&Key::Text("x".into()));
         assert!(pages(&view).is_empty());
         // The page stays if there is nothing.
-        assert_eq!(view.page, 2);
-        view.search(&Key::Move(1));
-        assert_eq!(view.page, 2);
-        assert!(view.end_search());
+        assert_eq!(view.page, 3);
         view.search(&Key::Move(1));
         assert_eq!(view.page, 3);
-        view.search(&Key::Last);
+        assert!(view.end_search());
         view.search(&Key::Move(1));
         assert_eq!(view.page, 4);
+        view.search(&Key::Last);
+        view.search(&Key::Move(1));
+        assert_eq!(view.page, 5);
         // The search ends, but not the page that was found.
         view.search(&Key::Text("wall".into()));
         view.search(&Key::Launch);
@@ -673,6 +694,24 @@ mod tests {
         view.handle(SettingsEvent::Screen(2), &settings);
         view.set_monitors(vec!["DP-1".into()]);
         assert_eq!(view.monitor(), None);
+    }
+
+    #[test]
+    fn dashboards_belong_to_screens() {
+        let mut view = SettingsView::default();
+        view.set_monitors(vec!["DP-1".into(), "DP-2".into()]);
+        let mut settings = Settings::default();
+        // This one is not connected, and must not be forgotten.
+        settings.dashboard.monitors = vec!["HDMI-A-1".into()];
+        let mut toggled = |index| {
+            let changes = view.handle(SettingsEvent::ToggleDashboard(index), &settings);
+            changes.first().map(|(keys, value)| {
+                assert_eq!(*keys, ["dashboard", "monitors"]);
+                value.as_ref().map(ToString::to_string)
+            })
+        };
+        assert_eq!(toggled(1), Some(Some("[\"HDMI-A-1\", \"DP-2\"]".into())));
+        assert_eq!(toggled(2), None);
     }
 
     #[test]

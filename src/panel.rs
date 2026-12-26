@@ -75,9 +75,10 @@ use wayland_client::{
 };
 
 use crate::{
-    ActivityWindow, AppLauncher, CalendarWindow, ControlCenter, Cursor, DesktopOverview,
-    DesktopPreview, NotificationCenter, RadioWindow, RegionWindow, SettingsWindow, ShareWindow,
-    SystemWindow, Theme, ToastWindow, TopBar, TrayMenu, TrayWindow, WallpaperPicker, activity,
+    ActivityWindow, AppLauncher, CalendarWindow, ControlCenter, Cursor, DashboardWindow,
+    DesktopOverview, DesktopPreview, NotificationCenter, RadioWindow, RegionWindow, SettingsWindow,
+    ShareWindow, SystemState, SystemWindow, Theme, ToastWindow, TopBar, TrayMenu, TrayWindow,
+    WallpaperPicker, activity,
     activity_ui::{self, ActivityView},
     agenda::{self, Request as AgendaRequest},
     bar_layout::{Arrangement, Layout as BarLayout, Side},
@@ -93,7 +94,7 @@ use crate::{
     center_ui::{self, CenterView, Event as CenterEvent},
     clipboard::{self, ClipboardEvent, Content, Copies},
     config::{self, Colors, Config, Element, Settings},
-    controls, file_dialog,
+    controls, dashboard, file_dialog,
     focus::FocusView,
     grid::GridKey,
     guard,
@@ -680,6 +681,13 @@ impl Ui {
 
     /// Creates the window that covers a monitor while a part of it is selected. `index` is its
     /// position among them.
+    fn new_dashboard(&self, look: &Look) -> Result<(DashboardWindow, UiWindow), Box<dyn Error>> {
+        let dashboard = DashboardWindow::new()?;
+        let window = UiWindow::new(&dashboard, &self.windows)?;
+        look.apply(&dashboard.global::<Theme>());
+        Ok((dashboard, window))
+    }
+
     fn new_region(
         &self,
         index: usize,
@@ -782,6 +790,9 @@ impl Ui {
         let toggle_bars = on(events, |()| SettingsEvent::ToggleBars);
         settings.on_toggle_bars(move || toggle_bars(()));
         settings.on_set_bar_opacity(on(events, SettingsEvent::BarOpacity));
+        settings.on_toggle_dashboard(on(events, move |i| {
+            SettingsEvent::ToggleDashboard(index(i))
+        }));
         settings.on_toggle_element(on(events, move |i| SettingsEvent::ToggleElement(index(i))));
         settings.on_move_element({
             let events = events.clone();
@@ -1050,6 +1061,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         share_number: 0,
         share_updates,
         regions: None,
+        dashboards: Vec::new(),
         thumbnail_requests,
         settings: SettingsView::default(),
         settings_surface: None,
@@ -1346,8 +1358,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
                 // The date does not always have the same width.
                 bar.update_input_region(&panel.compositor);
             }
-            if panel.overlay == Some(SYSTEM) {
-                panel.show_system();
+            panel.show_system();
+            for dashboard in &panel.dashboards {
+                dashboard::show_time(&dashboard.ui, &panel.status);
             }
             if panel.config.reload() {
                 panel.apply_settings();
@@ -1387,6 +1400,8 @@ struct SettingsSurface {
 struct SlintSurface<S = LayerSurface> {
     layer: S,
     ui: UiWindow,
+    /// How much to enlarge the contents at a size.
+    zoom: fn((u32, u32)) -> f32,
     buffer: Option<Buffer>,
     pixels: Vec<PremultipliedRgbaColor>,
     logical_size: Option<(u32, u32)>,
@@ -1400,6 +1415,7 @@ impl<S: WaylandSurface> SlintSurface<S> {
         Self {
             layer,
             ui,
+            zoom: |_| 1.0,
             buffer: None,
             pixels: Vec::new(),
             logical_size: None,
@@ -1427,7 +1443,7 @@ impl<S: WaylandSurface> SlintSurface<S> {
         self.ui
             .window
             .dispatch_event(WindowEvent::ScaleFactorChanged {
-                scale_factor: self.scale as f32,
+                scale_factor: self.scale as f32 * (self.zoom)((width, height)),
             });
         self.ui
             .window
@@ -1703,6 +1719,25 @@ struct Regions {
     pool: SlotPool,
 }
 
+/// Covers one output behind the windows. It takes no input.
+struct Dashboard {
+    /// The name of the output.
+    monitor: String,
+    ui: DashboardWindow,
+    surface: SlintSurface,
+    /// It covers a whole monitor, and the memory of a pool is only released with it.
+    pool: SlotPool,
+}
+
+impl Drop for Dashboard {
+    fn drop(&mut self) {
+        // Slint keeps shown components alive.
+        if let Err(error) = self.ui.hide() {
+            eprintln!("rillway: could not release a dashboard: {error}");
+        }
+    }
+}
+
 struct RegionScreen {
     monitor: String,
     ui: RegionWindow,
@@ -1805,6 +1840,7 @@ struct Panel {
     share_updates: channel::Sender<(u32, share_picker::Update)>,
     /// Set instead of `popup` while a part of a monitor is selected.
     regions: Option<Regions>,
+    dashboards: Vec<Dashboard>,
     thumbnail_requests: Sender<PathBuf>,
     settings: SettingsView,
     settings_surface: Option<SettingsSurface>,
@@ -1943,6 +1979,7 @@ impl Panel {
         bar.show_desktops(&self.desktops, &self.compositor);
         bar.show_tray(&self.tray_items, &self.hidden_tray, &self.compositor);
         self.bars.push(bar);
+        self.update_dashboards();
         Ok(())
     }
 
@@ -1968,6 +2005,7 @@ impl Panel {
         if let Err(error) = bar.ui.hide() {
             eprintln!("rillway: could not release a bar: {error}");
         }
+        self.update_dashboards();
     }
 
     fn bar(&self, id: BarId) -> Option<&Bar> {
@@ -1992,6 +2030,9 @@ impl Panel {
             for region in &mut regions.screens {
                 region.surface.draw(&mut regions.pool, &self.qh)?;
             }
+        }
+        for dashboard in &mut self.dashboards {
+            dashboard.surface.draw(&mut dashboard.pool, &self.qh)?;
         }
         Ok(())
     }
@@ -2542,17 +2583,84 @@ impl Panel {
         );
         // The previous measurements until the new ones arrive.
         self.show_system();
-        self.watch_system(true);
+        self.watch_system();
     }
 
     fn show_system(&self) {
         if self.overlay == Some(SYSTEM) {
-            monitor_ui::show_status(&self.ui.system, &self.status);
-            monitor_ui::show(&self.ui.system, &self.report, &self.snapshot);
+            self.show_measurements(&self.ui.system.global::<SystemState>());
+        }
+        for dashboard in &self.dashboards {
+            self.show_measurements(&dashboard.ui.global::<SystemState>());
         }
     }
 
-    fn watch_system(&self, is_watched: bool) {
+    fn show_measurements(&self, state: &SystemState) {
+        monitor_ui::show_status(state, &self.status);
+        monitor_ui::show(state, &self.report, &self.snapshot);
+    }
+
+    /// Adds and removes dashboards until those in the settings are shown.
+    fn update_dashboards(&mut self) {
+        let wanted = &self.config.settings().dashboard.monitors;
+        self.dashboards.retain(|dashboard| {
+            let has_output = self
+                .bars
+                .iter()
+                .any(|bar| bar.output_name == dashboard.monitor);
+            has_output && wanted.contains(&dashboard.monitor)
+        });
+        for bar in &self.bars {
+            let is_shown = self
+                .dashboards
+                .iter()
+                .any(|dashboard| dashboard.monitor == bar.output_name);
+            if is_shown || !wanted.contains(&bar.output_name) {
+                continue;
+            }
+            match self.new_dashboard(bar) {
+                Ok(dashboard) => self.dashboards.push(dashboard),
+                Err(error) => eprintln!("rillway: could not add a dashboard: {error}"),
+            }
+        }
+        self.watch_system();
+    }
+
+    fn new_dashboard(&self, bar: &Bar) -> Result<Dashboard, Box<dyn Error>> {
+        let (ui, window) = self.ui.new_dashboard(&self.look)?;
+        dashboard::show_time(&ui, &self.status);
+        dashboard::show_media(&ui, self.players.current());
+        self.show_measurements(&ui.global::<SystemState>());
+        let layer = self.layer_shell.create_layer_surface(
+            &self.qh,
+            self.compositor.create_surface(&self.qh),
+            Layer::Bottom,
+            Some("rillway-dashboard"),
+            Some(&bar.output),
+        );
+        layer.set_anchor(Anchor::all());
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        // Clicks reach what is behind it.
+        let nothing = Region::new(&self.compositor)?;
+        layer
+            .wl_surface()
+            .set_input_region(Some(nothing.wl_region()));
+        layer.commit();
+        let mut surface = SlintSurface::new(layer, window);
+        surface.zoom = dashboard::zoom;
+        surface.scale = bar.surface.scale;
+        Ok(Dashboard {
+            monitor: bar.output_name.clone(),
+            ui,
+            surface,
+            // Grows as soon as the size is known.
+            pool: SlotPool::new(1, &self.shm)?,
+        })
+    }
+
+    /// Measures only while something shows it.
+    fn watch_system(&self) {
+        let is_watched = self.overlay == Some(SYSTEM) || !self.dashboards.is_empty();
         if self
             .monitor
             .send(monitor::Request::Watch(is_watched))
@@ -2958,6 +3066,7 @@ impl Panel {
             wallpaper,
             theme,
             bar: bar_settings,
+            dashboard: _,
             tray,
             notifications,
             // Read when the screen is locked.
@@ -2998,6 +3107,7 @@ impl Panel {
             }
         }
         self.apply_look();
+        self.update_dashboards();
         if notifications.do_not_disturb != self.do_not_disturb {
             self.show_do_not_disturb(notifications.do_not_disturb);
         }
@@ -3218,6 +3328,9 @@ impl Panel {
             for bar in &self.bars {
                 look.apply(&bar.ui.global::<Theme>());
             }
+            for dashboard in &self.dashboards {
+                look.apply(&dashboard.ui.global::<Theme>());
+            }
             self.look = look;
         }
     }
@@ -3333,6 +3446,9 @@ impl Panel {
         for bar in &self.bars {
             media::show(&bar.ui, self.players.current());
             bar.update_input_region(&self.compositor);
+        }
+        for dashboard in &self.dashboards {
+            dashboard::show_media(&dashboard.ui, self.players.current());
         }
         if self.overlay == Some(RADIO) {
             if self.players.current().is_none() {
@@ -3906,7 +4022,7 @@ impl Panel {
         self.menu = None;
         match self.overlay.take() {
             Some(RADIO) => self.request_media(media::Request::Watch(false)),
-            Some(SYSTEM) => self.watch_system(false),
+            Some(SYSTEM) => self.watch_system(),
             Some(CONTROL_CENTER) => {
                 self.center.close();
                 self.request_center(Some(center::Request::Watch(false)));
@@ -3976,7 +4092,18 @@ impl Panel {
             .chain(&mut self.toast_surface)
             .chain(self.preview.iter_mut().map(|preview| &mut preview.surface))
             .chain(self.regions.iter_mut().flat_map(Regions::surfaces))
+            .chain(
+                self.dashboards
+                    .iter_mut()
+                    .map(|dashboard| &mut dashboard.surface),
+            )
             .find(|candidate| candidate.layer.wl_surface() == surface)
+    }
+
+    fn dashboard_of(&self, surface: &wl_surface::WlSurface) -> Option<usize> {
+        self.dashboards
+            .iter()
+            .position(|dashboard| dashboard.surface.layer.wl_surface() == surface)
     }
 
     fn region_of(&self, surface: &wl_surface::WlSurface) -> Option<&RegionScreen> {
@@ -4087,6 +4214,11 @@ impl CompositorHandler for Panel {
             .chain(&mut self.closing)
             .chain(self.preview.iter_mut().map(|preview| &mut preview.surface))
             .chain(self.regions.iter_mut().flat_map(Regions::surfaces))
+            .chain(
+                self.dashboards
+                    .iter_mut()
+                    .map(|dashboard| &mut dashboard.surface),
+            )
             .find(|candidate| candidate.layer.wl_surface() == surface);
         if let Some(surface) = surface {
             surface.frame_pending = false;
@@ -4152,6 +4284,9 @@ impl LayerShellHandler for Panel {
             self.close_toasts();
         } else if self.region_of(surface).is_some() {
             self.handle_share(ShareEvent::CancelRegion);
+        } else if let Some(index) = self.dashboard_of(surface) {
+            self.dashboards.remove(index);
+            self.watch_system();
         } else {
             self.preview
                 .take_if(|preview| preview.surface.layer.wl_surface() == surface);
@@ -4764,6 +4899,7 @@ mod tests {
         ui.connect(&sender);
         let (width, height) = monitor_ui::SIZE;
         let window = &ui.system_window.window;
+        let state = ui.system.global::<SystemState>();
         // The height of everything that is visible.
         let shown_with = |report: &Report, batteries: &[Battery]| {
             let readings = [Usage::Percent(120), Usage::Asleep]
@@ -4773,7 +4909,7 @@ mod tests {
                 batteries: batteries.to_vec(),
                 ..Snapshot::default()
             };
-            monitor_ui::show(&ui.system, report, &snapshot);
+            monitor_ui::show(&state, report, &snapshot);
             // The first drawing only finds out how high the contents are.
             render(window, width, height);
             let pixels = render(window, width, height);
@@ -4782,7 +4918,7 @@ mod tests {
         };
         let shown = |report: &Report| shown_with(report, &[]);
         let mut report = Report::default();
-        monitor_ui::show_status(&ui.system, &Status::default());
+        monitor_ui::show_status(&state, &Status::default());
         let empty = shown(&report);
         let one = battery("BAT0", State::Idle, 20, 24, 0);
         let two = battery("BAT1", State::Discharging, 10, 48, 12);
@@ -4824,10 +4960,10 @@ mod tests {
             [Request::SelectProfile(PowerProfile::Balanced)]
         );
         click_profile(330.0, 76.0);
-        assert_eq!(ui.system.get_profile(), 1);
+        assert_eq!(state.get_profile(), 1);
         // Shows the actual one if it could not be changed.
         shown(&report);
-        assert_eq!(ui.system.get_profile(), 0);
+        assert_eq!(state.get_profile(), 0);
         assert_eq!(events.try_iter().count(), 0);
         click(window, 200.0, height as f32 - 10.0);
         assert_eq!(events.try_iter().collect::<Vec<_>>(), [UiEvent::ClosePopup]);
@@ -4839,6 +4975,48 @@ mod tests {
         };
         report.drives = (0..60).map(drive).collect();
         assert_eq!(shown(&report), height);
+        Ok(())
+    }
+
+    #[test]
+    fn dashboards_fill_every_screen() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (dashboard, window) = ui.new_dashboard(&Look::read(&ui.system.global::<Theme>()))?;
+        let state = dashboard.global::<SystemState>();
+        dashboard::show_time(&dashboard, &Status::default());
+        monitor_ui::show_status(&state, &Status::default());
+        let shown = |report: &Report, (width, height)| {
+            monitor_ui::show(&state, report, &Snapshot::default());
+            let scale_factor = dashboard::zoom((width, height));
+            window
+                .window
+                .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+            // The first drawing only finds out how high the contents are.
+            render(&window.window, width, height);
+            render(&window.window, width, height)
+        };
+        let program = |index| monitor::Program {
+            name: format!("program {index}"),
+            cpu: 1.0,
+            memory: 1,
+        };
+        let report = Report {
+            programs: (0..40).map(program).collect(),
+            ..Report::default()
+        };
+        for size in [(1024, 600), (3840, 2160), (1080, 1920), (320, 200)] {
+            let empty = shown(&Report::default(), size);
+            assert!(empty.iter().all(|pixel| pixel.alpha > 200), "{size:?}");
+            // The list of programs reaches the lower edge, and nothing is below it.
+            let busy = shown(&report, size);
+            let changed = busy
+                .iter()
+                .zip(&empty)
+                .rposition(|(new, old)| argb8888(*new) != argb8888(*old));
+            let last_row = changed.unwrap_or_default() / size.0 as usize;
+            let share = last_row as f32 / size.1 as f32;
+            assert!((0.5..0.99).contains(&share), "{size:?}: {share}");
+        }
         Ok(())
     }
 
@@ -5025,6 +5203,7 @@ mod tests {
         // There are no files, so everything has its default.
         let config = Config::load("/does/not/exist".into());
         let mut view = SettingsView::default();
+        view.set_monitors(vec!["DP-1".into(), "DP-2".into()]);
         view.show(&ui.settings, &config);
         render(window, width, height);
         let clicked = |x, y| {
@@ -5067,6 +5246,16 @@ mod tests {
             event(SettingsEvent::ToggleElement(1))
         );
         open(2);
+        // Below the explanation.
+        assert_eq!(
+            clicked(400.0, 165.0),
+            event(SettingsEvent::ToggleDashboard(0))
+        );
+        assert_eq!(
+            clicked(400.0, 220.0),
+            event(SettingsEvent::ToggleDashboard(1))
+        );
+        open(3);
         assert_eq!(
             clicked(950.0, 113.0),
             event(SettingsEvent::WallpaperColors(true))
@@ -5074,9 +5263,9 @@ mod tests {
         assert_eq!(clicked(400.0, 169.0), event(SettingsEvent::Light(true)));
         assert_eq!(clicked(400.0, 320.0), event(SettingsEvent::Scheme(0)));
         assert_eq!(clicked(940.0, 412.0), event(SettingsEvent::Scheme(8)));
-        open(3);
-        assert_eq!(clicked(400.0, 113.0), event(SettingsEvent::Matugen(false)));
         open(4);
+        assert_eq!(clicked(400.0, 113.0), event(SettingsEvent::Matugen(false)));
+        open(5);
         // Only the second click counts.
         assert_eq!(clicked(970.0, 225.0), []);
         assert_eq!(clicked(970.0, 225.0), event(SettingsEvent::Reset));

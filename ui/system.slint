@@ -46,14 +46,14 @@ export struct SystemProgram {
     memory: string,
 }
 
-global Levels {
+export global Levels {
     // Matches the usage lines of the bar.
     pure public function tint(percent: int) -> color {
         return percent >= 85 ? Theme.yellow : Theme.cyan;
     }
 }
 
-component Heading inherits HorizontalLayout {
+export component Heading inherits HorizontalLayout {
     in property <string> text;
     in property <string> note;
     in property <color> note-color: Theme.text-muted;
@@ -87,7 +87,7 @@ component Heading inherits HorizontalLayout {
 }
 
 // One bar for each of the last seconds, the latest on the right.
-component Graph inherits Rectangle {
+export component Graph inherits Rectangle {
     // In percent of the height.
     in property <[int]> values;
     in property <color> tint: Theme.cyan;
@@ -154,7 +154,7 @@ component Usage inherits HorizontalLayout {
     }
 }
 
-component Speed inherits HorizontalLayout {
+export component Speed inherits HorizontalLayout {
     in property <string> text;
     in property <bool> is-up;
 
@@ -179,11 +179,8 @@ component Speed inherits HorizontalLayout {
     }
 }
 
-// Tells how busy the computer is, and what keeps it busy.
-export component SystemWindow inherits Window {
-    // Cuts the corner on the right, for the left side of the screen.
-    in property <bool> mirrored;
-    in property <float> reveal: 1;
+// The measurements, which both the system window and the dashboards show.
+export global SystemState {
     in property <string> processor;
     in property <int> cpu-percent;
     in property <string> cpu-detail;
@@ -212,6 +209,14 @@ export component SystemWindow inherits Window {
     in property <[SystemConnection]> connections;
     in property <[SystemProgram]> programs;
     in property <string> uptime;
+}
+
+// Tells how busy the computer is, and what keeps it busy.
+export component SystemWindow inherits Window {
+    // Cuts the corner on the right, for the left side of the screen.
+    in property <bool> mirrored;
+    in property <float> reveal: 1;
+    private property <int> max-programs: 5;
     callback select-profile(PowerProfile);
     // A click below the frame.
     callback dismissed;
@@ -254,32 +259,32 @@ export component SystemWindow inherits Window {
                     alignment: start;
                     spacing: 8px;
 
-                    if root.profiles.length > 0: VerticalLayout {
+                    if SystemState.profiles.length > 0: VerticalLayout {
                         spacing: 4px;
 
                         Heading {
                             text: "POWER PROFILE";
-                            note: root.slowed-down;
+                            note: SystemState.slowed-down;
                             note-color: Theme.yellow;
                         }
 
                         SlantedTabs {
-                            tabs: root.profile-names;
-                            current: root.profile;
+                            tabs: SystemState.profile-names;
+                            current: SystemState.profile;
                             selected(index) => {
-                                root.profile = index;
-                                root.select-profile(root.profiles[index]);
+                                SystemState.profile = index;
+                                root.select-profile(SystemState.profiles[index]);
                             }
                         }
                     }
 
-                    if root.batteries.length > 0: VerticalLayout {
+                    if SystemState.batteries.length > 0: VerticalLayout {
                         Heading {
                             text: "BATTERY";
-                            note: root.battery-note;
+                            note: SystemState.battery-note;
                         }
 
-                        for battery in root.batteries: Usage {
+                        for battery in SystemState.batteries: Usage {
                             name: battery.name;
                             percent: battery.percent;
                             detail: battery.detail;
@@ -290,7 +295,7 @@ export component SystemWindow inherits Window {
                     VerticalLayout {
                         Heading {
                             text: "PROCESSOR";
-                            note: root.processor;
+                            note: SystemState.processor;
                         }
 
                         Rectangle {
@@ -299,15 +304,15 @@ export component SystemWindow inherits Window {
                             BarText {
                                 x: 0px;
                                 height: 100%;
-                                text: root.cpu-percent + "%";
-                                color: Levels.tint(root.cpu-percent);
+                                text: SystemState.cpu-percent + "%";
+                                color: Levels.tint(SystemState.cpu-percent);
                                 font-size: 34px;
                             }
 
                             BarText {
                                 x: parent.width - self.width;
                                 height: 100%;
-                                text: root.cpu-detail;
+                                text: SystemState.cpu-detail;
                                 color: Theme.text;
                                 font-size: 16px;
                             }
@@ -315,7 +320,7 @@ export component SystemWindow inherits Window {
 
                         Graph {
                             height: 48px;
-                            values: root.history;
+                            values: SystemState.history;
                             warns: true;
                         }
                     }
@@ -325,21 +330,21 @@ export component SystemWindow inherits Window {
 
                         Usage {
                             name: "RAM";
-                            percent: root.memory-percent;
-                            detail: root.memory-detail;
+                            percent: SystemState.memory-percent;
+                            detail: SystemState.memory-detail;
                         }
 
-                        if root.has-swap: Usage {
+                        if SystemState.has-swap: Usage {
                             name: "Swap";
-                            percent: root.swap-percent;
-                            detail: root.swap-detail;
+                            percent: SystemState.swap-percent;
+                            detail: SystemState.swap-detail;
                         }
                     }
 
-                    if root.gpus.length > 0: VerticalLayout {
+                    if SystemState.gpus.length > 0: VerticalLayout {
                         Heading { text: "GRAPHICS"; }
 
-                        for gpu[i] in root.gpus: VerticalLayout {
+                        for gpu[i] in SystemState.gpus: VerticalLayout {
                             if i > 0: Rectangle {
                                 height: 13px;
 
@@ -400,23 +405,23 @@ export component SystemWindow inherits Window {
                         }
                     }
 
-                    if root.drives.length > 0: VerticalLayout {
+                    if SystemState.drives.length > 0: VerticalLayout {
                         Heading { text: "DRIVES"; }
 
-                        for drive in root.drives: Usage {
+                        for drive in SystemState.drives: Usage {
                             name: drive.name;
                             percent: drive.percent;
                             detail: drive.free;
                         }
                     }
 
-                    if root.connections.length > 0: VerticalLayout {
+                    if SystemState.connections.length > 0: VerticalLayout {
                         Heading {
                             text: "NETWORK";
-                            note: root.traffic-peak;
+                            note: SystemState.traffic-peak;
                         }
 
-                        for connection in root.connections: HorizontalLayout {
+                        for connection in SystemState.connections: HorizontalLayout {
                             height: 24px;
                             spacing: 12px;
 
@@ -440,33 +445,35 @@ export component SystemWindow inherits Window {
                         // Each has its own scale, because uploads are usually far smaller.
                         Graph {
                             height: 24px;
-                            values: root.down-history;
+                            values: SystemState.down-history;
                         }
 
                         Rectangle { height: 2px; }
 
                         Graph {
                             height: 16px;
-                            values: root.up-history;
+                            values: SystemState.up-history;
                             tint: Theme.red;
                             hanging: true;
                         }
                     }
 
-                    if root.programs.length > 0: VerticalLayout {
+                    if SystemState.programs.length > 0: VerticalLayout {
                         Heading {
                             text: "BUSIEST PROGRAMS";
-                            note: "UP " + root.uptime;
+                            note: "UP " + SystemState.uptime;
                         }
 
-                        for program in root.programs: HorizontalLayout {
+                        for i in min(root.max-programs, SystemState.programs.length): HorizontalLayout {
+                            private property <SystemProgram> program: SystemState.programs[i];
+
                             height: 22px;
                             spacing: 12px;
 
                             BarText {
                                 horizontal-stretch: 1;
                                 min-width: 0px;
-                                text: program.name;
+                                text: parent.program.name;
                                 overflow: elide;
                                 color: Theme.text;
                                 font-size: 15px;
@@ -475,7 +482,7 @@ export component SystemWindow inherits Window {
                             BarText {
                                 width: 80px;
                                 horizontal-alignment: right;
-                                text: program.memory;
+                                text: parent.program.memory;
                                 color: Theme.text-muted;
                                 font-size: 13px;
                             }
@@ -483,7 +490,7 @@ export component SystemWindow inherits Window {
                             BarText {
                                 width: 56px;
                                 horizontal-alignment: right;
-                                text: program.cpu;
+                                text: parent.program.cpu;
                                 color: Theme.cyan;
                                 font-size: 15px;
                             }

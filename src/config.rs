@@ -22,6 +22,7 @@ pub(crate) struct Settings {
     pub(crate) wallpaper: Wallpaper,
     pub(crate) theme: Theme,
     pub(crate) bar: Bar,
+    pub(crate) dashboard: Dashboard,
     pub(crate) tray: Tray,
     pub(crate) notifications: Notifications,
     pub(crate) lock: Lock,
@@ -335,6 +336,14 @@ impl Bar {
             groups[group - 1].push(element);
         }
     }
+}
+
+/// Shows how busy the computer is behind the windows.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "kebab-case")]
+pub(crate) struct Dashboard {
+    /// The names of the connectors of the monitors that show it.
+    pub(crate) monitors: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]

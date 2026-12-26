@@ -1,4 +1,4 @@
-//! Shows the measurements in the system window.
+//! Shows the measurements in the system window and the dashboards.
 
 use std::{sync::mpsc::Sender, time::Duration};
 
@@ -6,7 +6,7 @@ use slint::SharedString;
 
 use crate::{
     PowerProfile, SystemBattery, SystemConnection, SystemDrive, SystemGpu, SystemProgram,
-    SystemWindow,
+    SystemState, SystemWindow,
     battery::{self, Battery, State, Summary},
     gpu::Usage,
     models,
@@ -32,21 +32,21 @@ pub(crate) fn connect(window: &SystemWindow, requests: &Sender<Request>) {
 }
 
 /// Shows what is measured all the time.
-pub(crate) fn show_status(window: &SystemWindow, status: &Status) {
-    window.set_cpu_percent(status.cpu().unwrap_or_default());
-    window.set_history(models::update(
-        window.get_history(),
+pub(crate) fn show_status(state: &SystemState, status: &Status) {
+    state.set_cpu_percent(status.cpu().unwrap_or_default());
+    state.set_history(models::update(
+        state.get_history(),
         status.cpu_history.percent_of(100),
     ));
     let traffic = &status.traffic;
     let (down, up) = (traffic.down.max(), traffic.up.max());
-    window.set_traffic_peak(format!("PEAK {}/S DOWN, {}/S UP", decimal(down), decimal(up)).into());
-    window.set_down_history(models::update(
-        window.get_down_history(),
+    state.set_traffic_peak(format!("PEAK {}/S DOWN, {}/S UP", decimal(down), decimal(up)).into());
+    state.set_down_history(models::update(
+        state.get_down_history(),
         traffic.down.percent_of(down.max(MIN_TRAFFIC)),
     ));
-    window.set_up_history(models::update(
-        window.get_up_history(),
+    state.set_up_history(models::update(
+        state.get_up_history(),
         traffic.up.percent_of(up.max(MIN_TRAFFIC)),
     ));
     let connections = traffic
@@ -58,18 +58,18 @@ pub(crate) fn show_status(window: &SystemWindow, status: &Status) {
             up: format!("{}/S", decimal(connection.up)).into(),
         })
         .collect();
-    window.set_connections(models::update(window.get_connections(), connections));
+    state.set_connections(models::update(state.get_connections(), connections));
 }
 
-pub(crate) fn show(window: &SystemWindow, report: &Report, snapshot: &Snapshot) {
+pub(crate) fn show(state: &SystemState, report: &Report, snapshot: &Snapshot) {
     if let Some(power) = &report.power {
         let position = power
             .available
             .iter()
             .position(|profile| *profile == power.active);
-        window.set_profile(position.unwrap_or_default() as i32);
+        state.set_profile(position.unwrap_or_default() as i32);
         let reason = power.degraded.as_deref().map(describe_degraded);
-        window.set_slowed_down(reason.unwrap_or_default().into());
+        state.set_slowed_down(reason.unwrap_or_default().into());
     }
     let profiles = report.power.as_ref().map(|power| power.available.clone());
     let profiles = profiles.unwrap_or_default();
@@ -78,11 +78,11 @@ pub(crate) fn show(window: &SystemWindow, report: &Report, snapshot: &Snapshot) 
         PowerProfile::Balanced => "BALANCED".into(),
         PowerProfile::Performance => "PERFORMANCE".into(),
     });
-    window.set_profile_names(models::update(window.get_profile_names(), names.collect()));
-    window.set_profiles(models::update(window.get_profiles(), profiles));
+    state.set_profile_names(models::update(state.get_profile_names(), names.collect()));
+    state.set_profiles(models::update(state.get_profiles(), profiles));
 
     let summary = battery::summarize(&snapshot.batteries);
-    window.set_battery_note(
+    state.set_battery_note(
         summary
             .map(|summary| describe(&summary))
             .unwrap_or_default()
@@ -98,9 +98,9 @@ pub(crate) fn show(window: &SystemWindow, report: &Report, snapshot: &Snapshot) 
             low: battery.is_low(),
         })
         .collect();
-    window.set_batteries(models::update(window.get_batteries(), batteries));
+    state.set_batteries(models::update(state.get_batteries(), batteries));
 
-    window.set_processor(report.processor.to_uppercase().into());
+    state.set_processor(report.processor.to_uppercase().into());
     let mut details = Vec::new();
     details.extend(report.temperature.map(|degrees| format!("{degrees} °C")));
     details.extend(
@@ -108,13 +108,13 @@ pub(crate) fn show(window: &SystemWindow, report: &Report, snapshot: &Snapshot) 
             .frequency
             .map(|kilohertz| format!("{:.1} GHZ", kilohertz as f64 / 1e6)),
     );
-    window.set_cpu_detail(details.join("   ").into());
+    state.set_cpu_detail(details.join("   ").into());
 
-    window.set_memory_percent(percent(report.memory));
-    window.set_memory_detail(of_total(report.memory));
-    window.set_swap_percent(percent(report.swap));
-    window.set_swap_detail(of_total(report.swap));
-    window.set_has_swap(report.swap.total > 0);
+    state.set_memory_percent(percent(report.memory));
+    state.set_memory_detail(of_total(report.memory));
+    state.set_swap_percent(percent(report.swap));
+    state.set_swap_detail(of_total(report.swap));
+    state.set_has_swap(report.swap.total > 0);
 
     let gpus = report
         .gpus
@@ -154,7 +154,7 @@ pub(crate) fn show(window: &SystemWindow, report: &Report, snapshot: &Snapshot) 
             }
         })
         .collect();
-    window.set_gpus(models::update(window.get_gpus(), gpus));
+    state.set_gpus(models::update(state.get_gpus(), gpus));
 
     let drives = report
         .drives
@@ -168,7 +168,7 @@ pub(crate) fn show(window: &SystemWindow, report: &Report, snapshot: &Snapshot) 
             free: format!("{} FREE", decimal(drive.available)).into(),
         })
         .collect();
-    window.set_drives(models::update(window.get_drives(), drives));
+    state.set_drives(models::update(state.get_drives(), drives));
 
     let programs = report
         .programs
@@ -179,8 +179,8 @@ pub(crate) fn show(window: &SystemWindow, report: &Report, snapshot: &Snapshot) 
             memory: binary(program.memory).into(),
         })
         .collect();
-    window.set_programs(models::update(window.get_programs(), programs));
-    window.set_uptime(format_duration(report.uptime).into());
+    state.set_programs(models::update(state.get_programs(), programs));
+    state.set_uptime(format_duration(report.uptime).into());
 }
 
 fn describe(batteries: &Summary) -> String {

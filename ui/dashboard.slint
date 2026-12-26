@@ -1,0 +1,477 @@
+import { BarText, Theme } from "common.slint";
+import { SlantedBar } from "controls.slint";
+import { Graph, Heading, Levels, Speed, SystemProgram, SystemState } from "system.slint";
+
+// A name and a value above a bar, for narrow columns.
+component Meter inherits VerticalLayout {
+    in property <string> name;
+    in property <int> percent;
+    in property <string> detail;
+    in property <bool> warns: root.percent >= 85;
+
+    private property <color> tint: root.warns ? Theme.yellow : Theme.cyan;
+
+    padding-bottom: 5px;
+
+    HorizontalLayout {
+        height: 23px;
+        spacing: 10px;
+
+        BarText {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.name;
+            overflow: elide;
+            color: Theme.text;
+            font-size: 15px;
+        }
+
+        BarText {
+            text: root.detail;
+            color: Theme.text-muted;
+            font-size: 13px;
+        }
+
+        BarText {
+            width: 38px;
+            horizontal-alignment: right;
+            text: root.percent + "%";
+            color: root.tint;
+            font-size: 15px;
+        }
+    }
+
+    SlantedBar {
+        value: root.percent / 100;
+        tint: root.tint;
+    }
+}
+
+// A small label above its value.
+component Fact inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <color> label-color: Theme.red;
+
+    alignment: center;
+
+    BarText {
+        height: 18px;
+        min-width: 0px;
+        text: root.label;
+        overflow: elide;
+        color: root.label-color;
+        font-size: 13px;
+        letter-spacing: 1px;
+    }
+
+    BarText {
+        height: 26px;
+        min-width: 0px;
+        text: root.value;
+        overflow: elide;
+        color: Theme.text;
+        font-size: 20px;
+    }
+}
+
+component Divider inherits Rectangle {
+    // How far the upper end leans to the right.
+    in property <length> lean: 12px;
+    in property <color> tint: Theme.outline;
+    in property <length> thickness: 1px;
+
+    width: root.lean + root.thickness;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: self.width / 1px;
+        viewbox-height: self.height / 1px;
+        commands: "M " + root.lean / 1px + " 0 L " + (root.lean + root.thickness) / 1px + " 0 L " + root.thickness / 1px + " " + root.height / 1px + " L 0 " + root.height / 1px + " Z";
+        fill: root.tint;
+    }
+}
+
+// Fills a whole screen with the measurements. It is only there to be read. The panel enlarges it
+// on big screens, so that it is always at least about 1000 pixels wide.
+export component DashboardWindow inherits Window {
+    in property <string> hours;
+    in property <string> seconds;
+    in property <string> weekday;
+    in property <string> date;
+    in property <bool> has-media;
+    in property <bool> media-playing;
+    in property <string> media;
+
+    private property <length> margin: 20px;
+    private property <length> header: 84px;
+
+    title: "Rillway dashboard";
+    background: transparent;
+
+    Rectangle {
+        background: Theme.surface.with-alpha(88%);
+    }
+
+    for line in ceil(root.height / 4px): Rectangle {
+        y: line * 4px;
+        height: 1px;
+        background: Theme.red.with-alpha(5%);
+    }
+
+    HorizontalLayout {
+        x: root.margin;
+        y: 0px;
+        width: root.width - 2 * root.margin;
+        height: root.header;
+        spacing: 18px;
+
+        HorizontalLayout {
+            spacing: 6px;
+
+            BarText {
+                text: root.hours;
+                color: Theme.text;
+                font-size: 64px;
+            }
+
+            VerticalLayout {
+                alignment: end;
+                padding-bottom: 16px;
+
+                BarText {
+                    text: root.seconds;
+                    color: Theme.cyan;
+                    font-size: 26px;
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            Divider {
+                height: 44px;
+                thickness: 5px;
+                tint: Theme.red;
+            }
+        }
+
+        Fact {
+            label: root.weekday;
+            value: root.date;
+        }
+
+        if root.has-media: Divider { }
+
+        Fact {
+            horizontal-stretch: 1;
+            label: !root.has-media ? "" : root.media-playing ? "NOW PLAYING" : "PAUSED";
+            value: root.has-media ? root.media : "";
+        }
+
+        if SystemState.profile-names.length > 0: Divider { }
+
+        if SystemState.profile-names.length > 0: Fact {
+            label: SystemState.slowed-down == "" ? "POWER PROFILE" : SystemState.slowed-down;
+            label-color: SystemState.slowed-down == "" ? Theme.red : Theme.yellow;
+            value: SystemState.profile-names[SystemState.profile];
+        }
+
+        Divider { }
+
+        Fact {
+            label: "UPTIME";
+            value: SystemState.uptime;
+        }
+    }
+
+    Rectangle {
+        y: root.header;
+        height: 1px;
+        background: Theme.red-muted;
+    }
+
+    // The heavy part of the line ends slanted, like the title of a window.
+    Path {
+        x: 0px;
+        y: root.header;
+        width: 240px;
+        height: 5px;
+        viewbox-width: 240;
+        viewbox-height: 5;
+        commands: "M 0 0 L 240 0 L 235 5 L 0 5 Z";
+        fill: Theme.red;
+    }
+
+    HorizontalLayout {
+        private property <length> column: (self.width - 2 * (13px + 2 * self.spacing)) / 3;
+
+        x: root.margin;
+        y: root.header + 16px;
+        width: root.width - 2 * root.margin;
+        height: root.height - self.y - 14px;
+        spacing: 11px;
+
+        VerticalLayout {
+            width: parent.column;
+            spacing: 8px;
+
+            Heading {
+                text: "PROCESSOR";
+                note: SystemState.processor;
+            }
+
+            HorizontalLayout {
+                height: 40px;
+
+                BarText {
+                    horizontal-stretch: 1;
+                    text: SystemState.cpu-percent + "%";
+                    color: Levels.tint(SystemState.cpu-percent);
+                    font-size: 40px;
+                }
+
+                BarText {
+                    text: SystemState.cpu-detail;
+                    color: Theme.text;
+                    font-size: 16px;
+                }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: 40px;
+
+                // Every 25 %, so that a high graph of an idle computer does not look empty.
+                for quarter in 4: Rectangle {
+                    y: round(quarter * parent.height / 4 / 1px) * 1px;
+                    height: 1px;
+                    background: Theme.outline.with-alpha(60%);
+                }
+
+                Graph {
+                    width: 100%;
+                    height: 100%;
+                    values: SystemState.history;
+                    warns: true;
+                }
+            }
+
+            VerticalLayout {
+                Heading { text: "MEMORY"; }
+
+                Meter {
+                    name: "RAM";
+                    percent: SystemState.memory-percent;
+                    detail: SystemState.memory-detail;
+                }
+
+                if SystemState.has-swap: Meter {
+                    name: "Swap";
+                    percent: SystemState.swap-percent;
+                    detail: SystemState.swap-detail;
+                }
+            }
+        }
+
+        Divider { }
+
+        VerticalLayout {
+            width: parent.column;
+            spacing: 8px;
+
+            if SystemState.gpus.length > 0: VerticalLayout {
+                Heading { text: "GRAPHICS"; }
+
+                for gpu[i] in SystemState.gpus: VerticalLayout {
+                    if i > 0: Rectangle {
+                        height: 13px;
+
+                        Rectangle {
+                            height: 1px;
+                            background: Theme.outline;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        height: 36px;
+                        spacing: 10px;
+
+                        BarText {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: gpu.name;
+                            overflow: elide;
+                            color: Theme.text;
+                            font-size: 15px;
+                        }
+
+                        BarText {
+                            text: gpu.detail;
+                            color: Theme.text;
+                            font-size: 16px;
+                        }
+
+                        BarText {
+                            horizontal-alignment: right;
+                            text: gpu.reading;
+                            color: gpu.reading == "OFF" ? Theme.text-muted : Levels.tint(gpu.percent);
+                            font-size: 28px;
+                        }
+                    }
+
+                    VerticalLayout {
+                        padding-bottom: 5px;
+
+                        SlantedBar {
+                            value: gpu.percent / 100;
+                            tint: Levels.tint(gpu.percent);
+                        }
+                    }
+
+                    if gpu.has-power: Meter {
+                        name: "Power";
+                        percent: gpu.power-percent;
+                        detail: gpu.power;
+                    }
+
+                    if gpu.has-memory: Meter {
+                        name: "Memory";
+                        percent: gpu.memory-percent;
+                        detail: gpu.memory;
+                    }
+                }
+            }
+
+            Heading { text: "BUSIEST PROGRAMS"; }
+
+            // As many as there is room for.
+            programs := Rectangle {
+                vertical-stretch: 1;
+
+                for i in min(SystemState.programs.length, floor(programs.height / 24px)): HorizontalLayout {
+                    private property <SystemProgram> program: SystemState.programs[i];
+
+                    x: 0px;
+                    y: i * 24px;
+                    width: 100%;
+                    height: 24px;
+                    spacing: 10px;
+
+                    BarText {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: parent.program.name;
+                        overflow: elide;
+                        color: Theme.text;
+                        font-size: 15px;
+                    }
+
+                    BarText {
+                        text: parent.program.memory;
+                        color: Theme.text-muted;
+                        font-size: 13px;
+                    }
+
+                    BarText {
+                        width: 50px;
+                        horizontal-alignment: right;
+                        text: parent.program.cpu;
+                        color: Theme.cyan;
+                        font-size: 15px;
+                    }
+                }
+            }
+        }
+
+        Divider { }
+
+        VerticalLayout {
+            width: parent.column;
+            spacing: 8px;
+
+            VerticalLayout {
+                Heading {
+                    text: "NETWORK";
+                    note: SystemState.connections.length == 0 ? "NOT CONNECTED" : "";
+                }
+
+                for connection in SystemState.connections: HorizontalLayout {
+                    height: 26px;
+                    spacing: 10px;
+
+                    BarText {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: connection.name;
+                        overflow: elide;
+                        color: Theme.text;
+                        font-size: 15px;
+                    }
+
+                    Speed { text: connection.down; }
+
+                    Speed {
+                        text: connection.up;
+                        is-up: true;
+                    }
+                }
+            }
+
+            // Each has its own scale, because uploads are usually far smaller.
+            VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 2px;
+
+                Graph {
+                    vertical-stretch: 3;
+                    min-height: 24px;
+                    values: SystemState.down-history;
+                }
+
+                Graph {
+                    vertical-stretch: 2;
+                    min-height: 16px;
+                    values: SystemState.up-history;
+                    tint: Theme.red;
+                    hanging: true;
+                }
+            }
+
+            BarText {
+                height: 16px;
+                min-width: 0px;
+                text: SystemState.traffic-peak;
+                overflow: elide;
+                color: Theme.text-muted;
+                font-size: 13px;
+            }
+
+            if SystemState.batteries.length > 0: VerticalLayout {
+                Heading {
+                    text: "BATTERY";
+                    note: SystemState.battery-note;
+                }
+
+                for battery in SystemState.batteries: Meter {
+                    name: battery.name;
+                    percent: battery.percent;
+                    detail: battery.detail;
+                    warns: battery.low;
+                }
+            }
+
+            if SystemState.drives.length > 0: VerticalLayout {
+                Heading { text: "DRIVES"; }
+
+                for drive in SystemState.drives: Meter {
+                    name: drive.name;
+                    percent: drive.percent;
+                    detail: drive.free;
+                }
+            }
+        }
+    }
+}

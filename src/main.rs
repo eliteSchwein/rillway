@@ -14,6 +14,7 @@ mod center_ui;
 mod clipboard;
 mod config;
 mod controls;
+mod dashboard;
 mod file_dialog;
 mod fingerprint;
 mod focus;

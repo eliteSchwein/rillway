@@ -1,4 +1,4 @@
-//! Measures what keeps the computer busy, for the system window.
+//! Measures what keeps the computer busy, for the system window and the dashboards.
 
 use std::{
     collections::HashMap,
@@ -31,7 +31,8 @@ const CPU_SENSORS: [&str; 4] = ["coretemp", "k10temp", "zenpower", "cpu_thermal"
 const INTERPRETERS: [&str; 9] = [
     "python", "electron", "node", "bash", "sh", "perl", "ruby", "java", "wine",
 ];
-pub(crate) const MAX_PROGRAMS: usize = 5;
+/// As many as fit on a dashboard. The system window shows fewer.
+const MAX_PROGRAMS: usize = 40;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Memory {
@@ -78,7 +79,7 @@ pub(crate) struct Report {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Request {
-    /// Whether the window is open, and the measurements are needed.
+    /// Whether something shows the measurements.
     Watch(bool),
     SelectProfile(PowerProfile),
 }
@@ -458,12 +459,12 @@ mod tests {
 
     #[test]
     fn busiest_programs_come_first() {
-        let programs = (0..8)
+        let programs = (0..=MAX_PROGRAMS as u64)
             .map(|index| (format!("p{index}"), (index, 100 - index)))
             .collect();
         let programs = busiest(programs, 200);
         assert_eq!(programs.len(), MAX_PROGRAMS);
-        assert_eq!((programs[0].name.as_str(), programs[0].cpu), ("p7", 3.5));
+        assert_eq!((programs[0].name.as_str(), programs[0].cpu), ("p40", 20.0));
         // Nothing has elapsed at the first measurement.
         assert_eq!(busiest(HashMap::new(), 0), []);
     }
@@ -486,7 +487,7 @@ mod tests {
         thread::sleep(Duration::from_millis(50));
         let report = sampler.sample();
         assert!(report.memory.used > 0 && report.memory.used < report.memory.total);
-        assert_eq!(report.programs.len(), MAX_PROGRAMS);
+        assert!((1..=MAX_PROGRAMS).contains(&report.programs.len()));
         assert!(report.uptime > Duration::ZERO);
     }
 }
