@@ -280,12 +280,13 @@ component Divider inherits Rectangle {
 // The time in dark letters on red. It is disturbed for a moment whenever the minute changes.
 component Clock inherits Rectangle {
     in property <string> text;
+    in property <string> seconds;
 
     // Counts down while it is disturbed.
     private property <int> disturbance;
     private property <length> offset: root.disturbance == 0 ? 0px : (mod(root.disturbance * 7, 5) - 2) * 3px;
 
-    width: time.preferred-width + 60px;
+    width: time.preferred-width + small.preferred-width + 62px;
     clip: true;
 
     changed text => { root.disturbance = 9; }
@@ -320,6 +321,16 @@ component Clock inherits Rectangle {
         text: root.text;
         color: Theme.ink;
         font-size: 64px;
+    }
+
+    small := BarText {
+        x: 16px + time.preferred-width + 8px;
+        // On the same line as the large digits.
+        y: 11px;
+        height: 100%;
+        text: root.seconds;
+        color: Theme.ink;
+        font-size: 30px;
     }
 
     // Strips that are torn out of the picture.
@@ -375,17 +386,9 @@ export component DashboardWindow inherits Window {
         height: root.header;
         spacing: 16px;
 
-        HorizontalLayout {
-            horizontal-stretch: 0;
-            spacing: 2px;
-
-            Clock { text: root.hours; }
-
-            BarText {
-                text: root.seconds;
-                color: Theme.cyan;
-                font-size: 40px;
-            }
+        Clock {
+            text: root.hours;
+            seconds: root.seconds;
         }
 
         Fact {
