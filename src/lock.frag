@@ -18,6 +18,18 @@ uniform float brightness;
 uniform float opacity;
 // Leaves gaps along the layer.
 uniform float dash;
+// The room for the light around the layer, which is included in its size.
+uniform float halo;
+// From 0 to 1: how much it looks like a projection instead of the real thing.
+uniform float hologram;
+// How far the colors are apart, in pixels of the layer.
+uniform float split;
+// Fades out upwards, for reflections.
+uniform float mirrored;
+// In seconds.
+uniform float time;
+// Lets every layer flicker at another time.
+uniform float seed;
 // The part that is visible already, from the left. Its edge is slanted.
 uniform float reveal;
 uniform vec3 glow;
@@ -76,22 +88,43 @@ vec3 warning(vec2 at, vec2 size, float soft) {
     return mix(result, band, is_band * step(100.0, size.y));
 }
 
+// The colors of a layer drift apart like on a bad projector.
+vec4 read_image(vec2 place, vec2 size) {
+    vec2 scaled = (place - 0.5) * crop + 0.5;
+    vec4 middle = texture(image, scaled);
+    if (split > 0.0) {
+        vec2 aside = vec2(split / size.x * crop.x, 0.0);
+        vec4 left = texture(image, scaled - aside);
+        vec4 right = texture(image, scaled + aside);
+        middle = vec4(left.r, middle.g, right.b, max(middle.a, max(left.a, right.a)));
+    }
+    return middle * step(0.0, place.x) * step(place.x, 1.0);
+}
+
 void main() {
-    vec2 at = position * extent;
+    vec2 size = extent - 2.0 * halo;
+    vec2 at = position * extent - halo;
     float shift = 0.0;
     float edge = 0.0;
     if (reveal < 1.0) {
         // Rows jump sideways until they are in place.
         float band = floor(at.y / (9.0 * unit));
         shift = (noise(vec2(band, tick)) - 0.5) * 46.0 * unit * (1.0 - reveal) * step(0.55, noise(vec2(tick, band)));
-        float front = reveal * (extent.x + extent.y * 0.35 + 60.0 * unit) - at.y * 0.35;
+        float front = reveal * (size.x + size.y * 0.35 + 60.0 * unit) - at.y * 0.35;
         if (at.x > front) {
             discard;
         }
         edge = 1.0 - smoothstep(0.0, 26.0 * unit, front - at.x);
     }
+    // Every few seconds, some rows of a layer are out of place for a moment.
+    float moment = floor(time * 14.0);
+    float burst = hologram * step(0.975, noise(vec2(floor(time * 3.5), seed)));
+    if (burst > 0.0) {
+        float band = floor(at.y / size.y * 17.0);
+        shift += (noise(vec2(band, moment)) - 0.5) * 70.0 * unit * step(0.7, noise(vec2(moment, band + seed)));
+    }
 
-    vec2 far = extent - at;
+    vec2 far = size - at;
     float inside = min(min(at.x, far.x), min(at.y, far.y));
     // Two opposite corners are cut off.
     inside = min(inside, (at.x + at.y - cut) * 0.7071);
@@ -102,16 +135,15 @@ void main() {
         coverage *= step(0.5, fract(at.x / dash));
     }
 
-    vec2 place = position + vec2(shift / extent.x, 0.0);
-    vec4 picture = texture(image, (place - 0.5) * crop + 0.5);
-    picture *= has_image * step(0.0, place.x) * step(place.x, 1.0);
+    vec2 place = at / size + vec2(shift / size.x, 0.0);
+    vec4 picture = read_image(place, size) * has_image;
     if (alarm >= 0.0) {
         float scale = 2.0 * unit;
         vec2 soft = fwidth(at) / scale;
-        vec3 ground = warning(at / scale, extent / scale, max(max(soft.x, soft.y), 0.001));
+        vec3 ground = warning(at / scale, size / scale, max(max(soft.x, soft.y), 0.001));
         if (mod(floor(alarm / 0.11), 23.0) < 3.0) {
             // The label jumps aside and leaves a copy behind.
-            vec2 aside = vec2(3.0 * scale / extent.x, 0.0);
+            vec2 aside = vec2(3.0 * scale / size.x, 0.0);
             picture = texture(image, place - aside);
             ground = mix(ground, ALARM_CYAN, texture(image, place + aside).a * 0.6);
         }
@@ -119,8 +151,35 @@ void main() {
     }
     vec4 result = picture + vec4(fill.rgb * fill.a, fill.a) * (1.0 - picture.a);
     result.rgb *= brightness;
-    float line = frame.a * (1.0 - smoothstep(1.4 * unit, 1.4 * unit + pixel, inside));
-    result = mix(result, vec4(frame.rgb, 1.0), line);
+    if (hologram > 0.0 && has_image > 0.0) {
+        // Takes on some of the color of its light, but stays recognizable.
+        float light = dot(result.rgb, vec3(0.299, 0.587, 0.114));
+        result.rgb = mix(result.rgb, frame.rgb * light * 1.25, 0.30 * hologram);
+        // Scan lines, unless they would be finer than the pixels of the screen.
+        float period = 6.0 * unit;
+        float visible = 1.0 - smoothstep(0.25, 0.5, fwidth(at.y) / period);
+        result.rgb *= 1.0 - 0.34 * hologram * visible * (0.5 + 0.5 * sin(at.y / period * 6.2832));
+        // A brighter band moves over it.
+        float sweep = fract(at.y / size.y - time * 0.11 + seed);
+        result.rgb += frame.rgb * result.a * 0.16 * hologram * exp(-sweep * 14.0);
+        result.rgb *= 1.0 + 0.35 * burst;
+    }
+    // The line around it is thicker at the corners.
+    vec2 to_corner = min(at, far);
+    float is_corner = step(max(to_corner.x, to_corner.y), 58.0 * unit);
+    float thickness = (2.0 + 3.0 * is_corner * hologram) * unit;
+    float line = frame.a * (1.0 - smoothstep(thickness, thickness + pixel, inside));
+    result = mix(result, vec4(mix(frame.rgb, vec3(1.0), 0.25 * hologram), 1.0), line);
     result.rgb += glow * edge * 0.5 * result.a;
-    color = result * coverage * opacity;
+    result *= coverage;
+
+    if (halo > 0.0) {
+        // The light of the line falls on both sides of it. Without any opacity, it is added to
+        // what is behind.
+        float away = abs(inside) / halo;
+        float shine = exp(-away * 5.0) * (1.0 - smoothstep(0.6, 1.0, away));
+        result.rgb += frame.rgb * frame.a * shine * 0.55 * hologram;
+    }
+    float fading = mix(1.0, smoothstep(0.3, 1.0, position.y), mirrored);
+    color = result * opacity * fading;
 }

@@ -84,7 +84,7 @@ Networks need NetworkManager and Bluetooth needs BlueZ.
 
 ## Lock screen
 
-`loginctl lock-session`, the button in the control center and `rillway lock` lock all monitors. The desktop tilts and comes apart into its layers: the wallpaper, each window, and the bar. Unlocking puts it together again. The windows are shown as they were when the screen was locked. Those with the `no_screen_share` rule, or all of them with `window-pictures = false`, appear as locked. The picture of the user is `~/.face` or the one from AccountsService.
+`loginctl lock-session`, the button in the control center and `rillway lock` lock all monitors. The desktop turns into holograms of its layers: the wallpaper, each window, and the bar, above the wet streets of a city at night. Unlocking puts it together again. `motion = false` lets the city and the holograms stand still, which saves power. The windows are shown as they were when the screen was locked. Those with the `no_screen_share` rule, or all of them with `window-pictures = false`, appear as locked. The picture of the user is `~/.face` or the one from AccountsService.
 
 - Enter checks the password, Escape or Ctrl+U deletes it. An empty one is not checked, so accounts without a password can only be unlocked with `loginctl`
 - With a fingerprint reader that `fprintd` supports and a finger enrolled with `fprintd-enroll`, the field shows a fingerprint. Touch the reader at any time instead of typing the password; no PAM rules are needed for that. After five wrong fingers, only the password works. `fingerprint = false` turns it off
@@ -242,4 +242,4 @@ SLINT_BACKEND=winit-skia-opengl cargo run --locked -- --preview
 
 ## Font
 
-The interface uses [Rajdhani](https://fonts.google.com/specimen/Rajdhani), bundled in `ui/fonts` under the [SIL Open Font License](ui/fonts/OFL.txt).
+The interface uses [Tektur](https://fonts.google.com/specimen/Tektur) in bold and at 85% of its width, bundled in `ui/fonts` under the [SIL Open Font License](ui/fonts/OFL.txt).

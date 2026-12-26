@@ -76,6 +76,8 @@ const STABLE_TIME: Duration = Duration::from_secs(10);
 const MAX_PASSWORD: usize = 512;
 /// The warnings move in steps, because redrawing at the rate of a fast screen is expensive.
 const WARNING_STEP: Duration = Duration::from_millis(33);
+/// In seconds.
+const MOTION_PERIOD: f64 = 3600.0;
 /// The symbol for fingerprints pulses even more slowly, because the processor draws it.
 const PULSE_STEP: Duration = Duration::from_millis(100);
 const PULSE_TIME: Duration = Duration::from_millis(2400);
@@ -493,10 +495,9 @@ impl Locker {
         }
         // Screens that are off do not ask for frames, so nothing has to move there.
         let mut visible = self.screens.iter().filter(|screen| !screen.frame_pending);
-        if visible
-            .clone()
-            .any(|screen| screen.view.as_ref().is_some_and(View::has_warnings))
-        {
+        if visible.clone().any(|screen| {
+            self.settings.lock.motion || screen.view.as_ref().is_some_and(View::has_warnings)
+        }) {
             return Some(WARNING_STEP);
         }
         if self.facts.finger == Finger::Waiting && visible.next().is_some() {
@@ -519,8 +520,14 @@ impl Locker {
         let has_changed = self.panels.update(&self.renderer)?;
         let now = Instant::now();
         let is_moving = self.stage.is_moving(now);
-        let pose = Pose::new(self.stage.progress(now));
         let time = self.start.elapsed();
+        let motion = if self.settings.lock.motion {
+            // Starts again before the numbers get too large to be exact.
+            (time.as_secs_f64() % MOTION_PERIOD) as f32
+        } else {
+            0.0
+        };
+        let pose = Pose::new(self.stage.progress(now)).swaying(motion);
         let warning_step = time.as_millis() / WARNING_STEP.as_millis();
         let warnings_move = warning_step != self.warning_step;
         self.warning_step = warning_step;
@@ -528,8 +535,8 @@ impl Locker {
             let Some(view) = &screen.view else {
                 continue;
             };
-            let has_warnings = view.has_warnings();
-            screen.needs_frame |= has_changed || (warnings_move && has_warnings);
+            let moves = self.settings.lock.motion || view.has_warnings();
+            screen.needs_frame |= has_changed || (warnings_move && moves);
             if !screen.needs_frame || screen.frame_pending {
                 continue;
             }
@@ -544,6 +551,7 @@ impl Locker {
                 labels: &view.labels,
                 panel: self.panels.texture(view.layout.unit),
                 time: time.as_secs_f32(),
+                motion,
                 tick: (self.facts.now.timestamp_subsec_millis() / 45) as f32,
             };
             self.renderer
