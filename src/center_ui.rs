@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// Has room for a long menu. The frame is only as high as needed.
-pub(crate) const SIZE: (u32, u32) = (460, 674);
+pub(crate) const SIZE: (u32, u32) = (460, 728);
 /// The range that WPA allows.
 const PASSWORD_LENGTH: std::ops::RangeInclusive<usize> = 8..=63;
 

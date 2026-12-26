@@ -1,0 +1,137 @@
+import { BarText, Theme } from "common.slint";
+
+export struct ColorSample {
+    color: color,
+    hex: string,
+    // Red, green and blue from 0 to 255.
+    channels: string,
+}
+
+// Covers a monitor with a picture of itself, and enlarges what is under the pointer.
+export component ColorPickerWindow inherits Window {
+    in property <image> picture;
+    // Both receive a pixel of the picture.
+    pure callback sample(int, int) -> ColorSample;
+    callback picked(int, int);
+    callback canceled;
+
+    // How many pixels the magnifier shows in each direction, and how large they are.
+    private property <int> pixels: 17;
+    private property <length> zoom: 10px;
+    // The picture can have a higher resolution than the window.
+    private property <float> scale: root.picture.width / max(1, root.width / 1px);
+    private property <int> pixel-x: clamp(floor(touch.mouse-x / 1px * root.scale), 0, max(0, root.picture.width - 1));
+    private property <int> pixel-y: clamp(floor(touch.mouse-y / 1px * root.scale), 0, max(0, root.picture.height - 1));
+    private property <ColorSample> current: root.sample(root.pixel-x, root.pixel-y);
+
+    title: "Rillway color picker";
+    background: Theme.ink;
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.picture;
+        image-fit: fill;
+    }
+
+    touch := TouchArea {
+        // Only the left button counts as a click.
+        clicked => { root.picked(root.pixel-x, root.pixel-y); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                root.canceled();
+            }
+        }
+    }
+
+    if touch.has-hover: Rectangle {
+        private property <length> side: root.pixels * root.zoom;
+        private property <length> plate: 52px;
+        private property <float> w: self.width / 1px - 1;
+        private property <float> h: self.height / 1px - 1;
+        // At the edges, the picture stops and the mark moves.
+        private property <int> first-x: clamp(root.pixel-x - floor(root.pixels / 2), 0, max(0, root.picture.width - root.pixels));
+        private property <int> first-y: clamp(root.pixel-y - floor(root.pixels / 2), 0, max(0, root.picture.height - root.pixels));
+
+        width: self.side + 2px;
+        height: self.side + self.plate + 2px;
+        // Beside the pointer, on the side with more room.
+        x: touch.mouse-x + self.width + 32px > root.width ? touch.mouse-x - self.width - 24px : touch.mouse-x + 24px;
+        y: touch.mouse-y + self.height + 32px > root.height ? touch.mouse-y - self.height - 24px : touch.mouse-y + 24px;
+
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: parent.w;
+            viewbox-height: parent.h;
+            commands: "M 0 0 L " + parent.w + " 0 L " + parent.w + " " + (parent.h - 16) + " L " + (parent.w - 16) + " " + parent.h + " L 0 " + parent.h + " Z";
+            fill: Theme.ink;
+            stroke: Theme.red;
+            stroke-width: 1px;
+        }
+
+        Image {
+            x: 1px;
+            y: 1px;
+            width: parent.side;
+            height: parent.side;
+            source: root.picture;
+            source-clip-x: parent.first-x;
+            source-clip-y: parent.first-y;
+            source-clip-width: root.pixels;
+            source-clip-height: root.pixels;
+            image-fit: fill;
+            image-rendering: pixelated;
+        }
+
+        // The pixel itself, visible on every color.
+        Rectangle {
+            x: 1px + (root.pixel-x - parent.first-x) * root.zoom - 2px;
+            y: 1px + (root.pixel-y - parent.first-y) * root.zoom - 2px;
+            width: root.zoom + 4px;
+            height: self.width;
+            border-width: 1px;
+            border-color: Theme.ink;
+
+            Rectangle {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-width: 1px;
+                border-color: Theme.text;
+            }
+        }
+
+        // The color fills a slanted end of the plate.
+        Path {
+            x: 1px;
+            y: parent.side + 1px;
+            width: 52px;
+            height: parent.plate - 1px;
+            viewbox-width: self.width / 1px;
+            viewbox-height: self.height / 1px;
+            commands: "M 0 0 L " + self.width / 1px + " 0 L " + (self.width / 1px - 12) + " " + self.height / 1px + " L 0 " + self.height / 1px + " Z";
+            fill: root.current.color;
+        }
+
+        BarText {
+            x: 62px;
+            y: parent.side + 7px;
+            height: 22px;
+            text: root.current.hex;
+            color: Theme.text;
+            font-size: 20px;
+            letter-spacing: 1px;
+        }
+
+        BarText {
+            x: 62px;
+            y: parent.side + 29px;
+            height: 16px;
+            text: root.current.channels;
+            color: Theme.cyan;
+            font-size: 13px;
+        }
+    }
+}

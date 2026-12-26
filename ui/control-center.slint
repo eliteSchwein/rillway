@@ -34,6 +34,8 @@ component SplitButton inherits Rectangle {
     // Without a menu, the rest switches as well.
     in property <bool> has-menu: true;
     in property <bool> menu-open;
+    // A sample on the right, if there is one.
+    in property <color> swatch: transparent;
     callback toggled;
     callback menu-clicked;
 
@@ -126,6 +128,17 @@ component SplitButton inherits Rectangle {
         color: root.body-hovered ? Theme.ink : root.lit ? Theme.cyan : Theme.text-muted;
         font-size: 13px;
         animate color { duration: Theme.hover-time; }
+    }
+
+    if root.swatch != transparent: Path {
+        x: root.width - self.width - 16px;
+        y: 27px;
+        width: 30px;
+        height: 11px;
+        viewbox-width: 30;
+        viewbox-height: 11;
+        commands: "M 5 0 L 30 0 L 25 11 L 0 11 Z";
+        fill: root.swatch;
     }
 
     if root.has-menu: Path {
@@ -482,6 +495,11 @@ export component ControlCenter inherits Window {
     in property <bool> has-vpn;
     in property <bool> vpn;
     in property <string> vpn-status;
+    // Whether the computer stays awake.
+    in property <bool> awake;
+    // The last color that was picked, or empty.
+    in property <string> picked-text;
+    in property <color> picked-color;
 
     in property <string> output-name;
     in property <bool> has-output;
@@ -509,6 +527,8 @@ export component ControlCenter inherits Window {
     callback toggle-bluetooth;
     callback toggle-night;
     callback toggle-vpn;
+    callback toggle-awake;
+    callback pick-color;
     callback set-output(float);
     callback set-input(float);
     callback toggle-output;
@@ -529,7 +549,7 @@ export component ControlCenter inherits Window {
     private property <length> tile-width: (root.width - 40px) / 2;
 
     // Everything except for the menu, whose place depends on its button.
-    private property <length> frame-height: 354px;
+    private property <length> frame-height: 408px;
     // The menu opens below this row of buttons.
     private property <int> menu-row: root.menu == CenterMenu.vpn ? 2
         : root.menu == CenterMenu.output || root.menu == CenterMenu.microphone ? 1
@@ -686,9 +706,35 @@ export component ControlCenter inherits Window {
                 toggled => { root.toggle-night(); }
             }
 
+            SplitButton {
+                x: 16px;
+                y: 204px + root.gaps;
+                width: root.tile-width;
+                has-menu: false;
+                commands: Icons.cup;
+                text: "IDLE INHIBITOR";
+                status: root.awake ? "STAYS AWAKE" : "OFF";
+                switch-label: self.text;
+                checked: root.awake;
+                toggled => { root.toggle-awake(); }
+            }
+
+            SplitButton {
+                x: 24px + root.tile-width;
+                y: 204px + root.gaps;
+                width: root.tile-width;
+                has-menu: false;
+                commands: Icons.pipette;
+                text: "COLOR PICKER";
+                status: root.picked-text == "" ? "PICK FROM SCREEN" : root.picked-text;
+                swatch: root.picked-text == "" ? transparent : root.picked-color;
+                switch-label: self.text;
+                toggled => { root.pick-color(); }
+            }
+
             VolumeRow {
                 x: 16px;
-                y: 206px + root.gaps;
+                y: 260px + root.gaps;
                 width: root.width - 32px;
                 commands: Icons.speaker;
                 muted-commands: Icons.speaker-muted;
@@ -702,7 +748,7 @@ export component ControlCenter inherits Window {
 
             VolumeRow {
                 x: 16px;
-                y: 238px + root.gaps;
+                y: 292px + root.gaps;
                 width: root.width - 32px;
                 commands: Icons.microphone;
                 muted-commands: Icons.microphone-muted;

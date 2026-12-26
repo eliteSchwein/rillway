@@ -35,6 +35,10 @@ use smithay_client_toolkit::{
     reexports::protocols::{
         wp::{
             cursor_shape::v1::client::wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+            idle_inhibit::zv1::client::{
+                zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
+                zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
+            },
             viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
         },
         xdg::foreign::zv2::client::{
@@ -75,10 +79,10 @@ use wayland_client::{
 };
 
 use crate::{
-    ActivityWindow, AppLauncher, CalendarWindow, ControlCenter, Cursor, DashboardWindow,
-    DesktopOverview, DesktopPreview, NotificationCenter, RadioWindow, RegionWindow, SettingsWindow,
-    ShareWindow, SystemState, SystemWindow, Theme, ToastWindow, TopBar, TrayMenu, TrayWindow,
-    WallpaperPicker, activity,
+    ActivityWindow, AppLauncher, CalendarWindow, ColorPickerWindow, ControlCenter, Cursor,
+    DashboardWindow, DesktopOverview, DesktopPreview, NotificationCenter, RadioWindow,
+    RegionWindow, SettingsWindow, ShareWindow, SystemState, SystemWindow, Theme, ToastWindow,
+    TopBar, TrayMenu, TrayWindow, WallpaperPicker, activity,
     activity_ui::{self, ActivityView},
     agenda::{self, Request as AgendaRequest},
     bar_layout::{Arrangement, Layout as BarLayout, Side},
@@ -94,6 +98,7 @@ use crate::{
     center_ui::{self, CenterView, Event as CenterEvent},
     clipboard::{self, ClipboardEvent, Content, Copies},
     clock_font,
+    color_picker::{self, ColorEvent, Picture as ScreenPicture},
     config::{self, Colors, Config, Element, Settings},
     controls, dashboard, file_dialog,
     focus::FocusView,
@@ -124,6 +129,8 @@ use crate::{
 };
 
 pub(crate) const BAR_HEIGHT: u32 = 34;
+/// How long a compositor usually needs to fade out a window that was closed.
+const POPUP_FADE: Duration = Duration::from_millis(250);
 pub(crate) const APPS: &str = "APPS";
 pub(crate) const CONTROL_CENTER: &str = "CONTROL CENTER";
 pub(crate) const SYSTEM: &str = "SYSTEM";
@@ -192,6 +199,8 @@ enum UiEvent {
     PointAtRow(usize),
     ScrollLauncher(i32),
     Center(CenterEvent),
+    ToggleIdleInhibitor,
+    Color(ColorEvent),
     Calendar(CalendarEvent),
     Picker(PickerEvent),
     Share(ShareEvent),
@@ -683,6 +692,22 @@ impl Ui {
 
     /// Creates the window that covers a monitor while a part of it is selected. `index` is its
     /// position among them.
+    fn new_color_picker(
+        &self,
+        picture: ScreenPicture,
+        look: &Look,
+        events: &Sender<UiEvent>,
+    ) -> Result<(ColorPickerWindow, UiWindow), Box<dyn Error>> {
+        let picker = ColorPickerWindow::new()?;
+        let window = UiWindow::new(&picker, &self.windows)?;
+        look.apply(&picker.global::<Theme>());
+        let events = events.clone();
+        color_picker::connect(&picker, picture, move |event| {
+            emit(&events, UiEvent::Color(event));
+        });
+        Ok((picker, window))
+    }
+
     fn new_dashboard(&self, look: &Look) -> Result<(DashboardWindow, UiWindow), Box<dyn Error>> {
         let dashboard = DashboardWindow::new()?;
         clock_font::apply(&dashboard.global::<Theme>());
@@ -911,6 +936,14 @@ impl Ui {
         center.on_set_input(on_volume(Direction::Input));
         center.on_toggle_output(on_click(CenterEvent::ToggleMute(Direction::Output)));
         center.on_toggle_input(on_click(CenterEvent::ToggleMute(Direction::Input)));
+        center.on_toggle_awake({
+            let events = events.clone();
+            move || emit(&events, UiEvent::ToggleIdleInhibitor)
+        });
+        center.on_pick_color({
+            let events = events.clone();
+            move || emit(&events, UiEvent::Color(ColorEvent::Start))
+        });
         center.on_join(on_click(CenterEvent::Join));
         center.on_cancel_password(on_click(CenterEvent::CancelPassword));
         center.on_lock(on_click(CenterEvent::Power(PowerAction::Lock)));
@@ -976,6 +1009,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let (copies, copy_source) = channel::channel();
     let copy_requests = clipboard::start(move |entry| copies.send(entry).is_ok())?;
 
+    let (color_pictures, color_source) = channel::channel();
     let (center_updates, center_source) = channel::channel();
     let center_requests = center::start(move |state| center_updates.send(state).is_ok())?;
 
@@ -1064,6 +1098,12 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         share_number: 0,
         share_updates,
         regions: None,
+        color_picker: None,
+        color_number: 0,
+        color_pictures,
+        idle_inhibit_manager: globals.bind(&qh, 1..=1, ()).ok(),
+        idle_inhibitor: None,
+        stays_awake: false,
         dashboards: Vec::new(),
         thumbnail_requests,
         settings: SettingsView::default(),
@@ -1174,6 +1214,14 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             if let ChannelEvent::Msg(entry) = event {
                 panel.copied.add(entry);
                 panel.show_clipboard();
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
+        .insert_source(color_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg((number, pictures)) = event {
+                panel.show_color_picker(number, pictures);
             }
         })
         .map_err(|error| error.error)?;
@@ -1715,11 +1763,44 @@ impl Drop for ClickCatcher {
     }
 }
 
-/// The surfaces for selecting a part of a monitor.
-struct Regions {
-    screens: Vec<RegionScreen>,
-    /// They cover whole monitors, and the memory of a pool is only released with it.
+/// Surfaces that cover whole monitors until the user has selected something.
+struct Covers<W: ComponentHandle> {
+    screens: Vec<Cover<W>>,
+    /// The memory of a pool is only released with it.
     pool: SlotPool,
+}
+
+struct Cover<W: ComponentHandle> {
+    monitor: String,
+    ui: W,
+    surface: SlintSurface,
+}
+
+impl<W: ComponentHandle> Covers<W> {
+    fn surfaces(&mut self) -> impl Iterator<Item = &mut SlintSurface> {
+        self.screens.iter_mut().map(|cover| &mut cover.surface)
+    }
+
+    fn has(&self, surface: &wl_surface::WlSurface) -> bool {
+        let mut surfaces = self.screens.iter().map(|cover| &cover.surface);
+        surfaces.any(|known| known.layer.wl_surface() == surface)
+    }
+
+    fn draw(&mut self, qh: &QueueHandle<Panel>) -> Result<(), Box<dyn Error>> {
+        for cover in &mut self.screens {
+            cover.surface.draw(&mut self.pool, qh)?;
+        }
+        Ok(())
+    }
+}
+
+impl<W: ComponentHandle> Drop for Cover<W> {
+    fn drop(&mut self) {
+        // Slint keeps shown components alive.
+        if let Err(error) = self.ui.hide() {
+            eprintln!("rillway: could not release the cover of a monitor: {error}");
+        }
+    }
 }
 
 /// Covers one output behind the windows. It takes no input.
@@ -1737,27 +1818,6 @@ impl Drop for Dashboard {
         // Slint keeps shown components alive.
         if let Err(error) = self.ui.hide() {
             eprintln!("rillway: could not release a dashboard: {error}");
-        }
-    }
-}
-
-struct RegionScreen {
-    monitor: String,
-    ui: RegionWindow,
-    surface: SlintSurface,
-}
-
-impl Regions {
-    fn surfaces(&mut self) -> impl Iterator<Item = &mut SlintSurface> {
-        self.screens.iter_mut().map(|region| &mut region.surface)
-    }
-}
-
-impl Drop for RegionScreen {
-    fn drop(&mut self) {
-        // Slint keeps shown components alive.
-        if let Err(error) = self.ui.hide() {
-            eprintln!("rillway: could not release the selection of a region: {error}");
         }
     }
 }
@@ -1842,7 +1902,16 @@ struct Panel {
     share_number: u32,
     share_updates: channel::Sender<(u32, share_picker::Update)>,
     /// Set instead of `popup` while a part of a monitor is selected.
-    regions: Option<Regions>,
+    regions: Option<Covers<RegionWindow>>,
+    /// While a color is being picked.
+    color_picker: Option<Covers<ColorPickerWindow>>,
+    /// Tells the pictures from those that are no longer wanted.
+    color_number: u32,
+    color_pictures: channel::Sender<(u32, Vec<(String, ScreenPicture)>)>,
+    idle_inhibit_manager: Option<ZwpIdleInhibitManagerV1>,
+    /// Belongs to the surface of a bar.
+    idle_inhibitor: Option<(BarId, ZwpIdleInhibitorV1)>,
+    stays_awake: bool,
     dashboards: Vec<Dashboard>,
     thumbnail_requests: Sender<PathBuf>,
     settings: SettingsView,
@@ -1983,6 +2052,7 @@ impl Panel {
         bar.show_tray(&self.tray_items, &self.hidden_tray, &self.compositor);
         self.bars.push(bar);
         self.update_dashboards();
+        self.update_idle_inhibitor();
         Ok(())
     }
 
@@ -2009,6 +2079,7 @@ impl Panel {
             eprintln!("rillway: could not release a bar: {error}");
         }
         self.update_dashboards();
+        self.update_idle_inhibitor();
     }
 
     fn bar(&self, id: BarId) -> Option<&Bar> {
@@ -2030,9 +2101,10 @@ impl Panel {
             settings.surface.draw(&mut self.pool, &self.qh)?;
         }
         if let Some(regions) = &mut self.regions {
-            for region in &mut regions.screens {
-                region.surface.draw(&mut regions.pool, &self.qh)?;
-            }
+            regions.draw(&self.qh)?;
+        }
+        if let Some(picker) = &mut self.color_picker {
+            picker.draw(&self.qh)?;
         }
         for dashboard in &mut self.dashboards {
             dashboard.surface.draw(&mut dashboard.pool, &self.qh)?;
@@ -2334,6 +2406,8 @@ impl Panel {
                         self.open_window(bar, window);
                     }
                 }
+                UiEvent::ToggleIdleInhibitor => self.set_stays_awake(!self.stays_awake),
+                UiEvent::Color(event) => self.handle_color(event),
                 UiEvent::Center(event) => {
                     let request = self.center.handle(event);
                     if let CenterEvent::Power(_) = event {
@@ -2359,6 +2433,8 @@ impl Panel {
 
     /// Closes nothing, so another window has to be closed before.
     fn open_window(&mut self, bar: BarId, title: &'static str) {
+        // It would cover the window.
+        self.color_picker = None;
         match title {
             DESKTOPS => self.open_overview(bar),
             NOTIFICATIONS => self.open_notifications(bar),
@@ -2443,6 +2519,17 @@ impl Panel {
                 }
                 return Ok(if new { "on" } else { "off" }.into());
             }
+            PanelCommand::IdleInhibitor(change) => {
+                if let Some(change) = change {
+                    self.set_stays_awake(change.apply(self.stays_awake));
+                    if self.stays_awake && self.idle_inhibitor.is_none() {
+                        self.set_stays_awake(false);
+                        return Err("the compositor does not support it".into());
+                    }
+                }
+                return Ok(if self.stays_awake { "on" } else { "off" }.into());
+            }
+            PanelCommand::PickColor => self.start_color_picker(),
             PanelCommand::Wallpaper(image) => {
                 let image = match image {
                     Some(image) if thumbnails::is_image(&image) => image,
@@ -2710,7 +2797,11 @@ impl Panel {
     }
 
     fn press_key(&mut self, event: &KeyEvent) {
-        if self.regions.is_some() {
+        if self.color_picker.is_some() {
+            if event.keysym == Keysym::Escape {
+                self.color_picker = None;
+            }
+        } else if self.regions.is_some() {
             if event.keysym == Keysym::Escape {
                 self.handle_share(ShareEvent::CancelRegion);
             }
@@ -2964,19 +3055,33 @@ impl Panel {
             return Err("no monitor can be shared".into());
         }
         let pool = SlotPool::new(1, &self.shm)?;
-        self.regions = Some(Regions { screens, pool });
+        self.regions = Some(Covers { screens, pool });
         Ok(())
     }
 
-    fn cover_with_region(&self, index: usize, bar: &Bar) -> Result<RegionScreen, Box<dyn Error>> {
+    fn cover_with_region(
+        &self,
+        index: usize,
+        bar: &Bar,
+    ) -> Result<Cover<RegionWindow>, Box<dyn Error>> {
         let (ui, window) =
             self.ui
                 .new_region(index, &bar.output_name, &self.look, &self.ui_event_sender)?;
+        Ok(self.cover(bar, "rillway-region", ui, window))
+    }
+
+    fn cover<W: ComponentHandle>(
+        &self,
+        bar: &Bar,
+        namespace: &'static str,
+        ui: W,
+        window: UiWindow,
+    ) -> Cover<W> {
         let layer = self.layer_shell.create_layer_surface(
             &self.qh,
             self.compositor.create_surface(&self.qh),
             Layer::Overlay,
-            Some("rillway-region"),
+            Some(namespace),
             Some(&bar.output),
         );
         layer.set_anchor(Anchor::all());
@@ -2987,11 +3092,125 @@ impl Panel {
         layer.commit();
         let mut surface = SlintSurface::new(layer, window);
         surface.scale = bar.surface.scale;
-        Ok(RegionScreen {
+        Cover {
             monitor: bar.output_name.clone(),
             ui,
             surface,
-        })
+        }
+    }
+
+    fn handle_color(&mut self, event: ColorEvent) {
+        match event {
+            ColorEvent::Start => self.start_color_picker(),
+            ColorEvent::Pick(color) => {
+                self.color_picker = None;
+                let hex = color_picker::hex(color);
+                self.ui.center.set_picked_text(hex.as_str().into());
+                self.ui
+                    .center
+                    .set_picked_color(color_picker::slint_color(color));
+                let content = Arc::new(Content::Text(hex));
+                if self.copy_requests.send(content).is_err() {
+                    eprintln!("rillway: the clipboard history has stopped");
+                } else {
+                    color_picker::announce(color);
+                }
+            }
+            ColorEvent::Cancel => self.color_picker = None,
+        }
+    }
+
+    /// Takes pictures of all monitors, which then cover them.
+    fn start_color_picker(&mut self) {
+        self.color_picker = None;
+        // The compositor may fade the window out, and it must not be in the pictures.
+        let delay = if self.popup.is_some() || self.closing.is_some() {
+            POPUP_FADE
+        } else {
+            Duration::ZERO
+        };
+        self.close_popup();
+        self.closing = None;
+        if let Err(error) = self.connection.flush() {
+            eprintln!("rillway: could not hide the previous window: {error}");
+        }
+        let monitors = self
+            .bars
+            .iter()
+            .filter_map(|bar| {
+                let (_, height) = self.outputs.info(&bar.output)?.logical_size?;
+                Some((bar.output_name.clone(), height))
+            })
+            .collect();
+        self.color_number = self.color_number.wrapping_add(1);
+        let number = self.color_number;
+        let pictures = self.color_pictures.clone();
+        let publish = move |taken| {
+            // Fails if the bar is shutting down.
+            let _ = pictures.send((number, taken));
+        };
+        if let Err(error) = color_picker::take_pictures(monitors, delay, publish) {
+            eprintln!("rillway: could not start the color picker: {error}");
+        }
+    }
+
+    fn show_color_picker(&mut self, number: u32, pictures: Vec<(String, ScreenPicture)>) {
+        // Another window may have opened meanwhile, which would be behind the pictures.
+        if number != self.color_number || self.popup.is_some() || self.regions.is_some() {
+            return;
+        }
+        match self.cover_with_pictures(pictures) {
+            Ok(covers) => self.color_picker = Some(covers),
+            Err(error) => eprintln!("rillway: could not show the color picker: {error}"),
+        }
+    }
+
+    fn cover_with_pictures(
+        &self,
+        pictures: Vec<(String, ScreenPicture)>,
+    ) -> Result<Covers<ColorPickerWindow>, Box<dyn Error>> {
+        let mut screens = Vec::new();
+        for (monitor, picture) in pictures {
+            let Some(bar) = self.bars.iter().find(|bar| bar.output_name == monitor) else {
+                continue;
+            };
+            let (ui, window) =
+                self.ui
+                    .new_color_picker(picture, &self.look, &self.ui_event_sender)?;
+            screens.push(self.cover(bar, "rillway-color-picker", ui, window));
+        }
+        if screens.is_empty() {
+            return Err("there are no pictures of the monitors".into());
+        }
+        let pool = SlotPool::new(1, &self.shm)?;
+        Ok(Covers { screens, pool })
+    }
+
+    fn set_stays_awake(&mut self, stays_awake: bool) {
+        self.stays_awake = stays_awake;
+        self.update_idle_inhibitor();
+        self.ui.center.set_awake(self.idle_inhibitor.is_some());
+    }
+
+    /// The protocol needs a visible surface, so a bar has it. Moves on when that disappears.
+    fn update_idle_inhibitor(&mut self) {
+        let is_valid = |id: BarId| self.stays_awake && self.bar(id).is_some();
+        if self
+            .idle_inhibitor
+            .as_ref()
+            .is_some_and(|(id, _)| !is_valid(*id))
+            && let Some((_, inhibitor)) = self.idle_inhibitor.take()
+        {
+            inhibitor.destroy();
+        }
+        if self.stays_awake
+            && self.idle_inhibitor.is_none()
+            && let (Some(manager), Some(bar)) = (&self.idle_inhibit_manager, self.bars.first())
+        {
+            let surface = bar.surface.layer.wl_surface();
+            let inhibitor = manager.create_inhibitor(surface, &self.qh, ());
+            self.idle_inhibitor = Some((bar.id, inhibitor));
+        }
     }
 
     fn show_picker(&self) {
@@ -4095,7 +4314,8 @@ impl Panel {
             .chain(&mut self.popup)
             .chain(&mut self.toast_surface)
             .chain(self.preview.iter_mut().map(|preview| &mut preview.surface))
-            .chain(self.regions.iter_mut().flat_map(Regions::surfaces))
+            .chain(self.regions.iter_mut().flat_map(Covers::surfaces))
+            .chain(self.color_picker.iter_mut().flat_map(Covers::surfaces))
             .chain(
                 self.dashboards
                     .iter_mut()
@@ -4108,14 +4328,6 @@ impl Panel {
         self.dashboards
             .iter()
             .position(|dashboard| dashboard.surface.layer.wl_surface() == surface)
-    }
-
-    fn region_of(&self, surface: &wl_surface::WlSurface) -> Option<&RegionScreen> {
-        self.regions
-            .as_ref()?
-            .screens
-            .iter()
-            .find(|region| region.surface.layer.wl_surface() == surface)
     }
 
     fn click_catcher(&self, surface: &wl_surface::WlSurface) -> Option<usize> {
@@ -4217,7 +4429,8 @@ impl CompositorHandler for Panel {
             .chain(&mut self.toast_surface)
             .chain(&mut self.closing)
             .chain(self.preview.iter_mut().map(|preview| &mut preview.surface))
-            .chain(self.regions.iter_mut().flat_map(Regions::surfaces))
+            .chain(self.regions.iter_mut().flat_map(Covers::surfaces))
+            .chain(self.color_picker.iter_mut().flat_map(Covers::surfaces))
             .chain(
                 self.dashboards
                     .iter_mut()
@@ -4286,8 +4499,14 @@ impl LayerShellHandler for Panel {
             self.closing = None;
         } else if is_shown(&self.toast_surface) {
             self.close_toasts();
-        } else if self.region_of(surface).is_some() {
+        } else if self.regions.as_ref().is_some_and(|all| all.has(surface)) {
             self.handle_share(ShareEvent::CancelRegion);
+        } else if self
+            .color_picker
+            .as_ref()
+            .is_some_and(|all| all.has(surface))
+        {
+            self.color_picker = None;
         } else if let Some(index) = self.dashboard_of(surface) {
             self.dashboards.remove(index);
             self.watch_system();
@@ -4456,7 +4675,11 @@ impl PointerHandler for Panel {
                 Shape::Default
             } else if let Some(surface) = self.slint_surface(&event.surface) {
                 let shape = surface.pointer_event(event);
-                if self.region_of(&event.surface).is_some() {
+                let regions = self.regions.as_ref();
+                let picker = self.color_picker.as_ref();
+                if regions.is_some_and(|all| all.has(&event.surface))
+                    || picker.is_some_and(|all| all.has(&event.surface))
+                {
                     Shape::Crosshair
                 } else {
                     shape
@@ -4644,6 +4867,8 @@ delegate_keyboard!(Panel);
 delegate_registry!(Panel);
 delegate_noop!(Panel: WpViewporter);
 delegate_noop!(Panel: ZxdgExporterV2);
+delegate_noop!(Panel: ZwpIdleInhibitManagerV1);
+delegate_noop!(Panel: ZwpIdleInhibitorV1);
 delegate_noop!(Panel: WpViewport);
 delegate_noop!(Panel: HyprlandToplevelExportManagerV1);
 
@@ -5167,6 +5392,40 @@ mod tests {
     }
 
     #[test]
+    fn colors_are_picked_from_the_picture() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        let look = Look::read(&ui.share.global::<Theme>());
+        // Has twice the resolution of the window. Every pixel contains its position.
+        let mut picture = ScreenPicture::new(400, 240);
+        for (index, pixel) in picture.make_mut_slice().iter_mut().enumerate() {
+            *pixel = slint::Rgb8Pixel {
+                r: (index % 400 / 2) as u8,
+                g: (index / 400) as u8,
+                b: 7,
+            };
+        }
+        let (_picker, window) = ui.new_color_picker(picture, &look, &sender)?;
+        let window = &window.window;
+        render(window, 200, 120);
+        let picked = |x, y| {
+            click(window, x, y);
+            events.try_iter().collect::<Vec<_>>()
+        };
+        let color = |r, g| [UiEvent::Color(ColorEvent::Pick([r, g, 7]))];
+        assert_eq!(picked(0.0, 0.0), color(0, 0));
+        assert_eq!(picked(50.0, 30.0), color(50, 60));
+        // The last pixel.
+        assert_eq!(picked(199.9, 119.9), color(199, 239));
+        click_with(window, 50.0, 30.0, PointerEventButton::Right);
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [UiEvent::Color(ColorEvent::Cancel)]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn wallpapers_can_be_picked() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         let (sender, events) = mpsc::channel();
@@ -5394,19 +5653,26 @@ mod tests {
         for x in [253.0, 380.0] {
             assert_eq!(clicked(x, 174.0), center(CenterEvent::ToggleNight));
         }
+        for x in [35.0, 150.0] {
+            assert_eq!(clicked(x, 228.0), Some(UiEvent::ToggleIdleInhibitor));
+            assert_eq!(
+                clicked(x + 218.0, 228.0),
+                Some(UiEvent::Color(ColorEvent::Start))
+            );
+        }
         // The middle of the slider.
         let middle = 52.0 + (428.0 - 92.0) / 2.0;
         assert_eq!(
-            clicked(middle, 220.0),
+            clicked(middle, 274.0),
             center(CenterEvent::SetVolume(Direction::Output, 50))
         );
         assert_eq!(
-            clicked(28.0, 252.0),
+            clicked(28.0, 306.0),
             center(CenterEvent::ToggleMute(Direction::Input))
         );
         // Between two buttons and below the frame.
         assert_eq!(clicked(230.0, 93.0), None);
-        assert_eq!(clicked(230.0, 500.0), Some(UiEvent::ClosePopup));
+        assert_eq!(clicked(230.0, 554.0), Some(UiEvent::ClosePopup));
 
         // The menu moves everything below its button.
         view.handle(CenterEvent::ToggleMenu(CenterMenu::Output));
@@ -5450,10 +5716,10 @@ mod tests {
             button,
         });
         events.try_iter().for_each(drop);
-        assert_eq!(clicked(230.0, 500.0), Some(UiEvent::ClosePopup));
+        assert_eq!(clicked(230.0, 554.0), Some(UiEvent::ClosePopup));
         assert_eq!(clicked(35.0, 174.0 + 124.0), center(CenterEvent::ToggleVpn));
 
-        let y = 354.0 + 124.0 - 36.0;
+        let y = 408.0 + 124.0 - 36.0;
         assert_eq!(
             clicked(60.0, y),
             center(CenterEvent::Power(PowerAction::Lock))

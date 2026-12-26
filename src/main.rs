@@ -13,6 +13,7 @@ mod center;
 mod center_ui;
 mod clipboard;
 mod clock_font;
+mod color_picker;
 mod config;
 mod controls;
 mod dashboard;

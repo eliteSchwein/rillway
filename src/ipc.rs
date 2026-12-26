@@ -28,6 +28,8 @@ Without a command, Rillway starts the bar. The commands control the running one:
   close               close whichever window is open
   dnd                 [toggle | on | off | status]
   bars                [toggle | on | off | status]   on all monitors
+  idle-inhibitor      [toggle | on | off | status]   keep the computer awake
+  color-picker        pick a color from the screen and copy it
   volume              up [percent] | down [percent] | mute
   mic                 mute
   brightness          up [percent] | down [percent]
@@ -96,6 +98,9 @@ pub(crate) enum PanelCommand {
     DoNotDisturb(Option<Change>),
     /// The same for the bars of all monitors.
     Bars(Option<Change>),
+    /// The same for keeping the computer awake.
+    IdleInhibitor(Option<Change>),
+    PickColor,
     Media(MediaKey),
     /// Picks any other image for `None`.
     Wallpaper(Option<PathBuf>),
@@ -177,6 +182,13 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Command, String> {
         ["bars", "on"] => Command::Panel(PanelCommand::Bars(Some(Change::On))),
         ["bars", "off"] => Command::Panel(PanelCommand::Bars(Some(Change::Off))),
         ["bars", "status"] => Command::Panel(PanelCommand::Bars(None)),
+        ["idle-inhibitor"] | ["idle-inhibitor", "toggle"] => {
+            Command::Panel(PanelCommand::IdleInhibitor(Some(Change::Toggle)))
+        }
+        ["idle-inhibitor", "on"] => Command::Panel(PanelCommand::IdleInhibitor(Some(Change::On))),
+        ["idle-inhibitor", "off"] => Command::Panel(PanelCommand::IdleInhibitor(Some(Change::Off))),
+        ["idle-inhibitor", "status"] => Command::Panel(PanelCommand::IdleInhibitor(None)),
+        ["color-picker"] => Command::Panel(PanelCommand::PickColor),
         ["volume", "up", amount @ ..] => Command::System(Action::NudgeVolume(step(amount, 1)?)),
         ["volume", "down", amount @ ..] => Command::System(Action::NudgeVolume(step(amount, -1)?)),
         ["volume", "mute"] => Command::System(Action::ToggleMute),
@@ -346,6 +358,14 @@ mod tests {
         assert_eq!(read("bars"), bars(Some(Change::Toggle)));
         assert_eq!(read("bars off"), bars(Some(Change::Off)));
         assert_eq!(read("bars status"), bars(None));
+        let inhibitor = |change| Ok(Command::Panel(PanelCommand::IdleInhibitor(change)));
+        assert_eq!(read("idle-inhibitor"), inhibitor(Some(Change::Toggle)));
+        assert_eq!(read("idle-inhibitor on"), inhibitor(Some(Change::On)));
+        assert_eq!(read("idle-inhibitor status"), inhibitor(None));
+        assert_eq!(
+            read("color-picker"),
+            Ok(Command::Panel(PanelCommand::PickColor))
+        );
         let volume = |change| Ok(Command::System(Action::NudgeVolume(change)));
         assert_eq!(read("volume up"), volume(5));
         assert_eq!(read("volume down 3"), volume(-3));
@@ -361,6 +381,8 @@ mod tests {
             "volume up 1 2",
             "dnd maybe",
             "bars open",
+            "idle-inhibitor maybe",
+            "color-picker open",
             "wallpaper",
             "wallpaper /does/not/exist.png",
         ] {

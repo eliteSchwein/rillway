@@ -77,6 +77,8 @@ Click the status section or run `rillway control-center`:
   - Output and microphone: choose the device to use. Every device has its own volume, also while it is not in use. Needs `pactl`
   - VPN: connect or disconnect the VPNs that are set up in NetworkManager
 - Night light: warm colors at 3500 K, needs a running `hyprsunset`
+- Idle inhibitor: keeps programs such as `hypridle` from locking the screen or suspending, until it is turned off or Rillway ends
+- Color picker: freezes all monitors and enlarges what is under the pointer. A click copies the color as `#RRGGBB`, a right click or Escape cancels. The last color stays visible in the button
 - The volume of the audio output and the microphone
 - Lock, log out, suspend, restart and shut down. Logging out, restarting and shutting down need a second click within three seconds
 
@@ -216,6 +218,8 @@ Without a running bar, the picker of the portal opens instead.
 | `close` | close whichever window is open |
 | `dnd [toggle\|on\|off\|status]` | "do not disturb"; prints the new state |
 | `bars [toggle\|on\|off\|status]` | the bars of all monitors; prints the new state |
+| `idle-inhibitor [toggle\|on\|off\|status]` | keep the computer awake; prints the new state |
+| `color-picker` | pick a color from the screen and copy it |
 | `volume up\|down [percent]`, `volume mute` | default audio output, 5% without a number |
 | `mic mute` | default microphone |
 | `brightness up\|down [percent]` | built-in screens, needs `brightnessctl` |
