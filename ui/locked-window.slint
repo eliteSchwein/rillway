@@ -1,4 +1,12 @@
-import { BarText, Theme } from "common.slint";
+import { BarText } from "common.slint";
+
+// A warning stays red, whatever the colors of the wallpaper are.
+global Alarm {
+    out property <color> red: #ff4b45;
+    out property <color> red-muted: #a3302f;
+    out property <color> cyan: #5ef6ff;
+    out property <color> ink: #0b0405;
+}
 
 // A band of slanted warning stripes that keeps moving sideways.
 component HazardBand inherits Rectangle {
@@ -9,7 +17,7 @@ component HazardBand inherits Rectangle {
     private property <length> period: 18px;
 
     clip: true;
-    background: Theme.ink;
+    background: Alarm.ink;
 
     for index in ceil(root.width / root.period) + 2: Path {
         x: (index - 1 + (root.reversed ? 1 - root.progress : root.progress)) * root.period - 9px;
@@ -19,7 +27,7 @@ component HazardBand inherits Rectangle {
         viewbox-width: 18;
         viewbox-height: 9;
         commands: "M 9 0 L 18 0 L 9 9 L 0 9 Z";
-        fill: Theme.red-muted;
+        fill: Alarm.red-muted;
     }
 }
 
@@ -66,12 +74,12 @@ export component LockedWindow inherits Rectangle {
     Rectangle {
         y: -self.height + root.sweep * (root.height + self.height);
         height: 64px;
-        background: @linear-gradient(180deg, transparent 0%, Theme.red.with-alpha(26%) 100%);
+        background: @linear-gradient(180deg, transparent 0%, Alarm.red.with-alpha(26%) 100%);
 
         Rectangle {
             y: parent.height - 1px;
             height: 1px;
-            background: Theme.red;
+            background: Alarm.red;
         }
     }
 
@@ -83,7 +91,7 @@ export component LockedWindow inherits Rectangle {
         y: 14px + (row + 0.5) * (root.height - 28px) / 7;
         width: 4px + mod(row * 13 + root.step * 5, 29) * 1px;
         height: mod(row, 3) == 0 ? 2px : 1px;
-        background: mod(row, 4) == 1 ? Theme.cyan.with-alpha(45%) : Theme.red.with-alpha(45%);
+        background: mod(row, 4) == 1 ? Alarm.cyan.with-alpha(45%) : Alarm.red.with-alpha(45%);
         visible: self.chance > 0.35;
     }
 
@@ -117,7 +125,7 @@ export component LockedWindow inherits Rectangle {
             viewbox-width: self.width / 1px;
             viewbox-height: 20;
             commands: "M 8 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 8) + " 20 L 0 20 Z";
-            fill: Theme.cyan.with-alpha(60%);
+            fill: Alarm.cyan.with-alpha(60%);
         }
 
         Path {
@@ -126,13 +134,13 @@ export component LockedWindow inherits Rectangle {
             viewbox-width: self.width / 1px;
             viewbox-height: 20;
             commands: "M 8 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 8) + " 20 L 0 20 Z";
-            fill: Theme.red;
+            fill: Alarm.red;
         }
 
         Padlock {
             x: 12px;
             y: 4px;
-            tint: Theme.ink;
+            tint: Alarm.ink;
         }
 
         label := BarText {
@@ -140,7 +148,7 @@ export component LockedWindow inherits Rectangle {
             width: self.preferred-width;
             height: 100%;
             text: root.width >= 150px ? "ACCESS DENIED" : "LOCKED";
-            color: Theme.ink;
+            color: Alarm.ink;
             font-size: 13px;
             letter-spacing: 1px;
         }

@@ -4953,6 +4953,18 @@ mod tests {
         };
         assert!(is_changed(0..240));
         assert!(!is_changed(250..width as usize));
+
+        // Warns in red, also with other colors.
+        let is_red = |pixel: &PremultipliedRgbaColor| pixel.red > 200 && pixel.green < 100;
+        let scheme = Scheme {
+            primary: "#00ff00".into(),
+            tertiary: "#00ff00".into(),
+            surface: "#101010".into(),
+            text: "#ffffff".into(),
+            muted_text: "#cccccc".into(),
+        };
+        ui.apply_look(&Look::from_scheme(&scheme).ok_or("the colors are valid")?);
+        assert!(frame().iter().any(is_red));
         Ok(())
     }
 
