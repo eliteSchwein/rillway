@@ -396,7 +396,11 @@ component ListRow inherits Rectangle {
     }
 }
 
+// A part of the strip at the bottom. Neighbours share their slanted edge, and the ends have the
+// shape of the buttons above.
 component PowerButton inherits Rectangle {
+    in property <bool> first;
+    in property <bool> last;
     in property <string> commands;
     in property <string> text;
     // Waits for a second click.
@@ -406,7 +410,11 @@ component PowerButton inherits Rectangle {
     private property <bool> hovered: touch.has-hover && !root.armed;
     private property <color> tint: root.armed || root.hovered ? Theme.ink : Theme.text;
     private property <float> w: self.width / 1px - 1;
-    private property <string> outline: "M 12 0 L " + root.w + " 0 L " + (root.w - 12) + " 41 L 0 41 Z";
+    private property <string> left-edge: root.first ? " L 0 41 L 0 8 Z" : " L 0 41 Z";
+    private property <string> right-edge: root.last ? " L " + root.w + " 29 L " + (root.w - 12) + " 41" : " L " + (root.w - 10) + " 41";
+    private property <string> outline: "M " + (root.first ? 8 : 10) + " 0 L " + root.w + " 0" + root.right-edge + root.left-edge;
+    // The middle of the visible shape, because only one side of the ends is slanted.
+    private property <length> middle: root.width / 2 + (root.first ? -2.5px : root.last ? 2.5px : 0px);
 
     height: 42px;
     animate tint { duration: Theme.hover-time; }
@@ -429,6 +437,7 @@ component PowerButton inherits Rectangle {
     }
 
     Icon {
+        x: root.middle - self.width / 2;
         y: 6px;
         width: 15px;
         commands: root.commands;
@@ -436,7 +445,9 @@ component PowerButton inherits Rectangle {
     }
 
     BarText {
+        x: root.middle - self.width / 2;
         y: 23px;
+        width: self.preferred-width;
         height: 14px;
         text: root.armed ? "SURE?" : root.text;
         color: root.tint;
@@ -828,10 +839,14 @@ export component ControlCenter inherits Window {
             }
 
             for text[i] in ["LOCK", "LOG OUT", "SUSPEND", "RESTART", "SHUT DOWN"]: PowerButton {
-                // Kept clear of the cut corner.
-                x: 20px + i * (self.width - 7px);
+                private property <length> pitch: (root.width - 42px) / 5;
+
+                x: 16px + i * self.pitch;
                 y: parent.height - 56px;
-                width: (root.width - 36px + 28px) / 5;
+                // Reaches over the edge that it shares with the next one.
+                width: self.pitch + 10px;
+                first: i == 0;
+                last: i == 4;
                 text: text;
                 commands: i == 0 ? Icons.lock : i == 1 ? Icons.leave : i == 2 ? Icons.moon : i == 3 ? Icons.restart : Icons.power;
                 armed: root.armed == i;
