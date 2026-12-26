@@ -191,6 +191,19 @@ cargo run --locked
 
 Every output gets its own 34-pixel bar at the top, which reserves that space. Bars appear and disappear as outputs are connected and disconnected. Stop Rillway with Ctrl+C in the terminal that launched it.
 
+## Install
+
+```sh
+scripts/install.sh
+systemctl --user enable --now rillway
+```
+
+The script builds the release version and asks for `sudo` to install `/usr/local/bin/rillway` and the user service `/usr/local/lib/systemd/user/rillway.service`. It neither enables nor starts the service. `PREFIX=/usr` installs below `/usr` instead, and `DESTDIR` is supported for packages. Run it again to update, followed by `systemctl --user restart rillway`.
+
+The service starts with `graphical-session.target`, so the compositor has to be started through a session manager such as `uwsm`, and `WAYLAND_DISPLAY` has to be known to systemd. Stop other shells first, because only one can show notifications. `journalctl --user -u rillway` shows its messages.
+
+To remove it, run `systemctl --user disable --now rillway` and delete both files.
+
 ## Windowed preview
 
 ```sh
