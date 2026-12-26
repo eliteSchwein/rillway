@@ -1,5 +1,4 @@
 import { BarText, ClickArea, Theme } from "common.slint";
-import { SlantedToggle, Sweep } from "controls.slint";
 import { PopupFrame, Unfold } from "popup.slint";
 
 export struct TrayEntry {
@@ -7,102 +6,22 @@ export struct TrayEntry {
     icon: image,
     has-icon: bool,
     attention: bool,
-    // Whether it has a place in the bar.
-    in-bar: bool,
 }
 
-component TrayEntryRow inherits Rectangle {
-    in property <TrayEntry> entry;
-    callback activated;
-    callback menu-opened;
-    callback activated-secondary;
-    callback toggled;
-
-    private property <float> w: open.width / 1px - 1;
-    private property <float> h: self.height / 1px - 1;
-
-    height: 40px;
-
-    open := Rectangle {
-        x: 0px;
-        width: parent.width - 72px;
-
-        sweep := Sweep {
-            lit: touch.has-hover;
-            outline: "M 0 0 L " + root.w + " 0 L " + (root.w - 14) + " " + root.h + " L 0 " + root.h + " Z";
-        }
-
-        if root.entry.has-icon: Image {
-            x: 10px + sweep.shift;
-            y: (parent.height - self.height) / 2;
-            width: 18px;
-            height: 18px;
-            image-fit: contain;
-            source: root.entry.icon;
-        }
-
-        if !root.entry.has-icon: BarText {
-            x: 10px + sweep.shift;
-            width: 18px;
-            height: 100%;
-            text: "?";
-            horizontal-alignment: center;
-            color: touch.has-hover ? Theme.ink : Theme.red;
-            font-size: 15px;
-        }
-
-        BarText {
-            x: 38px + sweep.shift;
-            width: parent.width - self.x - 14px;
-            height: 100%;
-            text: root.entry.title;
-            overflow: elide;
-            color: touch.has-hover ? Theme.ink : root.entry.attention ? Theme.yellow : Theme.text;
-            font-size: 15px;
-            animate color { duration: Theme.hover-time; }
-        }
-
-        touch := ClickArea {
-            accessible-label: root.entry.title;
-            clicked => { root.activated(); }
-            pressed-with(button) => {
-                if button == PointerEventButton.right {
-                    root.menu-opened();
-                } else if button == PointerEventButton.middle {
-                    root.activated-secondary();
-                }
-            }
-        }
-    }
-
-    toggle := SlantedToggle {
-        x: parent.width - self.width - 8px;
-        y: (parent.height - self.height) / 2;
-        checked: root.entry.in-bar;
-        hovered: toggle-touch.has-hover;
-        tint: Theme.cyan;
-    }
-
-    toggle-touch := ClickArea {
-        x: parent.width - 72px;
-        width: 72px;
-        accessible-role: switch;
-        accessible-label: root.entry.title + " in the bar";
-        accessible-checked: root.entry.in-bar;
-        clicked => { root.toggled(); }
-    }
-}
-
-// All tray icons, and which of them have a place in the bar. The panel knows its size.
+// The tray icons that are not in the bar. The panel sets its size, which depends on their number.
 export component TrayWindow inherits Window {
     // Cuts the corner on the right, for the left side of the screen.
     in property <bool> mirrored;
     in property <[TrayEntry]> entries;
+    in property <int> columns: 1;
+    in property <length> cell: 36px;
+    in property <length> header-height;
+    in property <length> margin;
     in property <float> reveal: 1;
+    // All contain the position in the list.
     callback activate(int);
     callback open-menu(int);
     callback activate-secondary(int);
-    callback toggle(int);
 
     title: "Rillway tray";
     background: transparent;
@@ -120,34 +39,49 @@ export component TrayWindow inherits Window {
             popup-title: "TRAY";
         }
 
-        // Above the switches.
-        BarText {
-            x: root.width - self.width - 14px;
-            y: 34px;
-            width: self.preferred-width;
-            height: 18px;
-            text: "IN BAR";
-            color: Theme.text-muted;
-            font-size: 12px;
-            letter-spacing: 1px;
-        }
+        for entry[i] in root.entries: Rectangle {
+            x: root.margin + mod(i, root.columns) * root.cell;
+            y: root.header-height + root.margin + floor(i / root.columns) * root.cell;
+            width: root.cell;
+            height: root.cell;
 
-        Flickable {
-            x: 6px;
-            y: 54px;
-            width: root.width - 12px;
-            height: root.height - self.y - 14px;
-            content-height: list.preferred-height;
+            // Reacts like the icons in the bar.
+            if entry.has-icon: Image {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2 - (touch.has-hover ? 2px : 0px);
+                width: 18px;
+                height: 18px;
+                image-fit: contain;
+                source: entry.icon;
+                animate y { duration: Theme.hover-time; easing: ease-out; }
+            }
 
-            list := VerticalLayout {
-                alignment: start;
+            if !entry.has-icon: BarText {
+                width: 100%;
+                height: 100%;
+                text: "?";
+                horizontal-alignment: center;
+                color: Theme.red;
+                font-size: 15px;
+            }
 
-                for entry[i] in root.entries: TrayEntryRow {
-                    entry: entry;
-                    activated => { root.activate(i); }
-                    menu-opened => { root.open-menu(i); }
-                    activated-secondary => { root.activate-secondary(i); }
-                    toggled => { root.toggle(i); }
+            Rectangle {
+                y: parent.height - 5px;
+                width: entry.attention || touch.has-hover ? 20px : 0px;
+                height: 3px;
+                background: entry.attention ? Theme.yellow : Theme.cyan;
+                animate width { duration: Theme.hover-time; easing: ease-out; }
+            }
+
+            touch := ClickArea {
+                accessible-label: entry.title;
+                clicked => { root.activate(i); }
+                pressed-with(button) => {
+                    if button == PointerEventButton.right {
+                        root.open-menu(i);
+                    } else if button == PointerEventButton.middle {
+                        root.activate-secondary(i);
+                    }
                 }
             }
         }

@@ -49,7 +49,7 @@ fn load_icon(item: &Item, scale: u32) -> Option<Image> {
     icons::load(icon, ICON_SIZE * scale)
 }
 
-/// Icons with a hidden ID are only in the window of the tray.
+/// Icons with a hidden ID are only in the window behind the arrow.
 pub(crate) fn show_items(bar: &TopBar, items: &[Item], hidden: &[String], scale: u32) {
     let is_hidden = |item: &&Item| hidden.contains(&item.id);
     let shown: Vec<TrayItem> = items
@@ -66,19 +66,38 @@ pub(crate) fn show_items(bar: &TopBar, items: &[Item], hidden: &[String], scale:
             }
         })
         .collect();
-    bar.set_has_tray(!items.is_empty());
+    bar.set_has_hidden_tray(shown.len() < items.len());
     bar.set_tray_attention(items.iter().filter(is_hidden).any(|item| item.attention));
     bar.set_tray(ModelRc::from(shown.as_slice()));
 }
 
-pub(crate) const WINDOW_WIDTH: u32 = 300;
-
-/// Matches `tray-window.slint`.
-pub(crate) fn window_height(items: &[Item]) -> u32 {
-    68 + 40 * items.len() as u32
+/// The icons that are hidden, and those after the ones that fit into the bar.
+pub(crate) fn outside_bar<'a>(items: &'a [Item], hidden: &[String], room: usize) -> Vec<&'a Item> {
+    let mut in_bar = 0;
+    items
+        .iter()
+        .filter(|item| {
+            if hidden.contains(&item.id) {
+                return true;
+            }
+            in_bar += 1;
+            in_bar > room
+        })
+        .collect()
 }
 
-pub(crate) fn show_window(window: &TrayWindow, items: &[Item], hidden: &[String], scale: u32) {
+const COLUMNS: u32 = 5;
+const CELL: u32 = 36;
+
+pub(crate) fn window_size(count: usize) -> (u32, u32) {
+    let rows = (count as u32).div_ceil(COLUMNS);
+    (
+        COLUMNS * CELL + 2 * PADDING,
+        HEADER_HEIGHT + rows * CELL + 2 * PADDING,
+    )
+}
+
+pub(crate) fn show_window(window: &TrayWindow, items: &[&Item], scale: u32) {
     let entries = items
         .iter()
         .map(|item| {
@@ -88,10 +107,13 @@ pub(crate) fn show_window(window: &TrayWindow, items: &[Item], hidden: &[String]
                 has_icon: icon.is_some(),
                 icon: icon.unwrap_or_default(),
                 attention: item.attention,
-                in_bar: !hidden.contains(&item.id),
             }
         })
         .collect();
+    window.set_columns(COLUMNS as i32);
+    window.set_cell(CELL as f32);
+    window.set_header_height(HEADER_HEIGHT as f32);
+    window.set_margin(PADDING as f32);
     window.set_entries(models::update(window.get_entries(), entries));
 }
 

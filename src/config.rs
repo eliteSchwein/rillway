@@ -140,7 +140,7 @@ impl Colors {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "kebab-case")]
 pub(crate) struct Tray {
-    /// The IDs of the icons that are only in the window of the tray.
+    /// The IDs of the icons that are only in the window behind the arrow.
     pub(crate) hidden: Vec<String>,
 }
 

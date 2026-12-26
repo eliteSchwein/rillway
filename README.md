@@ -34,7 +34,7 @@ Next to them are the icon and title of the focused window. The icon comes from t
 
 ## Tray
 
-The section left of the CPU shows the tray icons of running applications on outputs at least 700 pixels wide. The arrow after them opens a window with all icons, also those without enough room in the bar. Its switches decide which icons are in the bar and which are only in the window. Icons that need attention are underlined in yellow, and so is the arrow for those that are only in the window.
+The section left of the CPU shows the tray icons of running applications on outputs at least 700 pixels wide. The eye in the menu of an icon (right click) hides it. Hidden icons, and those without enough room, are behind the arrow that then appears on the right of the others; the eye in their menu brings them back. Icons that need attention are underlined in yellow, and so is the arrow for hidden ones.
 
 - Left click: open the application, or its menu if it only has one
 - Right click: open the menu

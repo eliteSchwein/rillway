@@ -1,4 +1,4 @@
-import { BarText, ClickArea, Theme } from "common.slint";
+import { BarText, ClickArea, Icon, Icons, Theme } from "common.slint";
 import { Sweep } from "controls.slint";
 import { PopupFrame, Unfold } from "popup.slint";
 
@@ -82,6 +82,8 @@ export component TrayMenu inherits Window {
     in property <bool> mirrored;
     in property <string> menu-title;
     in property <bool> nested;
+    // Whether the icon that it belongs to is not in the bar.
+    in property <bool> icon-hidden;
     in property <[MenuRow]> rows;
     in property <length> row-height;
     in property <length> separator-height;
@@ -90,6 +92,8 @@ export component TrayMenu inherits Window {
     in property <float> reveal: 1;
     callback selected(int);
     callback back;
+    // Hides the icon or puts it back into the bar.
+    callback toggle-icon;
 
     title: "Rillway tray menu";
     background: transparent;
@@ -107,6 +111,25 @@ export component TrayMenu inherits Window {
             popup-title: (root.nested ? "‹ " : "") + root.menu-title;
             title-clickable: root.nested;
             title-clicked => { root.back(); }
+            without-ticks: true;
+        }
+
+        Icon {
+            x: root.width - 28px;
+            y: 7px;
+            width: 16px;
+            commands: root.icon-hidden ? Icons.eye-off : Icons.eye;
+            stroke: eye-touch.has-hover ? Theme.cyan : root.icon-hidden ? Theme.text-muted : Theme.text;
+            animate stroke { duration: Theme.hover-time; }
+        }
+
+        eye-touch := ClickArea {
+            x: root.width - 40px;
+            y: 0px;
+            width: 40px;
+            height: 29px;
+            accessible-label: root.icon-hidden ? "Show the icon in the bar" : "Hide the icon";
+            clicked => { root.toggle-icon(); }
         }
 
         VerticalLayout {

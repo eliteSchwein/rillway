@@ -49,6 +49,8 @@ export component PopupFrame inherits Rectangle {
     in property <bool> title-clickable;
     // For windows that the compositor puts a border around: leaves out the outline.
     in property <bool> bordered;
+    // Leaves the place of the data ticks to a button.
+    in property <bool> without-ticks;
     callback title-clicked;
 
     private property <float> w: root.width / 1px;
@@ -128,7 +130,7 @@ export component PopupFrame inherits Rectangle {
     }
 
     // Data ticks as on the game's panels.
-    for tick in [0, 3, 8, 10, 15, 18, 20, 26, 29, 33]: Rectangle {
+    for tick in root.without-ticks ? [] : [0, 3, 8, 10, 15, 18, 20, 26, 29, 33]: Rectangle {
         // Leaves room for the button that closes a window.
         x: root.width - (root.bordered ? 98px : 48px) + tick * 1px;
         y: 12px;

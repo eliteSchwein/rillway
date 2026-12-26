@@ -391,15 +391,25 @@ impl Tray {
             return Ok(None);
         };
         let Some(proxy) = self.menu_proxy(item)? else {
-            // The application draws its own menu.
-            return self.call_item(address, "ContextMenu").map(|()| None);
+            // The application draws its own menu, which `select_entry` opens.
+            return Ok(Some(Menu {
+                address: address.to_owned(),
+                title: item.title.clone(),
+                entries: vec![MenuEntry::Action {
+                    id: 0,
+                    label: "Open menu".into(),
+                    enabled: true,
+                    checked: None,
+                    children: Vec::new(),
+                }],
+            }));
         };
         // Optional: lets applications fill the menu just in time.
         let _ = proxy.call::<_, _, bool>("AboutToShow", &(0,));
         let (_, (_, _, children)): (u32, MenuLayout) =
             proxy.call("GetLayout", &(0, -1, Vec::<&str>::new()))?;
         let entries = parse_entries(children.iter().map(|child| &**child));
-        Ok((!entries.is_empty()).then(|| Menu {
+        Ok(Some(Menu {
             address: address.to_owned(),
             title: item.title.clone(),
             entries,
@@ -412,7 +422,7 @@ impl Tray {
         };
         match self.menu_proxy(item)? {
             Some(proxy) => proxy.call("Event", &(id, "clicked", Value::from(0), 0_u32)),
-            None => Ok(()),
+            None => self.call_item(address, "ContextMenu"),
         }
     }
 

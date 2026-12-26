@@ -366,10 +366,10 @@ export component TopBar inherits Window {
     in property <bool> muted;
     // From 0 (transparent) to 1.
     in property <float> plate-solidity: 0.7;
-    // Those that are not only in the window of the tray.
+    // Without the hidden ones.
     in property <[TrayItem]> tray;
-    in property <bool> has-tray;
-    // Whether an icon that is only there needs attention.
+    in property <bool> has-hidden-tray;
+    // Whether a hidden icon needs attention.
     in property <bool> tray-attention;
     in property <[DesktopCell]> desktops;
     // Whether the focused window is on this monitor. The other two stay while it disappears.
@@ -416,7 +416,7 @@ export component TopBar inherits Window {
         has-media: root.has-media,
         media-width: ceil(media-label.preferred-width / 1px) * 1px,
         // The arrow comes after the icons.
-        tray: root.has-tray ? root.tray.length + 1 : 0,
+        tray: root.tray.length + (root.has-hidden-tray ? 1 : 0),
         meters: root.first-gpu + root.gpus.length,
         activity-width: root.recordings * 24px + (root.update-count > 0 ? 20px + ceil(update-label.preferred-width / 1px) * 1px : -10px),
     });
@@ -492,8 +492,11 @@ export component TopBar inherits Window {
     private property <int> first-gpu: root.has-battery ? 3 : 2;
     // The battery takes the place of another meter if there is no room for all, or -1.
     out property <int> battery-slot: root.has-battery ? min(2, root.meters - 1) : -1;
-    // The last slot belongs to the arrow. Icons that do not fit are in its window.
-    private property <int> tray-icons: min(root.tray.length, root.tray-section.count - 1);
+    // Leads to the icons that are hidden or do not fit, and takes the last slot.
+    out property <bool> has-tray-arrow: root.tray-section.shown && (root.has-hidden-tray || root.tray.length > root.tray-section.count);
+    // How many are in the bar.
+    out property <int> tray-icons: root.tray-section.count - (root.has-tray-arrow ? 1 : 0);
+    out property <length> tray-arrow-middle: root.tray-section.x + root.tray-icons * 26px + 13px;
 
     title: "Rillway";
     preferred-width: 1600px;
@@ -892,7 +895,7 @@ export component TopBar inherits Window {
         x: root.tray-section.x + root.tray-icons * 26px;
         width: 26px;
         height: 34px;
-        visible: root.tray-section.shown;
+        visible: root.has-tray-arrow;
 
         Icon {
             x: (parent.width - self.width) / 2;
@@ -912,8 +915,8 @@ export component TopBar inherits Window {
         }
 
         tray-touch := ClickArea {
-            enabled: root.tray-section.shown;
-            accessible-label: "All tray icons";
+            enabled: root.has-tray-arrow;
+            accessible-label: "Hidden tray icons";
             clicked => { root.toggle-tray(); }
         }
     }
