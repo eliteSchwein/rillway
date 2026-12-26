@@ -74,9 +74,10 @@ const MAX_CRASHES: u32 = 20;
 const STABLE_TIME: Duration = Duration::from_secs(10);
 /// In bytes. Growing the text would leave copies of it in the memory.
 const MAX_PASSWORD: usize = 512;
-/// The warnings move in steps, because redrawing at the rate of a fast screen is expensive.
-const WARNING_STEP: Duration = Duration::from_millis(33);
-/// The symbol for fingerprints pulses even more slowly, because the processor draws it.
+/// The grid and the warnings move in steps, because redrawing at the rate of a fast screen is
+/// expensive.
+const MOTION_STEP: Duration = Duration::from_millis(33);
+/// The symbol for fingerprints pulses more slowly, because the processor draws it.
 const PULSE_STEP: Duration = Duration::from_millis(100);
 const PULSE_TIME: Duration = Duration::from_millis(2400);
 /// How long a problem with a finger is shown.
@@ -212,7 +213,7 @@ pub(crate) fn run_screen(is_locked: bool) -> Result<(), Box<dyn Error>> {
         stage: Stage::Waiting,
         was_locked: is_locked,
         start: Instant::now(),
-        warning_step: 0,
+        motion_step: 0,
         failure: None,
         renderer,
         connection: connection.clone(),
@@ -346,8 +347,8 @@ struct Locker {
     /// Whether another lock screen was there before.
     was_locked: bool,
     start: Instant,
-    /// How often the warnings have moved.
-    warning_step: u128,
+    /// How often the grid and the warnings have moved.
+    motion_step: u128,
     /// Why the lock screen has to be started again.
     failure: Option<String>,
     renderer: Renderer,
@@ -371,12 +372,6 @@ struct View {
     layout: Layout,
     layers: Vec<Layer>,
     labels: Vec<Texture>,
-}
-
-impl View {
-    fn has_warnings(&self) -> bool {
-        self.layers.iter().any(Layer::is_moving)
-    }
 }
 
 impl Locker {
@@ -495,15 +490,8 @@ impl Locker {
             return Some(ANIMATION_STEP);
         }
         // Screens that are off do not ask for frames, so nothing has to move there.
-        let mut visible = self.screens.iter().filter(|screen| !screen.frame_pending);
-        if visible
-            .clone()
-            .any(|screen| screen.view.as_ref().is_some_and(View::has_warnings))
-        {
-            return Some(WARNING_STEP);
-        }
-        if self.facts.finger == Finger::Waiting && visible.next().is_some() {
-            return Some(PULSE_STEP);
+        if self.screens.iter().any(|screen| !screen.frame_pending) {
+            return Some(MOTION_STEP);
         }
         // The clock shows seconds.
         let past = Local::now().timestamp_subsec_millis() % 1000;
@@ -524,15 +512,14 @@ impl Locker {
         let is_moving = self.stage.is_moving(now);
         let pose = Pose::new(self.stage.progress(now));
         let time = self.start.elapsed();
-        let warning_step = time.as_millis() / WARNING_STEP.as_millis();
-        let warnings_move = warning_step != self.warning_step;
-        self.warning_step = warning_step;
+        let motion_step = time.as_millis() / MOTION_STEP.as_millis();
+        let has_moved = motion_step != self.motion_step;
+        self.motion_step = motion_step;
         for screen in &mut self.screens {
             let Some(view) = &screen.view else {
                 continue;
             };
-            let has_warnings = view.has_warnings();
-            screen.needs_frame |= has_changed || (warnings_move && has_warnings);
+            screen.needs_frame |= has_changed || has_moved;
             if !screen.needs_frame || screen.frame_pending {
                 continue;
             }

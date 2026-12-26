@@ -15,6 +15,8 @@ const BACKGROUND_SHADER: &str = include_str!("lock-background.frag");
 
 /// After this many seconds, the movements of the warning start again without a jump.
 const WARNING_PERIOD: f32 = 23.4;
+/// The same for the grid. Has to match `PERIOD` in the shader.
+const GRID_PERIOD: f32 = 60.0;
 /// `GL_TEXTURE_MAX_ANISOTROPY_EXT`, from an extension that nearly all drivers have.
 const ANISOTROPY: u32 = 0x84FE;
 const ANISOTROPY_EXTENSION: &str = "GL_EXT_texture_filter_anisotropic";
@@ -48,13 +50,6 @@ pub(crate) enum Content {
     Bar(Rc<Texture>),
 }
 
-impl Layer {
-    /// Whether it never stands still.
-    pub(crate) fn is_moving(&self) -> bool {
-        matches!(self.content, Content::Window(_, true))
-    }
-}
-
 /// Everything on one screen.
 pub(crate) struct Scene<'a> {
     pub(crate) layout: &'a Layout,
@@ -66,7 +61,7 @@ pub(crate) struct Scene<'a> {
     pub(crate) panel: Option<&'a Texture>,
     /// Changes a few times per second while something appears.
     pub(crate) tick: f32,
-    /// In seconds, for the warning on windows that must not be shown.
+    /// In seconds, for the grid and the warning on windows that must not be shown.
     pub(crate) time: f32,
 }
 
@@ -205,6 +200,19 @@ impl Painter {
             gl.uniform_3_f32_slice(location("warm").as_ref(), &self.colors.warm);
             gl.uniform_3_f32_slice(location("cold").as_ref(), &self.colors.cold);
             gl.uniform_2_f32(location("middle").as_ref(), middle.0, middle.1);
+            gl.uniform_1_f32(location("time").as_ref(), scene.time % GRID_PERIOD);
+            gl.uniform_1_f32(location("motion").as_ref(), scene.pose.detail());
+            if let Some(texture) = scene.panel {
+                let area = scene.layout.panel(texture.size());
+                let half = (area.width / 2.0, area.height / 2.0);
+                gl.uniform_4_f32(
+                    location("text").as_ref(),
+                    area.x + half.0,
+                    area.y + half.1,
+                    half.0,
+                    half.1,
+                );
+            }
             let corners = flatten(&scene.layout.screen().corners());
             gl.uniform_2_f32_slice(location("corners").as_ref(), &corners);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);

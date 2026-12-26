@@ -756,19 +756,39 @@ mod tests {
         assert!(last.chunks(4).any(|pixel| pixel[1] > 180 && pixel[0] < 20));
         assert_ne!(pixel(&last, 200, 200), [0, 200, 0]);
 
-        // Only the warning on the locked window moves.
+        // The warning on the locked window and the grid move, but not the other window.
         let later = render_at(&panels, 1.0, 1.7);
-        let moved: Vec<usize> = (0..last.len() / 4)
-            .filter(|index| later[index * 4..][..4] != last[index * 4..][..4])
-            .collect();
-        assert!(moved.len() > 500, "{} pixels moved", moved.len());
-        let corners = layout.corners(&layers[2].area, 2, &Pose::new(1.0));
-        let (left, right) = (corners[0].0 - 1.0, corners[3].0 + 1.0);
-        assert!(
-            moved
-                .iter()
-                .all(|index| (left..=right).contains(&((index % 960) as f32)))
+        let middle = |layer: &Layer| {
+            let corners = layout.corners(&layer.area, layer.level, &Pose::new(1.0));
+            let x = (corners[0].0 + corners[3].0) / 2.0;
+            (x as i32, ((corners[0].1 + corners[3].1) / 2.0) as i32)
+        };
+        let moved = |(x, y): (i32, i32), reach: i32| {
+            let places =
+                (y - reach..y + reach).flat_map(|y| (x - reach..x + reach).map(move |x| (x, y)));
+            places
+                .filter(|(x, y)| pixel(&later, *x, *y) != pixel(&last, *x, *y))
+                .count()
+        };
+        assert_eq!(moved(middle(&layers[1]), 20), 0);
+        assert!(moved(middle(&layers[2]), 20) > 50);
+        // Above the panel is only the grid.
+        assert!(moved((200, 50), 40) > 20);
+        // It starts again without a jump.
+        let (end, start) = (
+            render_at(&panels, 1.0, 59.99),
+            render_at(&panels, 1.0, 60.01),
         );
+        let jumped = (0..100 * size.0)
+            .filter(|index| {
+                let (x, y) = (index % size.0, index / size.0);
+                let (end, start) = (pixel(&end, x, y), pixel(&start, x, y));
+                end.iter()
+                    .zip(start)
+                    .any(|(end, start)| end.abs_diff(start) > 60)
+            })
+            .count();
+        assert!(jumped < 20, "{jumped} pixels jumped");
 
         // The password only changes the panel.
         facts.password_length = 5;
