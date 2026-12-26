@@ -56,27 +56,28 @@ component PageButton inherits Rectangle {
         outline: root.outline;
     }
 
+    // Fills the left end, like the switches of the control center.
     if !root.compact: Path {
-        x: 10px;
-        y: 9px;
-        width: 40px;
-        height: 34px;
-        viewbox-width: 39;
-        viewbox-height: 33;
-        commands: "M 9 0 L 39 0 L 30 33 L 0 33 Z";
-        fill: root.page.active ? Theme.cyan : root.lit ? Theme.ink : Theme.surface;
-        stroke: root.page.active ? Theme.cyan : root.lit ? Theme.ink : Theme.red-muted;
-        stroke-width: 1px;
+        x: 0px;
+        y: 0px;
+        width: 52px;
+        height: 100%;
+        viewbox-width: 52;
+        viewbox-height: 52;
+        commands: "M 0 0 L 52 0 L 40 52 L 0 52 Z";
+        fill: root.page.active ? Theme.cyan : root.lit ? transparent : Theme.red-faint;
+        animate fill { duration: Theme.hover-time; }
     }
 
     Icon {
-        x: root.compact ? (parent.width - self.width) / 2 : 21px;
-        width: 18px;
+        x: root.compact ? (parent.width - self.width) / 2 : 13px;
+        width: 20px;
         commands: root.commands;
-        stroke: root.compact
-            ? root.lit ? Theme.ink : root.page.active ? Theme.cyan : Theme.text-muted
-            : root.page.active ? Theme.ink : root.lit ? Theme.red : Theme.text;
-        stroke-width: 1.6px;
+        stroke: root.lit ? Theme.ink
+            : !root.page.active ? Theme.text
+            : root.compact ? Theme.cyan : Theme.ink;
+        stroke-width: 1.8px;
+        animate stroke { duration: Theme.hover-time; }
     }
 
     if !root.compact: BarText {
