@@ -225,6 +225,8 @@ component SliderRow inherits SettingRow {
     in property <string> value-text;
     callback moved(float);
 
+    @children
+
     SlantedSlider {
         width: 180px;
         value: root.value;
@@ -467,6 +469,8 @@ export component SettingsWindow inherits Window {
     in property <bool> window-pictures;
     in property <bool> fingerprint;
     in property <bool> lock-before-sleep;
+    in property <float> lock-volume;
+    in property <string> lock-volume-text;
     // Why there was no dialog to choose files.
     in property <string> dialog-problem;
     // All together, and then each of them.
@@ -513,6 +517,8 @@ export component SettingsWindow inherits Window {
     callback set-window-pictures(bool);
     callback set-fingerprint(bool);
     callback set-lock-before-sleep(bool);
+    callback set-lock-volume(float);
+    callback play-lock-sounds;
     callback reset;
     callback wallpapers;
     callback random-wallpaper;
@@ -1021,6 +1027,20 @@ export component SettingsWindow inherits Window {
                     details: "Locks when the computer suspends";
                     checked: root.lock-before-sleep;
                     toggled => { root.set-lock-before-sleep(!root.lock-before-sleep); }
+                }
+
+                if root.page == 5: SliderRow {
+                    text: "Sound";
+                    details: "Lock and unlock";
+                    value: root.lock-volume;
+                    value-text: root.lock-volume-text;
+                    moved(value) => { root.set-lock-volume(value); }
+
+                    SlantedButton {
+                        text: "PLAY";
+                        enabled: root.lock-volume > 0;
+                        clicked => { root.play-lock-sounds(); }
+                    }
                 }
 
                 if (root.page == 3 || root.page == 6) && root.problem != "": SettingRow {

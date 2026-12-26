@@ -67,6 +67,19 @@ impl Session {
         value.try_into()
     }
 
+    /// Whether the computer is about to sleep.
+    pub(crate) fn is_going_to_sleep(&self) -> zbus::Result<bool> {
+        let value: OwnedVariant = bus::call(
+            &self.connection,
+            SERVICE,
+            &MANAGER_PATH,
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            &(MANAGER, "PreparingForSleep"),
+        )?;
+        value.try_into()
+    }
+
     /// The computer only goes to sleep after the result was dropped, or after some seconds.
     pub(crate) fn delay_sleep(&self) -> zbus::Result<OwnedFd> {
         bus::call(

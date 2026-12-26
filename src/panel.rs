@@ -117,6 +117,7 @@ use crate::{
     radio,
     settings_ui::{self, SettingsEvent, SettingsView},
     share_picker::{self, Page, ScreenRegion, ShareEvent, ShareKey, SharePicker},
+    sounds,
     status::Status,
     system::{self, Action, Snapshot},
     theme::{self, Request as ThemeRequest, Scheme},
@@ -208,6 +209,7 @@ enum UiEvent {
     Clipboard(ClipboardEvent),
     Settings(SettingsEvent),
     MoveSettings,
+    PlayLockSounds,
     RandomWallpaper,
     /// Opens the dialog of the system.
     Choose(file_dialog::Kind),
@@ -842,6 +844,11 @@ impl Ui {
         settings.on_remove_lock_picture(move || remove(()));
         settings.on_set_window_pictures(on(events, SettingsEvent::WindowPictures));
         settings.on_set_fingerprint(on(events, SettingsEvent::Fingerprint));
+        settings.on_set_lock_volume(on(events, SettingsEvent::LockVolume));
+        settings.on_play_lock_sounds({
+            let events = events.clone();
+            move || emit(&events, UiEvent::PlayLockSounds)
+        });
         settings.on_set_lock_before_sleep(on(events, SettingsEvent::LockBeforeSleep));
         let reset = on(events, |()| SettingsEvent::Reset);
         settings.on_reset(move || reset(()));
@@ -2433,6 +2440,9 @@ impl Panel {
                     if let Err(error) = result {
                         eprintln!("rillway: could not change the wallpaper: {error}");
                     }
+                }
+                UiEvent::PlayLockSounds => {
+                    sounds::preview(self.config.settings().lock.sound_volume);
                 }
                 UiEvent::Choose(kind) => self.open_file_dialog(kind),
                 UiEvent::CloseSettings => self.close_settings(),
@@ -5609,6 +5619,7 @@ mod tests {
             clicked(400.0, 339.0),
             event(SettingsEvent::LockBeforeSleep(false))
         );
+        assert_eq!(clicked(730.0, 395.0), [UiEvent::PlayLockSounds]);
         open(6);
         assert_eq!(clicked(400.0, 113.0), event(SettingsEvent::Matugen(false)));
         open(7);

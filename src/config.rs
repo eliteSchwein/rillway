@@ -168,6 +168,8 @@ pub(crate) struct Tray {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, rename_all = "kebab-case")]
 pub(crate) struct Lock {
+    /// Of locking and unlocking, from 0 to 1.
+    pub(crate) sound_volume: f32,
     /// Shown next to the name. Empty for the picture of the account.
     pub(crate) picture: String,
     /// Whether to lock before the computer sleeps.
@@ -181,6 +183,7 @@ pub(crate) struct Lock {
 impl Default for Lock {
     fn default() -> Self {
         Self {
+            sound_volume: 0.5,
             picture: String::new(),
             before_sleep: true,
             window_pictures: true,

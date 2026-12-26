@@ -76,8 +76,15 @@ const PAGES: [Page; 8] = [
     },
     Page {
         title: "Lock screen",
-        details: "Picture, privacy, fingerprint",
-        settings: &["Logo", "Picture", "Window contents", "Fingerprint", "Sleep"],
+        details: "Picture, privacy, sound",
+        settings: &[
+            "Logo",
+            "Picture",
+            "Window contents",
+            "Fingerprint",
+            "Sleep",
+            "Sound volume",
+        ],
     },
     Page {
         title: "Apps",
@@ -145,6 +152,7 @@ pub(crate) enum SettingsEvent {
     WindowPictures(bool),
     Fingerprint(bool),
     LockBeforeSleep(bool),
+    LockVolume(f32),
     /// Which bars to change: 0 for all, or a monitor.
     Screen(usize),
     /// Turns the chosen bars on or off.
@@ -434,6 +442,11 @@ impl SettingsView {
             SettingsEvent::WindowPictures(is_on) => (&["lock", "window-pictures"], value(is_on)),
             SettingsEvent::Fingerprint(is_on) => (&["lock", "fingerprint"], value(is_on)),
             SettingsEvent::LockBeforeSleep(is_on) => (&["lock", "before-sleep"], value(is_on)),
+            SettingsEvent::LockVolume(position) => {
+                // Steps of 5 %, written without the errors of binary fractions.
+                let steps = (f64::from(position) * 20.0).round();
+                (&["lock", "sound-volume"], value(steps / 20.0))
+            }
             SettingsEvent::Screen(index) => {
                 self.screen = index.checked_sub(1);
                 return Vec::new();
@@ -601,6 +614,13 @@ impl SettingsView {
         window.set_window_pictures(lock.window_pictures);
         window.set_fingerprint(lock.fingerprint);
         window.set_lock_before_sleep(lock.before_sleep);
+        let volume = lock.sound_volume.clamp(0.0, 1.0);
+        window.set_lock_volume(volume);
+        window.set_lock_volume_text(if volume > 0.0 {
+            format!("{:.0}%", volume * 100.0).into()
+        } else {
+            "OFF".into()
+        });
         let special = wallpaper
             .monitors
             .values()
@@ -726,6 +746,8 @@ mod tests {
                 "lock.fingerprint",
                 "false",
             ),
+            (SettingsEvent::LockVolume(0.0), "lock.sound-volume", "0.0"),
+            (SettingsEvent::LockVolume(0.71), "lock.sound-volume", "0.7"),
             (SettingsEvent::Light(true), "theme.mode", "\"light\""),
             (SettingsEvent::Contrast(0.0), "theme.contrast", "-1.0"),
             (SettingsEvent::Contrast(0.66), "theme.contrast", "0.3"),

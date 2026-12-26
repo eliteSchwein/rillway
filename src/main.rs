@@ -50,6 +50,7 @@ mod radio;
 mod settings_ui;
 mod share_picker;
 mod snapshot;
+mod sounds;
 mod status;
 mod streams;
 mod system;

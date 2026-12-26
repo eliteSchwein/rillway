@@ -58,6 +58,7 @@ use crate::{
     lock_ui::{self, Desktop, Facts, Panels, Photographer, Studio},
     logind::{Session, Signal},
     panel::ANIMATION_STEP,
+    sounds::{self, Sound},
     system,
     wallpaper::pixel_size,
     wallpaper_gl::{Renderer, Target, Texture},
@@ -209,6 +210,7 @@ pub(crate) fn run_screen(is_locked: bool) -> Result<(), Box<dyn Error>> {
             ..Facts::default()
         },
         stage: Stage::Waiting,
+        was_locked: is_locked,
         start: Instant::now(),
         warning_step: 0,
         failure: None,
@@ -341,6 +343,8 @@ struct Locker {
     password: Password,
     facts: Facts,
     stage: Stage,
+    /// Whether another lock screen was there before.
+    was_locked: bool,
     start: Instant,
     /// How often the warnings have moved.
     warning_step: u128,
@@ -665,6 +669,7 @@ impl Locker {
         }
         let now = Instant::now();
         self.stage = Stage::Unlocking(now, self.stage.progress(now));
+        sounds::play(Sound::Unlock, self.settings.lock.sound_volume);
         self.password = empty_password();
         self.facts.is_accepted = true;
         self.show_password();
@@ -703,6 +708,19 @@ impl Locker {
         }
     }
 
+    fn play_lock_sound(&self) {
+        // Only the animation is repeated after a crash. Going to sleep would interrupt the
+        // sound, and the rest of it would follow when the computer wakes up.
+        let is_unwanted = self.was_locked
+            || self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.is_going_to_sleep().unwrap_or(false));
+        if !is_unwanted {
+            sounds::play(Sound::Lock, self.settings.lock.sound_volume);
+        }
+    }
+
     fn fail(&mut self, reason: &str) {
         self.failure.get_or_insert_with(|| reason.into());
     }
@@ -712,6 +730,7 @@ impl SessionLockHandler for Locker {
     fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
         self.tell_session(true);
         if self.stage == Stage::Waiting {
+            self.play_lock_sound();
             self.stage = Stage::Locking(Instant::now());
         }
         self.redraw();
