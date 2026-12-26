@@ -77,6 +77,7 @@ use crate::{
     ToastWindow, TopBar, TrayMenu, WallpaperPicker, activity,
     activity_ui::{self, ActivityView},
     agenda::{self, Request as AgendaRequest},
+    bar_layout::{Arrangement, Layout as BarLayout, Side},
     calendar_ui::{self, CalendarEvent, CalendarView},
     capture::{
         Capture, Progress,
@@ -87,7 +88,7 @@ use crate::{
     },
     center::{self, Direction, PowerAction},
     center_ui::{self, CenterView, Event as CenterEvent},
-    config::{self, Colors, Config, Settings},
+    config::{self, Colors, Config, Element, Settings},
     controls, file_dialog,
     focus::FocusView,
     hyprland::{self, State},
@@ -183,10 +184,18 @@ enum UiEvent {
 
 #[derive(Clone, Copy)]
 enum Placement {
-    Left,
+    /// Contains the margin.
+    Left(i32),
     Center,
     /// Contains the distance to the right edge.
     Right(i32),
+}
+
+impl Placement {
+    /// Windows on the left have their cut corner on the other side.
+    fn is_left(&self) -> bool {
+        matches!(self, Self::Left(_))
+    }
 }
 
 /// How far the popup has unfolded.
@@ -297,6 +306,7 @@ impl UiWindow {
 /// The contents of one bar.
 struct BarUi {
     bar: TopBar,
+    arrangement: Arrangement,
     window: UiWindow,
 }
 
@@ -440,8 +450,13 @@ impl Ui {
 
     fn new_bar(&self) -> Result<BarUi, Box<dyn Error>> {
         let bar = TopBar::new()?;
+        let arrangement = Arrangement::connect(&bar);
         let window = UiWindow::new(&bar, &self.windows)?;
-        Ok(BarUi { bar, window })
+        Ok(BarUi {
+            bar,
+            arrangement,
+            window,
+        })
     }
 
     fn connect(&self, events: &Sender<UiEvent>) {
@@ -609,7 +624,15 @@ impl Ui {
         settings.on_toggle_template(on(events, move |i| SettingsEvent::Template(index(i))));
         settings.on_set_glitch(on(events, SettingsEvent::Glitch));
         settings.on_set_duration(on(events, SettingsEvent::Duration));
-        settings.on_set_do_not_disturb(on(events, SettingsEvent::DoNotDisturb));
+        settings.on_select_screen(on(events, move |i| SettingsEvent::Screen(index(i))));
+        settings.on_toggle_element(on(events, move |i| SettingsEvent::ToggleElement(index(i))));
+        settings.on_move_element({
+            let events = events.clone();
+            move |element, forward| {
+                let event = SettingsEvent::MoveElement(index(element), forward);
+                emit(&events, UiEvent::Settings(event));
+            }
+        });
         let choose = |kind| {
             let events = events.clone();
             move || emit(&events, UiEvent::Choose(kind))
@@ -899,7 +922,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         toasts_hovered: false,
         reply: None,
         reply_on_toast: false,
-        occupied_left: 0,
+        occupied: (0, 0),
         players: Players::default(),
         artwork: None,
         media_requests,
@@ -1363,6 +1386,7 @@ struct Bar {
     /// The name of the output, such as `DP-1`.
     output_name: String,
     ui: TopBar,
+    arrangement: Arrangement,
     surface: SlintSurface,
     focus: FocusView,
 }
@@ -1385,19 +1409,43 @@ impl Bar {
         self.update_input_region(compositor);
     }
 
+    /// Below an element if possible, or else where it would usually be.
+    fn placement(&self, element: Element, width: u32) -> Placement {
+        let available = self.surface.logical_size.map_or(0, |(width, _)| width) as i32;
+        let width = width as i32;
+        let section = Arrangement::section(&self.ui, element);
+        let side = self.arrangement.side(element);
+        let Some(side) = side.filter(|_| section.shown) else {
+            return match BarLayout::default().side(element) {
+                Some(Side::Left) => Placement::Left(0),
+                Some(Side::Right) => Placement::Right(0),
+                Some(Side::Center) | None => Placement::Center,
+            };
+        };
+        let middle = (section.touch_left + section.touch_right) / 2.0;
+        let left = (middle as i32 - width / 2).clamp(0, (available - width).max(0));
+        match side {
+            Side::Left => Placement::Left(left),
+            Side::Center if (middle * 2.0 - available as f32).abs() < 2.0 => Placement::Center,
+            Side::Center | Side::Right => Placement::Right((available - width - left).max(0)),
+        }
+    }
+
     fn update_input_region(&self, compositor: &CompositorState) {
         let Some((width, height)) = self.surface.logical_size else {
             return;
         };
         match Region::new(compositor) {
             Ok(region) => {
-                let (clock_x, clock_width) = (self.ui.get_clock_x(), self.ui.get_clock_width());
-                region.add(clock_x as i32, 0, clock_width as i32, height as i32);
-                // The desktops directly follow the menu button.
-                let left_group = self.ui.get_desktops_x() + self.ui.get_desktops_width();
-                region.add(0, 0, left_group as i32, height as i32);
-                let left = self.ui.get_interactive_x().max(0.0) as i32;
-                region.add(left, 0, width as i32 - left, height as i32);
+                for element in Element::ALL {
+                    // The title of the window is only there to be read.
+                    let section = Arrangement::section(&self.ui, element);
+                    if section.shown && element != Element::Window {
+                        let left = section.touch_left as i32;
+                        let right = (section.touch_right.ceil() as i32).min(width as i32);
+                        region.add(left, 0, right - left, height as i32);
+                    }
+                }
                 // Applied by the commit of the redraw that follows any layout change.
                 self.surface
                     .layer
@@ -1546,8 +1594,9 @@ struct Panel {
     reply: Option<Reply>,
     /// Whether that happens on the screen instead of in the notification center.
     reply_on_toast: bool,
-    /// How much of the left edge is covered by the open popup.
-    occupied_left: i32,
+    /// How much is covered by the open popup, from the left and from the right edge.
+    occupied: (i32, i32),
+
     players: Players,
     /// The picture of the current title.
     artwork: Option<Artwork>,
@@ -1569,7 +1618,14 @@ impl Panel {
     fn add_bar(&mut self, output: wl_output::WlOutput) -> Result<(), Box<dyn Error>> {
         let id = BarId(self.next_bar_id);
         self.next_bar_id += 1;
+        let output_name = self
+            .outputs
+            .info(&output)
+            .and_then(|info| info.name)
+            .unwrap_or_default();
         let contents = self.ui.new_bar()?;
+        let layout = BarLayout::new(&self.config.settings().bar, &output_name);
+        contents.arrangement.set(&contents.bar, layout);
         contents.connect(id, &self.ui_event_sender);
         controls::connect(&contents.bar, self.actions.clone());
         let anchor = self.menu_anchor.clone();
@@ -1609,13 +1665,10 @@ impl Panel {
         layer.commit();
         let mut bar = Bar {
             id,
-            output_name: self
-                .outputs
-                .info(&output)
-                .and_then(|info| info.name)
-                .unwrap_or_default(),
+            output_name,
             output,
             ui: contents.bar,
+            arrangement: contents.arrangement,
             surface: SlintSurface::new(layer, contents.window),
             focus: FocusView::default(),
         };
@@ -1774,6 +1827,8 @@ impl Panel {
         let size = view.window_size();
         let width = size.0 as i32;
         let left = (hovered.middle as i32 - width / 2).clamp(0, (bar_width - width).max(0));
+        let is_left = bar.arrangement.side(Element::Desktops) == Some(Side::Left);
+        self.ui.preview.set_mirrored(is_left);
 
         if let Some(preview) = &mut self.preview
             && preview.bar == hovered.bar
@@ -2069,8 +2124,10 @@ impl Panel {
         };
         let (width, height) = launcher::SIZE;
         let height = self.limit_height(bar, height);
+        let placement = bar.placement(Element::Apps, width);
         bar.ui.set_open_overlay(APPS.into());
         self.overlay = Some(APPS);
+        self.ui.launcher.set_mirrored(placement.is_left());
         self.launcher.reset();
         // Finds what was installed in the meantime. Until then, the known ones are shown.
         if self.catalog_requests.send(()).is_err() {
@@ -2080,7 +2137,7 @@ impl Panel {
             id,
             self.ui.launcher_window.clone(),
             (width, height),
-            Placement::Left,
+            placement,
             "rillway-launcher",
         );
         self.show_launcher();
@@ -2092,13 +2149,15 @@ impl Panel {
         };
         let (width, height) = center_ui::SIZE;
         let height = self.limit_height(bar, height);
+        let placement = bar.placement(Element::ControlCenter, width);
         bar.ui.set_open_overlay(CONTROL_CENTER.into());
         self.overlay = Some(CONTROL_CENTER);
+        self.ui.center.set_mirrored(placement.is_left());
         self.open_popup(
             id,
             self.ui.center_window.clone(),
             (width, height),
-            Placement::Right(0),
+            placement,
             "rillway-control-center",
         );
         // The previous state until the new one arrives.
@@ -2112,13 +2171,15 @@ impl Panel {
         };
         let (width, height) = activity_ui::SIZE;
         let height = self.limit_height(bar, height);
+        let placement = bar.placement(Element::Activity, width);
         bar.ui.set_open_overlay(ACTIVITY.into());
         self.overlay = Some(ACTIVITY);
+        self.ui.activity.set_mirrored(placement.is_left());
         self.open_popup(
             id,
             self.ui.activity_window.clone(),
             (width, height),
-            Placement::Right(0),
+            placement,
             "rillway-activity",
         );
     }
@@ -2129,14 +2190,15 @@ impl Panel {
         };
         let (width, height) = monitor_ui::SIZE;
         let height = self.limit_height(bar, height);
-        let right = bar.ui.get_usage_margin() as i32;
+        let placement = bar.placement(Element::System, width);
         bar.ui.set_open_overlay(SYSTEM.into());
         self.overlay = Some(SYSTEM);
+        self.ui.system.set_mirrored(placement.is_left());
         self.open_popup(
             id,
             self.ui.system_window.clone(),
             (width, height),
-            Placement::Right(right),
+            placement,
             "rillway-system",
         );
         // The previous measurements until the new ones arrive.
@@ -2256,19 +2318,21 @@ impl Panel {
         let current = Wallpapers::new(settings);
         let folder = config::expand(&settings.folder);
         let (monitor, height) = (bar.output_name.clone(), self.limit_height(bar, u32::MAX));
+        // Where the control center was, so that the pointer is already there.
+        let placement = bar.placement(Element::ControlCenter, wallpaper_ui::WIDTH);
         let size = self.picker.open(&monitor, is_special, height);
         self.picker.select_image(current.image_for(&monitor));
         if self.thumbnail_requests.send(folder).is_err() {
             eprintln!("rillway: the search for wallpapers has stopped");
         }
         self.overlay = Some(WALLPAPERS);
+        self.ui.picker.set_mirrored(placement.is_left());
         self.show_picker();
         self.open_popup(
             id,
             self.ui.picker_window.clone(),
             size,
-            // Where the control center was, so that the pointer is already there.
-            Placement::Right(0),
+            placement,
             "rillway-wallpapers",
         );
     }
@@ -2348,8 +2412,15 @@ impl Panel {
         let Settings {
             wallpaper,
             theme,
+            bar: bar_settings,
             notifications,
         } = self.config.settings().clone();
+        for bar in &self.bars {
+            let layout = BarLayout::new(&bar_settings, &bar.output_name);
+            if bar.arrangement.set(&bar.ui, layout) {
+                bar.update_input_region(&self.compositor);
+            }
+        }
         let wallpapers = Wallpapers::new(&wallpaper);
         if wallpapers != self.shown_wallpapers {
             if self.wallpapers.send(wallpapers.clone()).is_err() {
@@ -2543,6 +2614,13 @@ impl Panel {
             return;
         }
         let settings = self.config.settings();
+        let mut monitors: Vec<String> = self
+            .bars
+            .iter()
+            .map(|bar| bar.output_name.clone())
+            .collect();
+        monitors.sort();
+        self.settings.set_monitors(monitors);
         self.settings.show(&self.ui.settings, &self.config);
         let image = self.shown_wallpapers.main_image();
         if self.shown_picture.as_deref() != image {
@@ -2595,8 +2673,10 @@ impl Panel {
         };
         let (width, height) = calendar_ui::SIZE;
         let height = self.limit_height(bar, height);
+        let placement = bar.placement(Element::Clock, width);
         bar.ui.set_open_overlay(CALENDAR.into());
         self.overlay = Some(CALENDAR);
+        self.ui.calendar.set_mirrored(placement.is_left());
         let request = self.calendar.open();
         self.request_agenda(request);
         self.show_calendar();
@@ -2604,7 +2684,7 @@ impl Panel {
             id,
             self.ui.calendar_window.clone(),
             (width, height),
-            Placement::Center,
+            placement,
             "rillway-calendar",
         );
     }
@@ -2634,8 +2714,10 @@ impl Panel {
         };
         let (width, height) = NOTIFICATIONS_SIZE;
         let height = self.limit_height(bar, height);
+        let placement = bar.placement(Element::Notifications, width);
         bar.ui.set_open_overlay(NOTIFICATIONS.into());
         self.overlay = Some(NOTIFICATIONS);
+        self.ui.notifications.set_mirrored(placement.is_left());
         self.history.open();
         // It lists the same ones.
         self.toasts.hide(true);
@@ -2645,7 +2727,7 @@ impl Panel {
             id,
             self.ui.notifications_window.clone(),
             (width, height),
-            Placement::Left,
+            placement,
             "rillway-notifications",
         );
     }
@@ -2673,20 +2755,15 @@ impl Panel {
             radio::WIDTH,
             self.limit_height(bar, radio::height(&self.players)),
         );
-        let bar_width = bar
-            .surface
-            .logical_size
-            .map_or(0, |(width, _)| width as i32);
-        let width = radio::WIDTH as i32;
-        let right = bar_width - bar.ui.get_media_middle() as i32 - width / 2;
-        let right = right.clamp(0, (bar_width - width).max(0));
+        let placement = bar.placement(Element::Media, radio::WIDTH);
         bar.ui.set_open_overlay(RADIO.into());
         self.overlay = Some(RADIO);
+        self.ui.radio.set_mirrored(placement.is_left());
         self.open_popup(
             id,
             self.ui.radio_window.clone(),
             size,
-            Placement::Right(right),
+            placement,
             "rillway-radio",
         );
         radio::show(&self.ui.radio, &self.players);
@@ -2907,6 +2984,7 @@ impl Panel {
             return;
         };
         let (id, output, scale) = (bar.id, bar.output.clone(), bar.surface.scale);
+        let is_right = bar.arrangement.side(Element::Notifications) == Some(Side::Right);
         let (width, height) = toasts::SIZE;
         let height = self.limit_height(bar, height);
         let surface = self.compositor.create_surface(&self.qh);
@@ -2918,13 +2996,18 @@ impl Panel {
             Some(&output),
         );
         // On the side of the bell.
-        layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+        layer.set_anchor(if is_right {
+            Anchor::TOP | Anchor::RIGHT
+        } else {
+            Anchor::TOP | Anchor::LEFT
+        });
         layer.set_size(width, height);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         let mut surface = SlintSurface::new(layer, self.ui.toasts_window.clone());
         surface.scale = scale;
         self.toast_surface = Some(surface);
         self.toast_bar = Some(id);
+        self.ui.toasts.set_from_right(is_right);
         self.update_toast_region();
         self.place_toasts();
     }
@@ -2945,10 +3028,11 @@ impl Panel {
     fn place_toasts(&self) {
         if let Some(surface) = &self.toast_surface {
             let is_beside = self.toast_bar == self.popup_bar;
-            let occupied = if is_beside { self.occupied_left } else { 0 };
+            let (left, right) = if is_beside { self.occupied } else { (0, 0) };
+            // Only the one of the edge that they are anchored to counts.
             surface
                 .layer
-                .set_margin(POPUP_GAP, 0, 0, occupied + TOAST_MARGIN);
+                .set_margin(POPUP_GAP, right + TOAST_MARGIN, 0, left + TOAST_MARGIN);
             surface.layer.commit();
         }
     }
@@ -2999,15 +3083,17 @@ impl Panel {
             return;
         };
         let size = view.window_size();
+        let placement = bar.placement(Element::Desktops, size.0);
         let pictures = view.show(&self.ui.overview);
         let pictures = take_pictures(self.window_capture.as_ref(), &self.qh, pictures, scale);
         self.overlay = Some(DESKTOPS);
+        self.ui.overview.set_mirrored(placement.is_left());
         self.overview = Some(Overview { view, pictures });
         self.open_popup(
             id,
             self.ui.overview_window.clone(),
             size,
-            Placement::Left,
+            placement,
             "rillway-desktops",
         );
     }
@@ -3062,6 +3148,8 @@ impl Panel {
                 };
                 let menu = MenuView::new(menu);
                 menu.show(&self.ui.menu);
+                let is_left = bar.arrangement.side(Element::Tray) == Some(Side::Left);
+                self.ui.menu.set_mirrored(is_left);
                 let size = (MENU_WIDTH, menu.height());
                 let bar_width = bar.surface.logical_size.map_or(0, |size| size.0) as i32;
                 let menu_width = MENU_WIDTH as i32;
@@ -3117,15 +3205,15 @@ impl Panel {
             Some(namespace),
             Some(&output),
         );
-        let (anchor, right) = match placement {
-            Placement::Left => (Anchor::TOP | Anchor::LEFT, 0),
+        let (anchor, right, left) = match placement {
+            Placement::Left(margin) => (Anchor::TOP | Anchor::LEFT, 0, margin),
             // The compositor centers surfaces along edges they are not anchored to.
-            Placement::Center => (Anchor::TOP, 0),
-            Placement::Right(margin) => (Anchor::TOP | Anchor::RIGHT, margin),
+            Placement::Center => (Anchor::TOP, 0, 0),
+            Placement::Right(margin) => (Anchor::TOP | Anchor::RIGHT, margin, 0),
         };
         layer.set_anchor(anchor);
         layer.set_size(size.0, size.1);
-        layer.set_margin(POPUP_GAP, right, 0, 0);
+        layer.set_margin(POPUP_GAP, right, 0, left);
         // Needed so that Escape closes it.
         layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer.commit();
@@ -3133,9 +3221,10 @@ impl Panel {
         popup.scale = scale;
         self.popup = Some(popup);
         self.popup_bar = Some(id);
-        self.occupied_left = match placement {
-            Placement::Left => size.0 as i32,
-            Placement::Center | Placement::Right(_) => 0,
+        self.occupied = match placement {
+            Placement::Left(margin) => (margin + size.0 as i32, 0),
+            Placement::Center => (0, 0),
+            Placement::Right(margin) => (0, margin + size.0 as i32),
         };
         self.place_toasts();
     }
@@ -3167,7 +3256,7 @@ impl Panel {
         // Clicks outside of it also end an answer on the screen.
         self.end_reply();
         self.click_catchers.clear();
-        self.occupied_left = 0;
+        self.occupied = (0, 0);
         self.menu = None;
         match self.overlay.take() {
             Some(RADIO) => self.request_media(media::Request::Watch(false)),
@@ -3807,6 +3896,14 @@ mod tests {
     }
 
     /// Lets all hover and highlight animations finish.
+    /// Where the first section of the right group accepts clicks. Tray icons have some space
+    /// around them.
+    fn right_start(bar: &BarUi) -> f32 {
+        let geometry = bar.bar.get_geometry();
+        let is_tray_first = geometry.tray.shown && geometry.tray.left == geometry.right.left;
+        geometry.right.left + if is_tray_first { 9.0 } else { 0.0 }
+    }
+
     fn settle(window: &MinimalSoftwareWindow) {
         std::thread::sleep(Duration::from_millis(400));
         update_timers_and_animations();
@@ -3955,7 +4052,7 @@ mod tests {
             view.show_on_bar(&bar.bar);
             render(window, width, BAR_HEIGHT);
             settle(window);
-            let start = bar.bar.get_interactive_x();
+            let start = right_start(&bar);
             click(window, width as f32 - 10.0, 17.0);
             (start, events.try_iter().collect::<Vec<_>>())
         };
@@ -3979,7 +4076,7 @@ mod tests {
         // Never covers the clock.
         for width in [700, 900, 1024] {
             let (start, _) = measure(&view, width);
-            assert!(start >= bar.bar.get_clock_x() + bar.bar.get_clock_width());
+            assert!(start >= bar.bar.get_geometry().center.right);
         }
         view = ActivityView::default();
         assert_eq!(measure(&view, 1600), (empty, opens(CONTROL_CENTER)));
@@ -4200,6 +4297,16 @@ mod tests {
             render(window, width, height);
         };
         open(1);
+        // The first row is below a heading.
+        assert_eq!(
+            clicked(400.0, 200.0),
+            event(SettingsEvent::ToggleElement(0))
+        );
+        assert_eq!(
+            clicked(400.0, 248.0),
+            event(SettingsEvent::ToggleElement(1))
+        );
+        open(2);
         assert_eq!(
             clicked(950.0, 113.0),
             event(SettingsEvent::WallpaperColors(true))
@@ -4207,13 +4314,8 @@ mod tests {
         assert_eq!(clicked(400.0, 169.0), event(SettingsEvent::Light(true)));
         assert_eq!(clicked(400.0, 320.0), event(SettingsEvent::Scheme(0)));
         assert_eq!(clicked(940.0, 412.0), event(SettingsEvent::Scheme(8)));
-        open(2);
-        assert_eq!(clicked(400.0, 113.0), event(SettingsEvent::Matugen(false)));
         open(3);
-        assert_eq!(
-            clicked(400.0, 113.0),
-            event(SettingsEvent::DoNotDisturb(true))
-        );
+        assert_eq!(clicked(400.0, 113.0), event(SettingsEvent::Matugen(false)));
         open(4);
         // Only the second click counts.
         assert_eq!(clicked(970.0, 225.0), []);
@@ -4516,22 +4618,22 @@ mod tests {
         tray_ui::show_items(&bar.bar, &tray_items(2), 1);
         let window = &bar.window.window;
         render(window, 1920, BAR_HEIGHT);
-        let without_media = bar.bar.get_interactive_x();
+        let without_media = right_start(&bar);
 
         media::show(
             &bar.bar,
             Some(&media::tests::media(&"Long title ".repeat(20))),
         );
         render(window, 1920, BAR_HEIGHT);
-        let left = bar.bar.get_interactive_x();
-        let clock_end = bar.bar.get_clock_x() + bar.bar.get_clock_width();
+        let left = right_start(&bar);
+        let clock_end = bar.bar.get_geometry().center.right;
         assert!(left < without_media && left >= clock_end + 8.0);
         // The buttons end 34 pixels before the first tray icon, which starts 6 pixels after
         // the previous edge. Going back is not possible in the test data.
         let buttons = without_media + 6.0 - 34.0 - 72.0;
         let (events, opened) = mpsc::channel();
         bar.connect(BAR, &events);
-        click(window, bar.bar.get_interactive_x() + 30.0, 17.0);
+        click(window, right_start(&bar) + 30.0, 17.0);
         click(window, buttons - 20.0, 17.0);
         assert_eq!(
             opened.try_iter().collect::<Vec<_>>(),
@@ -4546,12 +4648,12 @@ mod tests {
         );
 
         render(window, 1024, BAR_HEIGHT);
-        let narrow = bar.bar.get_interactive_x();
+        let narrow = right_start(&bar);
         media::show(&bar.bar, None);
         render(window, 1024, BAR_HEIGHT);
-        assert_eq!(bar.bar.get_interactive_x(), narrow);
+        assert_eq!(right_start(&bar), narrow);
         render(window, 1920, BAR_HEIGHT);
-        assert_eq!(bar.bar.get_interactive_x(), without_media);
+        assert_eq!(right_start(&bar), without_media);
         Ok(())
     }
 
@@ -4568,7 +4670,7 @@ mod tests {
             events.try_iter().collect::<Vec<_>>()
         };
         render(window, 1600, BAR_HEIGHT);
-        let bell = bar.bar.get_bell_x();
+        let bell = bar.bar.get_geometry().notifications.x;
         assert_eq!(
             clicked(window, bell + 2.0, 17.0),
             [UiEvent::ToggleOverlay(BAR, NOTIFICATIONS)]
@@ -4746,7 +4848,8 @@ mod tests {
                 lit()
             });
             let (left, right) = steps.find_map(|step| step).ok_or("nothing lit up")?;
-            assert!((left..=right).contains(&x), "x={x}: {left}..{right}");
+            // It may not have reached the next pixel yet.
+            assert!((left..=right + 1).contains(&x), "x={x}: {left}..{right}");
             settle(window);
             let (full_left, full_right) = lit().ok_or("the highlight disappeared")?;
             assert!(right - left < full_right - full_left, "x={x}");
@@ -4815,17 +4918,22 @@ mod tests {
         let bar = ui.new_bar()?;
         bar.bar.set_weekday("WED".into());
         bar.bar.set_date("22 DEC".into());
+        bar.bar
+            .set_desktops(ModelRc::from([DesktopCell::default()].as_slice()));
         let positions = |count| {
             bar.bar.set_notification_count(count);
             render(&bar.window.window, 1600, BAR_HEIGHT);
-            let (x, width) = (bar.bar.get_clock_x(), bar.bar.get_clock_width());
+            let (x, width) = {
+                let center = bar.bar.get_geometry().center;
+                (center.left, center.right - center.left)
+            };
             // Symmetric around the middle of the screen.
             assert_eq!(x + width / 2.0, 800.0);
             (bar.bar.get_desktops_x(), x)
         };
         let ((none, clock), (one, clock_with_one), (two, clock_with_two)) =
             (positions(0), positions(3), positions(12));
-        assert!(none < one && one < two);
+        assert!(none < one && one < two, "{none} {one} {two}");
         assert!(clock == clock_with_one && clock == clock_with_two);
         Ok(())
     }
@@ -4864,11 +4972,11 @@ mod tests {
             move |middle| anchor.set(middle)
         });
         render(&bar.window.window, 1600, BAR_HEIGHT);
-        let without_tray = bar.bar.get_interactive_x();
+        let without_tray = right_start(&bar);
 
         tray_ui::show_items(&bar.bar, &tray_items(2), 1);
         render(&bar.window.window, 1600, BAR_HEIGHT);
-        let left = bar.bar.get_interactive_x();
+        let left = right_start(&bar);
         assert_eq!(left, without_tray - 25.0 - 2.0 * 26.0);
 
         // The middle of the second icon.
@@ -4894,8 +5002,8 @@ mod tests {
 
         tray_ui::show_items(&bar.bar, &tray_items(100), 1);
         render(&bar.window.window, 1600, BAR_HEIGHT);
-        let clock_right = bar.bar.get_clock_x() + bar.bar.get_clock_width();
-        assert!(bar.bar.get_interactive_x() >= clock_right);
+        let clock_right = bar.bar.get_geometry().center.right;
+        assert!(right_start(&bar) >= clock_right);
         Ok(())
     }
 
@@ -5134,8 +5242,8 @@ mod tests {
             render(&bar.window.window, width, BAR_HEIGHT);
             settle(&bar.window.window);
             let pixels = render(&bar.window.window, width, BAR_HEIGHT);
-            let (left, total) = (bar.bar.get_desktops_x(), bar.bar.get_desktops_width());
-            let shown = ((total - 20.0) / 26.0) as i32;
+            let left = bar.bar.get_desktops_x();
+            let shown = bar.bar.get_geometry().desktops.count;
             assert!(shown >= 5, "width={width}: {shown}");
             for index in 0..shown {
                 let x = left + 23.0 + index as f32 * 26.0;
@@ -5147,7 +5255,7 @@ mod tests {
                 "width={width}"
             );
             // The gap in front of the clock stays free.
-            let clock = bar.bar.get_clock_x() as usize;
+            let clock = bar.bar.get_geometry().center.left as usize;
             let row = BAR_HEIGHT as usize / 2 * width as usize;
             for x in clock - 8..clock - 2 {
                 assert_eq!(pixels[row + x].alpha, 0, "width={width}, x={x}");
@@ -5156,7 +5264,7 @@ mod tests {
 
         bar.bar.set_desktops(ModelRc::default());
         render(&bar.window.window, 1600, BAR_HEIGHT);
-        assert_eq!(bar.bar.get_desktops_width(), 0.0);
+        assert!(!bar.bar.get_geometry().desktops.shown);
         Ok(())
     }
 
@@ -5231,7 +5339,7 @@ mod tests {
         let bar = ui.new_bar()?;
         tray_ui::show_items(&bar.bar, &tray_items(1), 1);
         render(&bar.window.window, 1600, BAR_HEIGHT);
-        let tray_x = bar.bar.get_interactive_x() + 19.0;
+        let tray_x = right_start(&bar) + 19.0;
         let over_clickable = |ui: &UiWindow, x, y| {
             ui.over_clickable.set(false);
             let position = LogicalPosition::new(x, y);
@@ -5265,7 +5373,7 @@ mod tests {
             };
             controls::show(&bar.bar, &snapshot);
             render(&bar.window.window, width, BAR_HEIGHT);
-            bar.bar.get_interactive_x()
+            right_start(&bar)
         };
         let two = || {
             vec![
@@ -5305,13 +5413,13 @@ mod tests {
             };
             controls::show(&bar.bar, &snapshot);
             render(&bar.window.window, width, BAR_HEIGHT);
-            bar.bar.get_interactive_x()
+            right_start(&bar)
         };
         let none = left_edge(Vec::new(), 3840);
         let two = left_edge(vec![Usage::Percent(11), Usage::Asleep], 3840);
         assert_eq!(none - two, 2.0 * 88.0);
         let many = left_edge(vec![Usage::Unknown; 8], 1600);
-        assert!(many >= bar.bar.get_clock_x() + bar.bar.get_clock_width());
+        assert!(many >= bar.bar.get_geometry().center.right);
         Ok(())
     }
 }

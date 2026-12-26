@@ -78,6 +78,8 @@ component MenuEntry inherits Rectangle {
 
 // Its size is set by the panel, which knows the number of rows.
 export component TrayMenu inherits Window {
+    // Cuts the corner on the right, for the left side of the screen.
+    in property <bool> mirrored;
     in property <string> menu-title;
     in property <bool> nested;
     in property <[MenuRow]> rows;
@@ -101,6 +103,7 @@ export component TrayMenu inherits Window {
             width: 100%;
             height: 100%;
             cut: 12px;
+            mirrored: root.mirrored;
             popup-title: (root.nested ? "‹ " : "") + root.menu-title;
             title-clickable: root.nested;
             title-clicked => { root.back(); }

@@ -2,6 +2,7 @@ mod activity;
 mod activity_ui;
 mod agenda;
 mod apps;
+mod bar_layout;
 mod battery;
 mod bluetooth;
 mod bus;
@@ -85,6 +86,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
 fn preview() -> Result<(), Box<dyn Error>> {
     let bar = TopBar::new()?;
+    bar_layout::Arrangement::connect(&bar);
     let overlay = Overlay::new()?;
     let mut status = Status::default();
     status.read();

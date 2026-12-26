@@ -181,6 +181,8 @@ component Speed inherits HorizontalLayout {
 
 // Tells how busy the computer is, and what keeps it busy.
 export component SystemWindow inherits Window {
+    // Cuts the corner on the right, for the left side of the screen.
+    in property <bool> mirrored;
     in property <float> reveal: 1;
     in property <string> processor;
     in property <int> cpu-percent;
@@ -232,6 +234,7 @@ export component SystemWindow inherits Window {
             width: 100%;
             height: 100%;
             cut: 16px;
+            mirrored: root.mirrored;
             popup-title: "SYSTEM";
 
             // Keeps clicks on the frame from closing the window.

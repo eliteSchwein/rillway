@@ -16,7 +16,7 @@ use crate::{
     thumbnails::{SIZE as TILE, Update},
 };
 
-const WIDTH: u32 = 894;
+pub(crate) const WIDTH: u32 = 894;
 const COLUMNS: usize = 4;
 /// What the tiles are surrounded by.
 const FRAME_HEIGHT: u32 = 118;

@@ -10,6 +10,8 @@ export component ToastWindow inherits Window {
     in property <[float]> remaining;
     // How much of the window is in use.
     out property <length> used-height: cards.preferred-height;
+    // The edge of the screen that they come from.
+    in property <bool> from-right;
     callback dismissed(int);
     callback opened(int);
     callback invoked(int, int);
@@ -32,7 +34,7 @@ export component ToastWindow inherits Window {
 
             card := NotificationCard {
                 // Comes from the edge of the screen.
-                x: (parent.reveal - 1) * root.width;
+                x: (parent.reveal - 1) * root.width * (root.from-right ? -1 : 1);
                 y: 0px;
                 width: root.width;
                 height: self.preferred-height;

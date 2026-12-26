@@ -22,6 +22,69 @@ export struct GpuReading {
     percent: int,
 }
 
+// Where a part of the bar is. The panel calculates it.
+export struct BarSection {
+    shown: bool,
+    // Of the contents.
+    x: length,
+    width: length,
+    // How many desktops, meters or tray icons have room.
+    count: int,
+    // The highlight, which reaches to the middle of the dividers.
+    left: length,
+    right: length,
+    // 0 is slanted, 1 straight, and 2 follows the cut corner of the plate.
+    start-edge: int,
+    end-edge: int,
+    touch-left: length,
+    touch-right: length,
+    // The one that follows, and how visible it is.
+    divider-x: length,
+    divider: float,
+}
+
+export struct BarGroup {
+    shown: bool,
+    left: length,
+    right: length,
+}
+
+export struct BarGeometry {
+    left: BarGroup,
+    center: BarGroup,
+    right: BarGroup,
+    apps: BarSection,
+    notifications: BarSection,
+    desktops: BarSection,
+    window: BarSection,
+    clock: BarSection,
+    media: BarSection,
+    tray: BarSection,
+    system: BarSection,
+    status: BarSection,
+    activity: BarSection,
+}
+
+// What the sizes depend on.
+export struct BarContents {
+    revision: int,
+    width: length,
+    // Of the number next to the bell, with the space in front of it.
+    count-width: length,
+    desktops: int,
+    // From 0 to 1 while they appear.
+    window-reveal: float,
+    activity-reveal: float,
+    window-width: length,
+    icon-width: length,
+    date-width: length,
+    has-media: bool,
+    media-width: length,
+    tray: int,
+    meters: int,
+    activity-width: length,
+}
+
 component Meter inherits Rectangle {
     in property <string> label;
     in property <string> reading;
@@ -255,14 +318,25 @@ component Highlight inherits Rectangle {
     }
 }
 
-// The highlight of a section in the right group.
+// The highlight of a section, whatever its neighbors are.
 component SectionHighlight inherits Highlight {
-    // The first section of a group follows the cut corner of the plate instead.
-    in property <bool> first;
+    in property <BarSection> section;
+    // Relative to the bar.
+    in property <length> pointer-x;
 
-    line-start: root.first ? 14px : 0px;
-    line-end: root.width - 20px;
-    outline: (root.first ? "M 14 33 L 0 19 L 0 0 L " : "M 0 33 L 20 0 L ") + (self.width / 1px) + " 0 L " + (self.width / 1px - 20) + " 33 Z";
+    private property <float> w: self.width / 1px;
+
+    x: root.section.left;
+    width: root.section.right - root.section.left;
+    pointer: root.pointer-x - root.section.left;
+    line-start: root.section.start-edge == 2 ? 14px : 0px;
+    line-end: self.width - (root.section.end-edge == 0 ? 20px : root.section.end-edge == 2 ? 14px : 0px);
+    outline: (root.section.start-edge == 0 ? "M 0 33 L 20 0"
+            : root.section.start-edge == 1 ? "M 0 33 L 0 0"
+            : "M 14 33 L 0 19 L 0 0")
+        + (root.section.end-edge == 0 ? " L " + root.w + " 0 L " + (root.w - 20) + " 33 Z"
+            : root.section.end-edge == 1 ? " L " + root.w + " 0 L " + root.w + " 33 Z"
+            : " L " + root.w + " 0 L " + root.w + " 19 L " + (root.w - 14) + " 33 Z");
 }
 
 export component TopBar inherits Window {
@@ -318,23 +392,25 @@ export component TopBar inherits Window {
     in property <bool> screen-used;
     // How many packages can be updated.
     in property <int> update-count;
-    // The panel only accepts input on the menu, the bell, the desktops, the clock and from `interactive-x` to the right edge;
-    // other clicks pass through.
-    out property <length> clock-x: clock-area.x;
-    out property <length> clock-width: clock-area.width;
-    out property <length> bell-x: 72px;
-    out property <length> interactive-x: !root.wide ? root.width
-        : root.media-shown ? root.media-x - 19px
-        : root.tray-shown > 0 ? root.tray-x - 6px
-        : root.meters > 0 ? root.usage-x - 19px
-        : root.width - root.usage-margin;
-    out property <length> desktops-x: root.has-bell ? root.bell-end + 23px : 57px;
-    // The last slanted cell ends further right at the top.
-    out property <length> desktops-width: root.desktops-shown > 0 ? root.desktops-shown * 26px + 20px : 0px;
-    // The space between the usage section and the right edge.
-    out property <length> usage-margin: 218px + root.activity-width;
-    // The middle of the section with the media controls.
-    out property <length> media-middle: (root.media-x + root.media-right) / 2;
+    // Calculates where everything goes, for the layout that the revision belongs to.
+    pure callback arrange(BarContents) -> BarGeometry;
+    in-out property <int> layout-revision;
+    out property <BarGeometry> geometry: root.arrange({
+        revision: root.layout-revision,
+        width: root.width,
+        count-width: root.notification-count > 0 ? 7px + ceil(bell-count.preferred-width / 1px) * 1px : 0px,
+        desktops: root.desktops.length,
+        window-reveal: root.window-reveal,
+        activity-reveal: root.activity-reveal,
+        window-width: root.title-width,
+        icon-width: root.icon-room,
+        date-width: root.date-width,
+        has-media: root.has-media,
+        media-width: ceil(media-label.preferred-width / 1px) * 1px,
+        tray: root.tray.length,
+        meters: root.first-gpu + root.gpus.length,
+        activity-width: root.recordings * 24px + (root.update-count > 0 ? 20px + ceil(update-label.preferred-width / 1px) * 1px : -10px),
+    });
     callback toggle-apps;
     callback toggle-control-center;
     callback toggle-activity;
@@ -355,92 +431,59 @@ export component TopBar inherits Window {
     callback tray-activate(string, length);
     callback tray-menu(string, length);
     callback tray-activate-secondary(string);
-    // Narrower bars only have room for the menu button and the time.
-    private property <bool> wide: root.width >= 700px;
-    // Whether the desktops still fit next to the bell and the date.
-    private property <bool> has-bell: root.width >= 900px;
-    private property <bool> has-date: root.has-bell;
-    private property <length> bell-end: root.bell-x + 14px + (root.notification-count > 0 ? 7px + round(bell-count.preferred-width / 1px) * 1px : 0px);
+    private property <BarSection> apps-section: root.geometry.apps;
+    private property <BarSection> bell-section: root.geometry.notifications;
+    private property <BarSection> desktops-section: root.geometry.desktops;
+    private property <BarSection> window-section: root.geometry.window;
+    private property <BarSection> clock-section: root.geometry.clock;
+    private property <BarSection> media-section: root.geometry.media;
+    private property <BarSection> tray-section: root.geometry.tray;
+    private property <BarSection> system-section: root.geometry.system;
+    private property <BarSection> status-section: root.geometry.status;
+    private property <BarSection> activity-section: root.geometry.activity;
 
-    // The time is always in the middle of the screen, between the weekday and the date. Both
-    // sides are as wide as the wider text, so that the plate is symmetric.
-    private property <length> middle: root.width < 430px ? root.width - 56px : root.width / 2;
+    // The slanted cells reach further left at the bottom, and further right at the top.
+    out property <length> desktops-x: root.desktops-section.x - 15px;
+
+    // The time is always in the middle of its section, between the weekday and the date. Both
+    // sides are as wide as the wider text.
+    private property <bool> has-date: root.width >= 900px && root.clock-section.shown;
+    private property <length> middle: root.clock-section.x + root.clock-section.width / 2;
     private property <length> time-width: 86px;
     // Between the time and its neighbors, with a divider in the middle.
     private property <length> time-gap: 34px;
     private property <length> date-width: ceil(max(weekday-label.preferred-width, date-label.preferred-width) / 1px) * 1px;
-    private property <length> clock-reach: root.time-width / 2 + (root.has-date ? root.time-gap + root.date-width + 18px : 13px);
-    private property <length> clock-right: clock-area.x + clock-area.width + 12px;
-
-    private property <length> left-room: clock-area.x - 12px - root.desktops-x;
-    private property <int> desktops-shown: root.wide ? min(root.desktops.length, floor((root.left-room - 26px) / 26px)) : 0;
-    // Whether anything follows the menu button.
-    private property <bool> menu-divided: root.has-bell || root.desktops-shown > 0;
-    private property <length> window-x: root.desktops-x + root.desktops-width + 14px;
-    private property <length> window-room: min(420px, clock-area.x - 12px - 20px - root.window-x);
-    private property <length> icon-room: root.focused-icon.width > 0 ? 26px : 0px;
-    private property <bool> window-shown: root.desktops-shown > 0 && root.window-focused && root.window-room >= 60px + root.icon-room;
 
     // The plate opens before the focused window fades in, and closes after it has faded out,
     // so that its edge never cuts through the text.
-    private property <float> window-reveal: root.window-shown ? 1 : 0;
-    private property <float> window-opacity: root.window-shown && !root.window-switching ? 1 : 0;
-    private property <length> title-x: root.window-x + 10px + root.icon-room;
-    private property <length> title-width: min(window-title.preferred-width, root.window-room - 10px - root.icon-room);
-    private property <length> window-end: root.title-x + root.title-width + 20px;
-    private property <length> desktops-end: root.desktops-shown > 0 ? root.desktops-x + root.desktops-width + 6px
-        : root.has-bell ? root.bell-end + 18px
-        : 56px;
-    private property <length> plate-end: root.desktops-end + (root.window-end - root.desktops-end) * root.window-reveal;
+    private property <float> window-reveal: root.window-focused ? 1 : 0;
+    private property <float> window-opacity: root.window-focused && !root.window-switching ? 1 : 0;
+    private property <length> icon-room: root.focused-icon.width > 0 ? 28px : 0px;
+    private property <length> title-width: min(420px, ceil(window-title.preferred-width / 1px) * 1px);
 
     animate window-reveal {
         duration: 180ms;
-        delay: root.window-shown ? 0ms : 80ms;
+        delay: root.window-focused ? 0ms : 80ms;
         easing: ease-out;
     }
-    animate window-end { duration: 180ms; easing: ease-out; }
+    animate title-width { duration: 180ms; easing: ease-out; }
     animate window-opacity {
-        duration: root.window-shown && !root.window-switching ? 160ms : 90ms;
-        delay: root.window-shown && !root.window-switching ? 160ms : 0ms;
+        duration: root.window-focused && !root.window-switching ? 160ms : 90ms;
+        delay: root.window-focused && !root.window-switching ? 160ms : 0ms;
     }
 
-    // The last section only exists while there is something to tell. The others make room.
+    // This section only exists while there is something to tell. The others make room.
     private property <int> recordings: (root.microphone-used ? 1 : 0) + (root.camera-used ? 1 : 0) + (root.screen-used ? 1 : 0);
-    private property <length> count-width: ceil(update-label.preferred-width / 1px) * 1px;
-    private property <length> activity-content: root.recordings * 24px + (root.update-count > 0 ? 20px + root.count-width : -10px);
-    private property <length> activity-space: root.activity-content + 50px;
-    private property <bool> activity-shown: root.wide && (root.recordings > 0 || root.update-count > 0)
-        && root.width - 237px - root.activity-space >= root.clock-right;
-    private property <length> activity-width: root.activity-shown ? root.activity-space : 0px;
-    // Where the status section ends.
-    private property <length> status-right: root.width - root.activity-width;
+    private property <float> activity-reveal: root.recordings > 0 || root.update-count > 0 ? 1 : 0;
 
-    animate activity-width { duration: Theme.hover-time; easing: ease-out; }
+    animate activity-reveal { duration: Theme.hover-time; easing: ease-out; }
 
-    // From right to left: activity, status, usage, tray, media. A divider with its margins takes
-    // 38px, the start of the group 28px. Usage leaves room for a few tray icons.
-    private property <length> usage-right: root.status-right - 237px;
-    private property <length> usage-room: root.usage-right - root.clock-right - 28px - (root.tray.length > 0 ? 116px : 0px);
-    private property <int> meter-capacity: root.wide ? max(0, floor((root.usage-room + 18px) / 88px)) : 0;
-    private property <int> meters: min(root.first-gpu + root.gpus.length, root.meter-capacity);
+    private property <int> meters: root.system-section.count;
     private property <int> first-gpu: root.has-battery ? 3 : 2;
     // The battery takes the place of another meter if there is no room for all, or -1.
     out property <int> battery-slot: root.has-battery ? min(2, root.meters - 1) : -1;
-    private property <length> usage-x: root.usage-right - (root.meters * 88px - 18px);
-    private property <length> tray-right: root.meters > 0 ? root.usage-x - 38px : root.usage-right;
-    private property <length> tray-room: root.tray-right - root.clock-right - 28px;
-    private property <int> tray-capacity: root.wide ? max(0, floor(root.tray-room / 26px)) : 0;
-    private property <length> tray-x: root.tray-right - root.tray-shown * 26px;
     // The last slot counts the icons that do not fit.
-    private property <int> tray-shown: min(root.tray.length, root.tray-capacity);
-    private property <int> tray-icons: root.tray.length > root.tray-capacity ? root.tray-capacity - 1 : root.tray.length;
-
-    // The media controls only get what the others leave. Their visualizer and buttons take 127px.
-    private property <length> media-right: root.tray-shown > 0 ? root.tray-x - 34px : root.tray-right;
-    private property <length> media-room: root.media-right - root.clock-right - 28px - 127px;
-    private property <bool> media-shown: root.wide && root.has-media && root.media-room >= 60px;
-    private property <length> media-text-width: min(220px, root.media-room, media-label.preferred-width);
-    private property <length> media-x: root.media-right - root.media-text-width - 127px;
+    private property <int> tray-icons: root.tray.length > root.tray-section.count ? root.tray-section.count - 1 : root.tray.length;
 
     title: "Rillway";
     preferred-width: 1600px;
@@ -450,26 +493,44 @@ export component TopBar inherits Window {
     background: transparent;
 
     // Extends past the window so that its left stroke stays off screen.
-    Plate {
+    if root.geometry.left.shown: Plate {
         x: -8px;
-        width: root.plate-end - self.x;
+        width: root.geometry.left.right - self.x;
         commands: "M 0 -2 L " + (self.width / 1px - 1) + " -2 L " + (self.width / 1px - 1) + " 19 L " + (self.width / 1px - 15) + " 33 L 0 33 Z";
     }
 
-    Highlight {
-        x: 0px;
-        // Reaches the middle of the divider, or follows the cut corner of the plate.
-        width: root.menu-divided ? 64px : 56px;
+    if root.geometry.center.shown: Plate {
+        x: root.geometry.center.left;
+        width: root.geometry.center.right - self.x;
+        commands: "M 0 -2 L " + (self.width / 1px - 1) + " -2 L " + (self.width / 1px - 1) + " 19 L " + (self.width / 1px - 15) + " 33 L 14 33 L 0 19 Z";
+    }
+
+    // Extends past the window so that its right stroke stays off screen.
+    if root.geometry.right.shown: Plate {
+        x: root.geometry.right.left;
+        width: root.width + 8px - self.x;
+        commands: "M 0 -2 L " + (self.width / 1px - 1) + " -2 L " + (self.width / 1px - 1) + " 33 L 14 33 L 0 19 Z";
+    }
+
+    for section in [
+        root.apps-section, root.bell-section, root.desktops-section, root.window-section, root.clock-section,
+        root.media-section, root.tray-section, root.system-section, root.status-section, root.activity-section,
+    ]: SectionDivider {
+        x: section.divider-x;
+        visible: section.shown && section.divider > 0;
+        opacity: section.divider;
+    }
+
+    if root.apps-section.shown: SectionHighlight {
+        section: root.apps-section;
         hovered: apps-touch.has-hover;
         open: root.open-overlay == "APPS";
-        pointer: apps-touch.mouse-x;
-        line-end: root.menu-divided ? 44px : 42px;
-        outline: root.menu-divided ? "M 0 0 L 64 0 L 44 33 L 0 33 Z" : "M 0 0 L 56 0 L 56 19 L 42 33 L 0 33 Z";
+        pointer-x: apps-touch.x + apps-touch.mouse-x;
     }
 
     // The menu icon. Its middle line grows while the button is in use.
-    for line in 3: Rectangle {
-        x: 16px;
+    for line in root.apps-section.shown ? 3 : 0: Rectangle {
+        x: root.apps-section.x;
         y: 10px + line * 6px;
         width: line != 1 || apps-touch.has-hover || root.open-overlay == "APPS" ? 18px : 11px;
         height: 2px;
@@ -477,33 +538,25 @@ export component TopBar inherits Window {
         animate width { duration: Theme.hover-time; easing: ease-out; }
     }
 
-    if root.menu-divided: SectionDivider {
-        x: 39px;
-    }
-
     apps-touch := ClickArea {
-        x: 0px;
-        width: 54px;
+        x: root.apps-section.touch-left;
+        width: root.apps-section.touch-right - self.x;
         height: 100%;
+        enabled: root.apps-section.shown;
+        visible: root.apps-section.shown;
         accessible-label: "Apps";
         clicked => { root.toggle-apps(); }
     }
 
-    if root.has-bell: Highlight {
-        x: 44px;
-        // Reaches the middle of the divider, or follows the cut corner of the plate.
-        width: root.bell-end + (root.desktops-shown > 0 ? 30px : 18px) - self.x;
+    if root.bell-section.shown: SectionHighlight {
+        section: root.bell-section;
         hovered: bell-touch.has-hover;
-        pointer: bell-touch.mouse-x + 10px;
         open: root.open-overlay == "NOTIFICATIONS";
-        line-end: self.width - (root.desktops-shown > 0 ? 20px : 14px);
-        outline: root.desktops-shown > 0
-            ? "M 20 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 20) + " 33 L 0 33 Z"
-            : "M 20 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px) + " 19 L " + (self.width / 1px - 14) + " 33 L 0 33 Z";
+        pointer-x: bell-touch.x + bell-touch.mouse-x;
     }
 
-    if root.has-bell: Icon {
-        x: root.bell-x;
+    if root.bell-section.shown: Icon {
+        x: root.bell-section.x;
         y: 10px;
         commands: root.do-not-disturb ? Icons.bell-muted : Icons.bell;
         stroke: root.do-not-disturb ? Theme.red : root.unread > 0 ? Theme.cyan : Theme.text;
@@ -511,26 +564,22 @@ export component TopBar inherits Window {
 
     // Also measures the count while it is hidden.
     bell-count := BarText {
-        x: root.bell-x + 21px;
+        x: root.bell-section.x + 21px;
         height: 100%;
-        visible: root.has-bell && root.notification-count > 0;
+        visible: root.bell-section.shown && root.notification-count > 0;
         text: root.notification-count;
         color: root.unread > 0 ? Theme.cyan : Theme.text;
         font-size: 15px;
     }
 
     bell-touch := ClickArea {
-        x: 54px;
-        width: root.bell-end + 18px - self.x;
+        x: root.bell-section.touch-left;
+        width: root.bell-section.touch-right - self.x;
         height: 100%;
-        enabled: root.has-bell;
-        visible: root.has-bell;
+        enabled: root.bell-section.shown;
+        visible: root.bell-section.shown;
         accessible-label: root.notification-count + " notifications, " + root.unread + " new";
         clicked => { root.toggle-notifications(); }
-    }
-
-    if root.has-bell && root.desktops-shown > 0: SectionDivider {
-        x: root.bell-end + 5px;
     }
 
     for desktop[i] in root.desktops: Rectangle {
@@ -538,7 +587,7 @@ export component TopBar inherits Window {
         y: 0px;
         width: 46px;
         height: 34px;
-        visible: i < root.desktops-shown;
+        visible: i < root.desktops-section.count;
 
         Highlight {
             width: 100%;
@@ -567,7 +616,7 @@ export component TopBar inherits Window {
         desktop-touch := ClickArea {
             x: 10px;
             width: 26px;
-            enabled: i < root.desktops-shown;
+            enabled: i < root.desktops-section.count;
             accessible-label: "Desktop " + desktop.number;
             clicked => { root.select-desktop(desktop.workspace); }
             pressed-with(button) => {
@@ -586,14 +635,10 @@ export component TopBar inherits Window {
         width: 100%;
         height: 100%;
         opacity: root.window-opacity;
-        visible: root.window-opacity > 0;
-
-        SectionDivider {
-            x: root.window-x - 20px;
-        }
+        visible: root.window-opacity > 0 && root.window-section.shown;
 
         Image {
-            x: root.window-x + 8px;
+            x: root.window-section.x;
             y: 8px;
             width: 18px;
             height: 18px;
@@ -602,9 +647,9 @@ export component TopBar inherits Window {
         }
 
         window-title := BarText {
-            x: root.title-x;
+            x: root.window-section.x + root.icon-room;
             // Shortens a new title while the plate still grows for it.
-            width: max(0px, min(root.title-width, root.plate-end - 20px - self.x));
+            width: max(0px, root.window-section.width - root.icon-room);
             height: 100%;
             text: root.focused-window;
             overflow: elide;
@@ -613,31 +658,16 @@ export component TopBar inherits Window {
         }
     }
 
-    clock-area := Rectangle {
-        x: root.middle - root.clock-reach;
-        y: 0px;
-        width: 2 * root.clock-reach;
-        height: 34px;
-
-        Plate {
-            width: 100%;
-            commands: "M 0 -2 L " + (self.width / 1px - 1) + " -2 L " + (self.width / 1px - 1) + " 19 L " + (self.width / 1px - 15) + " 33 L 14 33 L 0 19 Z";
-        }
-
-        Highlight {
-            width: 100%;
-            hovered: clock-touch.has-hover;
-            pointer: clock-touch.mouse-x;
-            open: root.open-overlay == "CALENDAR";
-            line-start: 14px;
-            line-end: self.width - 14px;
-            outline: "M 0 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px) + " 19 L " + (self.width / 1px - 14) + " 33 L 14 33 L 0 19 Z";
-        }
+    if root.clock-section.shown: SectionHighlight {
+        section: root.clock-section;
+        hovered: clock-touch.has-hover;
+        open: root.open-overlay == "CALENDAR";
+        pointer-x: clock-touch.x + clock-touch.mouse-x;
     }
 
     // These also measure their text while they are hidden.
     weekday-label := BarText {
-        x: clock-area.x + 18px;
+        x: root.clock-section.x;
         width: root.date-width;
         height: 100%;
         visible: root.has-date;
@@ -649,7 +679,7 @@ export component TopBar inherits Window {
     }
 
     date-label := BarText {
-        x: clock-area.x + clock-area.width - 18px - self.width;
+        x: root.clock-section.x + root.clock-section.width - self.width;
         width: root.date-width;
         height: 100%;
         visible: root.has-date;
@@ -668,7 +698,7 @@ export component TopBar inherits Window {
         x: root.middle + root.time-width / 2 + 3px;
     }
 
-    HorizontalLayout {
+    if root.clock-section.shown: HorizontalLayout {
         x: root.middle - self.width / 2;
         width: root.time-width;
         height: 100%;
@@ -682,7 +712,7 @@ export component TopBar inherits Window {
         }
     }
 
-    Rectangle {
+    if root.clock-section.shown: Rectangle {
         x: root.middle - self.width / 2;
         y: 31px;
         width: root.time-width;
@@ -691,84 +721,52 @@ export component TopBar inherits Window {
     }
 
     clock-touch := ClickArea {
-        x: clock-area.x;
-        width: clock-area.width;
+        x: root.clock-section.touch-left;
+        width: root.clock-section.touch-right - self.x;
         height: 100%;
+        enabled: root.clock-section.shown;
+        visible: root.clock-section.shown;
         accessible-label: "Calendar";
         clicked => { root.toggle-calendar(); }
     }
 
-    // Extends past the window so that its right stroke stays off screen.
-    if root.wide: Plate {
-        x: root.media-shown ? root.media-x - 19px
-            : root.tray-shown > 0 ? root.tray-x - 15px
-            : root.meters > 0 ? root.usage-x - 19px
-            : root.usage-right + 17px;
-        width: root.width + 8px - self.x;
-        commands: "M 0 -2 L " + (self.width / 1px - 1) + " -2 L " + (self.width / 1px - 1) + " 33 L 14 33 L 0 19 Z";
-    }
-
-    if root.media-shown: SectionHighlight {
-        first: true;
-        x: root.media-x - 19px;
-        width: root.media-right + 30px - self.x;
+    if root.media-section.shown: SectionHighlight {
+        section: root.media-section;
         hovered: media-touch.has-hover;
-        pointer: media-touch.mouse-x;
         open: root.open-overlay == "RADIO";
+        pointer-x: media-touch.x + media-touch.mouse-x;
     }
 
-    if root.meters > 0: SectionHighlight {
-        first: root.tray-shown == 0 && !root.media-shown;
-        x: root.usage-x - (self.first ? 19px : 28px);
-        width: root.usage-right + 30px - self.x;
+    if root.system-section.shown: SectionHighlight {
+        section: root.system-section;
         hovered: usage-touch.has-hover;
-        pointer: usage-touch.x + usage-touch.mouse-x - self.x;
         open: root.open-overlay == "SYSTEM";
+        pointer-x: usage-touch.x + usage-touch.mouse-x;
     }
 
-    // Extends past the window so that only its left side looks slanted.
-    if root.wide: SectionHighlight {
-        first: root.tray-shown == 0 && root.meters == 0 && !root.media-shown;
-        x: root.usage-right + (self.first ? 17px : 10px);
-        width: root.status-right + (root.activity-shown ? 22px : 20px) - self.x;
+    if root.status-section.shown: SectionHighlight {
+        section: root.status-section;
         hovered: status-touch.has-hover || volume-touch.has-hover;
-        pointer: (volume-touch.has-hover ? volume-touch.x + volume-touch.mouse-x : status-touch.x + status-touch.mouse-x) - self.x;
         open: root.open-overlay == "CONTROL CENTER";
+        pointer-x: volume-touch.has-hover ? volume-touch.x + volume-touch.mouse-x : status-touch.x + status-touch.mouse-x;
     }
 
-    if root.activity-shown: SectionHighlight {
-        x: root.status-right + 2px;
-        width: root.width + 20px - self.x;
+    if root.activity-section.shown: SectionHighlight {
+        section: root.activity-section;
         hovered: activity-touch.has-hover;
-        pointer: activity-touch.x + activity-touch.mouse-x - self.x;
         open: root.open-overlay == "ACTIVITY";
+        pointer-x: activity-touch.x + activity-touch.mouse-x;
     }
 
-    if root.activity-shown: SectionDivider {
-        x: root.status-right - 2px;
-    }
-
-    if root.meters > 0 && (root.tray-shown > 0 || root.media-shown): SectionDivider {
-        x: root.usage-x - 32px;
-    }
-
-    if root.meters > 0 || root.tray-shown > 0 || root.media-shown: SectionDivider {
-        x: root.usage-right + 6px;
-    }
-
-    if root.media-shown && root.tray-shown > 0: SectionDivider {
-        x: root.media-right + 6px;
-    }
-
-    if root.media-shown: Visualizer {
-        x: root.media-x;
+    if root.media-section.shown: Visualizer {
+        x: root.media-section.x;
         y: 0px;
         levels: root.media-levels;
         active: root.media-playing;
     }
 
-    if root.media-shown && root.media-levels.length == 0: Icon {
-        x: root.media-x + 12px;
+    if root.media-section.shown && root.media-levels.length == 0: Icon {
+        x: root.media-section.x + 12px;
         y: 10px;
         commands: Icons.note;
         stroke: root.media-playing ? Theme.cyan : Theme.text-muted;
@@ -776,10 +774,10 @@ export component TopBar inherits Window {
 
     // Also measures the text while it is hidden.
     media-label := BarText {
-        x: root.media-x + 47px;
-        width: root.media-text-width;
+        x: root.media-section.x + 47px;
+        width: max(0px, root.media-section.width - 127px);
         height: 34px;
-        visible: root.media-shown;
+        visible: root.media-section.shown;
         text: root.media-title + (root.media-artist != "" ? "  /  " + root.media-artist : "");
         overflow: elide;
         color: root.media-playing ? Theme.text : Theme.text-muted;
@@ -787,17 +785,18 @@ export component TopBar inherits Window {
     }
 
     media-touch := ClickArea {
-        x: root.media-x - 19px;
-        width: root.media-right - 76px - self.x;
+        x: root.media-section.touch-left;
+        // Up to the buttons.
+        width: root.media-section.x + root.media-section.width - 76px - self.x;
         height: 100%;
-        enabled: root.media-shown;
-        visible: root.media-shown;
+        enabled: root.media-section.shown;
+        visible: root.media-section.shown;
         accessible-label: "Radio";
         clicked => { root.toggle-radio(); }
     }
 
-    if root.media-shown: HorizontalLayout {
-        x: root.media-right - 72px;
+    if root.media-section.shown: HorizontalLayout {
+        x: root.media-section.x + root.media-section.width - 72px;
         y: 0px;
         width: 72px;
         height: 34px;
@@ -828,11 +827,11 @@ export component TopBar inherits Window {
     for item[i] in root.tray: Rectangle {
         private property <length> middle: self.x + self.width / 2;
 
-        x: root.tray-x + i * 26px;
+        x: root.tray-section.x + i * 26px;
         y: 0px;
         width: 26px;
         height: 34px;
-        visible: i < root.tray-icons;
+        visible: root.tray-section.shown && i < root.tray-icons;
 
         if item.has-icon: Image {
             x: (parent.width - self.width) / 2;
@@ -874,8 +873,8 @@ export component TopBar inherits Window {
         }
     }
 
-    if root.tray-shown > root.tray-icons: BarText {
-        x: root.tray-x + root.tray-icons * 26px;
+    if root.tray-section.shown && root.tray-section.count > root.tray-icons: BarText {
+        x: root.tray-section.x + root.tray-icons * 26px;
         width: 26px;
         height: 100%;
         text: "+" + (root.tray.length - root.tray-icons);
@@ -885,7 +884,7 @@ export component TopBar inherits Window {
     }
 
     if root.meters > 0 && root.battery-slot != 0: Meter {
-        x: root.usage-x;
+        x: root.system-section.x;
         y: 0px;
         label: "CPU";
         reading: root.cpu-reading;
@@ -893,7 +892,7 @@ export component TopBar inherits Window {
     }
 
     if root.meters > 1 && root.battery-slot != 1: Meter {
-        x: root.usage-x + 88px;
+        x: root.system-section.x + 88px;
         y: 0px;
         label: "RAM";
         reading: root.memory-reading;
@@ -901,7 +900,7 @@ export component TopBar inherits Window {
     }
 
     if root.battery-slot >= 0: Meter {
-        x: root.usage-x + root.battery-slot * 88px;
+        x: root.system-section.x + root.battery-slot * 88px;
         y: 0px;
         label: "BAT";
         reading: root.battery-reading;
@@ -911,7 +910,7 @@ export component TopBar inherits Window {
     }
 
     for gpu[i] in root.gpus: Meter {
-        x: root.usage-x + (i + root.first-gpu) * 88px;
+        x: root.system-section.x + (i + root.first-gpu) * 88px;
         y: 0px;
         visible: i + root.first-gpu < root.meters;
         label: gpu.label;
@@ -920,16 +919,17 @@ export component TopBar inherits Window {
     }
 
     usage-touch := ClickArea {
-        x: root.usage-x - 19px;
-        width: root.usage-right + 19px - self.x;
+        x: root.system-section.touch-left;
+        width: root.system-section.touch-right - self.x;
         height: 100%;
-        enabled: root.meters > 0;
+        enabled: root.system-section.shown;
+        visible: root.system-section.shown;
         accessible-label: "System";
         clicked => { root.toggle-system(); }
     }
 
-    if root.wide: HorizontalLayout {
-        x: root.status-right - 199px;
+    if root.status-section.shown: HorizontalLayout {
+        x: root.status-section.x;
         y: 0px;
         width: 196px;
         height: 34px;
@@ -967,10 +967,11 @@ export component TopBar inherits Window {
     }
 
     status-touch := ClickArea {
-        x: root.width - root.usage-margin;
-        width: root.status-right - self.x;
+        x: root.status-section.touch-left;
+        width: root.status-section.touch-right - self.x;
         height: 100%;
-        enabled: root.wide;
+        enabled: root.status-section.shown;
+        visible: root.status-section.shown;
         accessible-label: "Control center";
         clicked => { root.toggle-control-center(); }
     }
@@ -979,10 +980,11 @@ export component TopBar inherits Window {
         // Touchpads send many small steps, so collect them into whole ones.
         private property <length> scrolled;
 
-        x: root.status-right - 62px;
-        width: 62px;
+        x: root.status-section.x + 137px;
+        width: root.status-section.touch-right - self.x;
         height: 100%;
-        enabled: root.wide;
+        enabled: root.status-section.shown;
+        visible: root.status-section.shown;
         accessible-label: "Volume";
         clicked => { root.toggle-control-center(); }
         scroll-event(event) => {
@@ -999,15 +1001,15 @@ export component TopBar inherits Window {
         // How many are shown in front of it.
         private property <int> slot: (i > 0 && root.microphone-used ? 1 : 0) + (i > 1 && root.camera-used ? 1 : 0);
 
-        x: root.status-right + 34px + self.slot * 24px;
+        x: root.activity-section.x + self.slot * 24px;
         y: 10px;
-        visible: root.activity-shown && (i == 0 ? root.microphone-used : i == 1 ? root.camera-used : root.screen-used);
+        visible: root.activity-section.shown && (i == 0 ? root.microphone-used : i == 1 ? root.camera-used : root.screen-used);
         commands: symbol;
         stroke: Theme.red;
     }
 
-    if root.activity-shown && root.update-count > 0: Icon {
-        x: root.status-right + 34px + root.recordings * 24px;
+    if root.activity-section.shown && root.update-count > 0: Icon {
+        x: root.activity-section.x + root.recordings * 24px;
         y: 10px;
         commands: Icons.update;
         stroke: Theme.cyan;
@@ -1015,20 +1017,20 @@ export component TopBar inherits Window {
 
     // Also measures the text while it is hidden.
     update-label := BarText {
-        x: root.status-right + 54px + root.recordings * 24px;
+        x: root.activity-section.x + 20px + root.recordings * 24px;
         height: 34px;
-        visible: root.activity-shown && root.update-count > 0;
+        visible: root.activity-section.shown && root.update-count > 0;
         text: root.update-count;
         color: Theme.text;
         font-size: 15px;
     }
 
     activity-touch := ClickArea {
-        x: root.status-right;
-        width: root.width - self.x;
+        x: root.activity-section.touch-left;
+        width: root.activity-section.touch-right - self.x;
         height: 100%;
-        enabled: root.activity-shown;
-        visible: root.activity-shown;
+        enabled: root.activity-section.shown;
+        visible: root.activity-section.shown;
         accessible-label: "Activity";
         clicked => { root.toggle-activity(); }
     }

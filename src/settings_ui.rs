@@ -2,12 +2,12 @@
 
 use std::{collections::HashMap, path::Path};
 
-use slint::{Color, ModelRc};
-use toml_edit::{Array, Item, value};
+use slint::{Color, ModelRc, SharedString};
+use toml_edit::{Array, Item, Table, value};
 
 use crate::{
-    SchemeTile, SettingsPage, SettingsWindow, TemplateRow,
-    config::{self, Colors, Config, Mode, Settings, Transition},
+    BarRow, SchemeTile, SettingsPage, SettingsWindow, TemplateRow,
+    config::{self, Colors, Config, Element, Mode, Settings, Transition},
     launcher::Key,
     models,
     palette::Rgb,
@@ -33,10 +33,27 @@ const PAGES: [Page; 5] = [
         settings: &["Image", "Folder", "Glitch animation", "Length", "Random"],
     },
     Page {
+        title: "Bar",
+        details: "Layout, buttons, screens",
+        settings: &[
+            "App menu",
+            "Notifications",
+            "Desktops",
+            "Focused window",
+            "Clock",
+            "Media controls",
+            "Tray",
+            "System usage",
+            "Control center",
+            "Activity",
+            "Screens",
+        ],
+    },
+    Page {
         title: "Colors",
         details: "Dark mode, scheme, contrast",
         settings: &[
-            "Bar colors",
+            "Colors of the bar",
             "Dark mode",
             "Light mode",
             "Contrast",
@@ -57,11 +74,6 @@ const PAGES: [Page; 5] = [
             "Dgop",
             "My templates",
         ],
-    },
-    Page {
-        title: "Notifications",
-        details: "Do not disturb",
-        settings: &["Do not disturb"],
     },
     Page {
         title: "Config",
@@ -103,7 +115,12 @@ pub(crate) enum SettingsEvent {
     Scheme(usize),
     Template(usize),
     Glitch(bool),
-    DoNotDisturb(bool),
+    /// Which bars to change: 0 for all, or a monitor.
+    Screen(usize),
+    /// Contain the position in `Element::ALL`.
+    ToggleElement(usize),
+    /// The second value is whether to move it to the right.
+    MoveElement(usize, bool),
     /// Contains the position among all pages.
     Page(usize),
     /// Returns to `deploy.cfg`.
@@ -119,6 +136,10 @@ pub(crate) struct SettingsView {
     query: String,
     /// Why no file or folder could be chosen.
     dialog_problem: String,
+    /// The names of the connected ones.
+    monitors: Vec<String>,
+    /// The position of the one whose bar is changed.
+    screen: Option<usize>,
     previews: HashMap<&'static str, Preview>,
     /// Why the colors could not be changed.
     problem: String,
@@ -168,6 +189,64 @@ impl SettingsView {
 
     pub(crate) fn update_preview(&mut self, scheme: &'static str, preview: Preview) {
         self.previews.insert(scheme, preview);
+    }
+
+    pub(crate) fn set_monitors(&mut self, monitors: Vec<String>) {
+        if self.monitors != monitors {
+            // The positions have changed.
+            self.screen = None;
+            self.monitors = monitors;
+        }
+    }
+
+    fn monitor(&self) -> Option<&str> {
+        self.monitors.get(self.screen?).map(String::as_str)
+    }
+
+    fn bar_rows(&self, bar: &config::Bar) -> Vec<BarRow> {
+        let bar = bar.completed();
+        let monitor = self.monitor();
+        let groups = [
+            ("LEFT", &bar.left),
+            ("CENTER", &bar.center),
+            ("RIGHT", &bar.right),
+        ];
+        let mut rows = Vec::new();
+        for (group, (heading, elements)) in groups.into_iter().enumerate() {
+            for (position, element) in elements.iter().enumerate() {
+                let is_off = bar.hidden.contains(element);
+                let special: Vec<&str> = bar
+                    .monitors
+                    .iter()
+                    .filter(|(_, monitor)| monitor.hidden.contains(element))
+                    .map(|(name, _)| name.as_str())
+                    .collect();
+                let (title, details) = describe(*element);
+                let details = match monitor {
+                    Some(_) if is_off => "Off on all screens".into(),
+                    None if !is_off && !special.is_empty() => {
+                        format!("Off on {}", special.join(", "))
+                    }
+                    _ => details.to_owned(),
+                };
+                let is_last = group == 2 && position + 1 == elements.len();
+                rows.push(BarRow {
+                    element: Element::ALL
+                        .iter()
+                        .position(|known| known == element)
+                        .unwrap_or_default() as i32,
+                    heading: if position == 0 { heading } else { "" }.into(),
+                    name: title.into(),
+                    details: details.into(),
+                    active: !bar.is_hidden(*element, monitor.unwrap_or_default()),
+                    available: monitor.is_none() || !is_off,
+                    // The order is the same everywhere.
+                    can_move_left: monitor.is_none() && (group > 0 || position > 0),
+                    can_move_right: monitor.is_none() && !is_last,
+                });
+            }
+        }
+        rows
     }
 
     pub(crate) fn set_problem(&mut self, problem: String) {
@@ -228,8 +307,29 @@ impl SettingsView {
                 };
                 (&["wallpaper", "transition"], value(transition.name()))
             }
-            SettingsEvent::DoNotDisturb(is_on) => {
-                (&["notifications", "do-not-disturb"], value(is_on))
+            SettingsEvent::Screen(index) => {
+                self.screen = index.checked_sub(1);
+                return Vec::new();
+            }
+            SettingsEvent::ToggleElement(index) => {
+                let Some(element) = Element::ALL.get(index) else {
+                    return Vec::new();
+                };
+                let mut bar = settings.bar.completed();
+                let Some(monitor) = self.monitor() else {
+                    bar.toggle(*element, None);
+                    return save_bar(&bar);
+                };
+                bar.toggle(*element, Some(monitor));
+                (&["bar", "monitors"], save_monitors(&bar))
+            }
+            SettingsEvent::MoveElement(index, forward) => {
+                let Some(element) = Element::ALL.get(index) else {
+                    return Vec::new();
+                };
+                let mut bar = settings.bar.completed();
+                bar.shift(*element, forward);
+                return save_bar(&bar);
             }
             SettingsEvent::Page(page) => {
                 if page < PAGES.len() {
@@ -240,6 +340,7 @@ impl SettingsView {
             SettingsEvent::Reset => {
                 // The wallpaper itself stays, because it is not changed here.
                 return vec![
+                    (&["bar"], None),
                     (&["theme"], None),
                     (&["notifications"], None),
                     (&["wallpaper", "folder"], None),
@@ -326,7 +427,14 @@ impl SettingsView {
             .values()
             .filter(|image| !image.is_empty());
         window.set_special_monitors(special.count() as i32);
-        window.set_do_not_disturb(settings.notifications.do_not_disturb);
+        let screens: Vec<SharedString> = std::iter::once("ALL")
+            .chain(self.monitors.iter().map(String::as_str))
+            .map(SharedString::from)
+            .collect();
+        window.set_screens(models::update(window.get_screens(), screens));
+        window.set_screen(self.screen.map_or(0, |screen| screen as i32 + 1));
+        let rows = self.bar_rows(&settings.bar);
+        window.set_bar_rows(models::update(window.get_bar_rows(), rows));
         let ([deployed, changed], has_deployed) = config.paths();
         window.set_deployed_path(config::shorten(&deployed).into());
         window.set_has_deployed(has_deployed);
@@ -342,6 +450,48 @@ fn contrast_text(contrast: f64) -> String {
     } else {
         format!("{contrast:+.1}")
     }
+}
+
+fn describe(element: Element) -> (&'static str, &'static str) {
+    match element {
+        Element::Apps => ("App menu", "Opens the launcher"),
+        Element::Notifications => ("Notifications", "The bell and how many there are"),
+        Element::Desktops => ("Desktops", "Switches between them"),
+        Element::Window => ("Focused window", "Its icon and title"),
+        Element::Clock => ("Clock", "With the date, opens the calendar"),
+        Element::Media => ("Media controls", "While something is playing"),
+        Element::Tray => ("Tray", "The icons of applications"),
+        Element::System => ("System usage", "Processor, memory, graphics, battery"),
+        Element::ControlCenter => ("Control center", "Network, Bluetooth and volume"),
+        Element::Activity => ("Activity", "Recordings and updates"),
+    }
+}
+
+fn names(elements: &[Element]) -> Item {
+    let names: Array = elements.iter().map(|element| element.name()).collect();
+    value(names)
+}
+
+/// All of them together, because an element can be new in its group.
+fn save_bar(bar: &config::Bar) -> Changes {
+    vec![
+        (&["bar", "left"], Some(names(&bar.left))),
+        (&["bar", "center"], Some(names(&bar.center))),
+        (&["bar", "right"], Some(names(&bar.right))),
+        (&["bar", "hidden"], Some(names(&bar.hidden))),
+    ]
+}
+
+/// Also contains monitors without anything, which would otherwise keep what `deploy.cfg` hides.
+fn save_monitors(bar: &config::Bar) -> Item {
+    let mut monitors = Table::new();
+    monitors.set_implicit(true);
+    for (name, monitor) in &bar.monitors {
+        let mut table = Table::new();
+        table.insert("hidden", names(&monitor.hidden));
+        monitors.insert(name, Item::Table(table));
+    }
+    Item::Table(monitors)
 }
 
 fn color(rgb: Rgb) -> Color {
@@ -415,17 +565,17 @@ mod tests {
         view.search(&Key::Text(" ".into()));
         assert!(!view.end_search());
         view.search(&Key::Text("MODE".into()));
-        assert_eq!(view.matches(), [(1, "Dark mode, Light mode".into())]);
-        assert_eq!(view.page, 1);
+        assert_eq!(view.matches(), [(2, "Dark mode, Light mode".into())]);
+        assert_eq!(view.page, 2);
         view.search(&Key::Text("x".into()));
         assert!(pages(&view).is_empty());
         // The page stays if there is nothing.
-        assert_eq!(view.page, 1);
-        view.search(&Key::Move(1));
-        assert_eq!(view.page, 1);
-        assert!(view.end_search());
+        assert_eq!(view.page, 2);
         view.search(&Key::Move(1));
         assert_eq!(view.page, 2);
+        assert!(view.end_search());
+        view.search(&Key::Move(1));
+        assert_eq!(view.page, 3);
         view.search(&Key::Last);
         view.search(&Key::Move(1));
         assert_eq!(view.page, 4);
@@ -433,6 +583,70 @@ mod tests {
         view.search(&Key::Text("wall".into()));
         view.search(&Key::Launch);
         assert_eq!((view.page, view.query.as_str()), (0, ""));
+    }
+
+    #[test]
+    fn elements_can_be_hidden_on_one_screen() {
+        let mut view = SettingsView::default();
+        view.set_monitors(vec!["DP-1".into(), "DP-2".into()]);
+        let mut settings = Settings::default();
+        settings.bar.toggle(Element::Clock, None);
+        let row = |view: &SettingsView, settings: &Settings, name: &str| {
+            let rows = view.bar_rows(&settings.bar);
+            rows.into_iter().find(|row| row.name == name)
+        };
+        let apps = row(&view, &settings, "App menu").unwrap();
+        assert!(apps.active && !apps.can_move_left && apps.can_move_right);
+        assert_eq!(apps.heading, "LEFT");
+
+        view.handle(SettingsEvent::Screen(2), &settings);
+        let changes = view.handle(SettingsEvent::ToggleElement(0), &settings);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].0, ["bar", "monitors"]);
+        let monitors = changes[0].1.as_ref().unwrap();
+        assert_eq!(monitors["DP-2"]["hidden"].to_string(), "[\"apps\"]");
+        settings.bar.toggle(Element::Apps, Some("DP-2"));
+        let apps = row(&view, &settings, "App menu").unwrap();
+        assert!(!apps.active && apps.available && !apps.can_move_right);
+        // Cannot be shown on one screen only.
+        assert!(!row(&view, &settings, "Clock").unwrap().available);
+
+        view.handle(SettingsEvent::Screen(0), &settings);
+        let apps = row(&view, &settings, "App menu").unwrap();
+        assert!(apps.active && apps.details == "Off on DP-2");
+        // Another monitor is not mixed up with the chosen one.
+        view.handle(SettingsEvent::Screen(2), &settings);
+        view.set_monitors(vec!["DP-1".into()]);
+        assert_eq!(view.monitor(), None);
+    }
+
+    #[test]
+    fn bar_changes_survive_the_file() -> std::io::Result<()> {
+        let name = format!("rillway-settings-bar-{}", std::process::id());
+        let directory = std::env::temp_dir().join(name);
+        let mut config = Config::load(directory.clone());
+        let mut view = SettingsView::default();
+        view.set_monitors(vec!["DP-1".into(), "HDMI-A-3".into()]);
+        for event in [
+            SettingsEvent::MoveElement(3, true),
+            SettingsEvent::ToggleElement(4),
+            SettingsEvent::Screen(2),
+            SettingsEvent::ToggleElement(0),
+            SettingsEvent::ToggleElement(6),
+            SettingsEvent::ToggleElement(6),
+            // Keeps what was chosen for the screen.
+            SettingsEvent::Screen(0),
+            SettingsEvent::ToggleElement(4),
+        ] {
+            let changes = view.handle(event, config.settings());
+            config.change(&changes)?;
+        }
+        let bar = Config::load(directory.clone()).settings().bar.clone();
+        std::fs::remove_dir_all(directory)?;
+        assert_eq!(bar.center, [Element::Window, Element::Clock]);
+        assert_eq!(bar.hidden, []);
+        assert_eq!(bar.monitors["HDMI-A-3"].hidden, [Element::Apps]);
+        Ok(())
     }
 
     #[test]

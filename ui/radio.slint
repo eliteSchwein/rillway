@@ -253,6 +253,8 @@ component StationRow inherits Rectangle {
 
 // Shows what is playing, and all media players as stations. Its height is set by the panel.
 export component RadioWindow inherits Window {
+    // Cuts the corner on the right, for the left side of the screen.
+    in property <bool> mirrored;
     in property <[Station]> stations;
     // The one that is shown and controlled.
     in property <Station> station;
@@ -302,6 +304,7 @@ export component RadioWindow inherits Window {
             width: 100%;
             height: 100%;
             cut: 16px;
+            mirrored: root.mirrored;
             popup-title: "RADIO";
 
             Dial {

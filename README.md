@@ -99,6 +99,10 @@ The settings choose the scheme, dark or light, the contrast, and which applicati
 
 The templates in `matugen/` come from DankMaterialShell and have their own license, see `matugen/LICENSE`.
 
+## Bar
+
+The page `Bar` in the settings hides elements, and moves them within the left, center and right group. With a monitor chosen at the top, elements are only hidden there; the order is the same on all of them. Windows open below their element, and new notifications appear on the side of the bell. If a monitor is too narrow, the bar leaves out what is less important. Everything that opens a window also works with the commands below while its element is hidden.
+
 ## Settings
 
 Click `SETTINGS` in the control center or run `rillway settings`. It is a normal window with the app ID `rillway-settings` that floats, can be moved at its title and resized, and closes with Escape. `CHANGE` and `BROWSE` open the file dialog of the system through the desktop portal (`xdg-desktop-portal` with a backend such as `xdg-desktop-portal-gtk` or `-kde`). Type to search, or use the arrow keys to switch between the pages. `RESET` on the page `Config` returns everything except for the wallpaper to `deploy.cfg`.

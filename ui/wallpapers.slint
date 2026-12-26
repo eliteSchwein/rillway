@@ -111,6 +111,8 @@ component Tile inherits Rectangle {
 
 // Shows the images of a folder. The panel handles the keyboard.
 export component WallpaperPicker inherits Window {
+    // Cuts the corner on the right, for the left side of the screen.
+    in property <bool> mirrored;
     // Only the visible ones, four in a row.
     in property <[WallpaperTile]> tiles;
     in property <string> selected-name;
@@ -144,6 +146,7 @@ export component WallpaperPicker inherits Window {
             width: 100%;
             height: 100%;
             cut: 16px;
+            mirrored: root.mirrored;
             popup-title: "WALLPAPERS";
 
             SlantedTabs {

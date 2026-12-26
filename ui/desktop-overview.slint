@@ -104,6 +104,8 @@ component DesktopRow inherits Rectangle {
 
 // Shows all desktops, one in each row. The panel sets the sizes, which depend on the monitors.
 export component DesktopOverview inherits Window {
+    // Cuts the corner on the right, for the left side of the screen.
+    in property <bool> mirrored: true;
     in property <string> overview-title;
     in property <[OverviewDesktop]> desktops;
     in property <length> row-height;
@@ -132,7 +134,7 @@ export component DesktopOverview inherits Window {
             width: 100%;
             height: 100%;
             cut: 12px;
-            mirrored: true;
+            mirrored: root.mirrored;
             popup-title: root.overview-title;
 
             // The monitors are the same in every row.

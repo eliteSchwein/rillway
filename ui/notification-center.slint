@@ -348,6 +348,8 @@ export component NotificationCard inherits Rectangle {
 
 // Lists the notifications, newest first. Its height is set by the panel.
 export component NotificationCenter inherits Window {
+    // Cuts the corner on the right, for the left side of the screen.
+    in property <bool> mirrored: true;
     in property <[NotificationRow]> notifications;
     in property <int> new-count;
     in property <bool> do-not-disturb;
@@ -375,7 +377,7 @@ export component NotificationCenter inherits Window {
             width: 100%;
             height: 100%;
             cut: 16px;
-            mirrored: true;
+            mirrored: root.mirrored;
             popup-title: "NOTIFICATIONS";
 
             number := BarText {

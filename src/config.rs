@@ -21,6 +21,7 @@ const HEADER: &str = "# Written by Rillway. These settings take precedence over 
 pub(crate) struct Settings {
     pub(crate) wallpaper: Wallpaper,
     pub(crate) theme: Theme,
+    pub(crate) bar: Bar,
     pub(crate) notifications: Notifications,
 }
 
@@ -131,6 +132,156 @@ impl Colors {
         match self {
             Self::Cyberpunk => "cyberpunk",
             Self::Wallpaper => "wallpaper",
+        }
+    }
+}
+
+/// A part of the bar.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Element {
+    Apps,
+    Notifications,
+    Desktops,
+    Window,
+    Clock,
+    Media,
+    Tray,
+    System,
+    ControlCenter,
+    Activity,
+}
+
+impl Element {
+    pub(crate) const ALL: [Self; 10] = [
+        Self::Apps,
+        Self::Notifications,
+        Self::Desktops,
+        Self::Window,
+        Self::Clock,
+        Self::Media,
+        Self::Tray,
+        Self::System,
+        Self::ControlCenter,
+        Self::Activity,
+    ];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Apps => "apps",
+            Self::Notifications => "notifications",
+            Self::Desktops => "desktops",
+            Self::Window => "window",
+            Self::Clock => "clock",
+            Self::Media => "media",
+            Self::Tray => "tray",
+            Self::System => "system",
+            Self::ControlCenter => "control-center",
+            Self::Activity => "activity",
+        }
+    }
+}
+
+/// What the bars contain, from left to right.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, rename_all = "kebab-case")]
+pub(crate) struct Bar {
+    pub(crate) left: Vec<Element>,
+    pub(crate) center: Vec<Element>,
+    pub(crate) right: Vec<Element>,
+    /// On all monitors.
+    pub(crate) hidden: Vec<Element>,
+    /// By the name of their connector.
+    pub(crate) monitors: BTreeMap<String, BarMonitor>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "kebab-case")]
+pub(crate) struct BarMonitor {
+    /// In addition to those that are hidden everywhere.
+    pub(crate) hidden: Vec<Element>,
+}
+
+impl Default for Bar {
+    fn default() -> Self {
+        let [left, center, right] = [0..4, 4..5, 5..10].map(|range| Element::ALL[range].to_vec());
+        Self {
+            left,
+            center,
+            right,
+            hidden: Vec::new(),
+            monitors: BTreeMap::new(),
+        }
+    }
+}
+
+impl Bar {
+    fn groups(&mut self) -> [&mut Vec<Element>; 3] {
+        [&mut self.left, &mut self.center, &mut self.right]
+    }
+
+    /// Contains every element exactly once. Those that are in no group are hidden in their
+    /// usual one.
+    pub(crate) fn completed(&self) -> Self {
+        let mut bar = self.clone();
+        let mut known = Vec::new();
+        for group in bar.groups() {
+            group.retain(|element| {
+                let is_new = !known.contains(element);
+                known.push(*element);
+                is_new
+            });
+        }
+        let mut usual = Self::default();
+        for (group, usual) in bar.groups().into_iter().zip(usual.groups()) {
+            group.extend(usual.iter().filter(|element| !known.contains(element)));
+        }
+        for element in Element::ALL {
+            if !known.contains(&element) && !bar.hidden.contains(&element) {
+                bar.hidden.push(element);
+            }
+        }
+        bar
+    }
+
+    pub(crate) fn is_hidden(&self, element: Element, monitor: &str) -> bool {
+        let special = self.monitors.get(monitor);
+        self.hidden.contains(&element)
+            || special.is_some_and(|monitor| monitor.hidden.contains(&element))
+    }
+
+    /// Shows or hides something on one monitor, or on all of them.
+    pub(crate) fn toggle(&mut self, element: Element, monitor: Option<&str>) {
+        let hidden = match monitor {
+            Some(monitor) => &mut self.monitors.entry(monitor.into()).or_default().hidden,
+            None => &mut self.hidden,
+        };
+        if hidden.contains(&element) {
+            hidden.retain(|known| *known != element);
+        } else {
+            hidden.push(element);
+        }
+    }
+
+    /// Moves something by one position, or into the next group at the end of its own.
+    pub(crate) fn shift(&mut self, element: Element, forward: bool) {
+        let groups = self.groups();
+        let place = groups.iter().enumerate().find_map(|(index, group)| {
+            Some((index, group.iter().position(|known| *known == element)?))
+        });
+        let Some((group, position)) = place else {
+            return;
+        };
+        if forward && position + 1 < groups[group].len() {
+            groups[group].swap(position, position + 1);
+        } else if !forward && position > 0 {
+            groups[group].swap(position, position - 1);
+        } else if forward && group + 1 < groups.len() {
+            groups[group].remove(position);
+            groups[group + 1].insert(0, element);
+        } else if !forward && group > 0 {
+            groups[group].remove(position);
+            groups[group - 1].push(element);
         }
     }
 }
@@ -471,6 +622,48 @@ mod tests {
         assert_eq!(wallpaper.image, "/c.png");
         assert_eq!(wallpaper.monitors.len(), 1);
         assert_eq!(wallpaper.monitors["A"], "");
+        Ok(())
+    }
+
+    #[test]
+    fn elements_move_through_the_groups() {
+        let mut bar = Bar::default();
+        bar.shift(Element::Apps, false);
+        assert_eq!(bar, Bar::default());
+        bar.shift(Element::Window, true);
+        assert_eq!(bar.center, [Element::Window, Element::Clock]);
+        bar.shift(Element::Window, true);
+        assert_eq!(bar.center, [Element::Clock, Element::Window]);
+        bar.shift(Element::Window, true);
+        assert_eq!(bar.right[..2], [Element::Window, Element::Media]);
+        for _ in 0..3 {
+            bar.shift(Element::Window, false);
+        }
+        assert_eq!(bar, Bar::default());
+    }
+
+    #[test]
+    fn missing_elements_are_hidden_and_others_only_shown_once() {
+        let bar = Bar {
+            left: vec![Element::Clock, Element::Apps, Element::Clock],
+            center: vec![Element::Apps],
+            right: Vec::new(),
+            ..Bar::default()
+        };
+        let bar = bar.completed();
+        assert_eq!(bar.left[..2], [Element::Clock, Element::Apps]);
+        assert_eq!(bar.center, []);
+        assert_eq!(bar.hidden.len(), 8);
+        assert_eq!(bar.left.len() + bar.right.len(), 10);
+        assert_eq!(bar.completed(), bar);
+    }
+
+    #[test]
+    fn element_names_are_the_ones_of_the_file() -> Result<(), toml::de::Error> {
+        for element in Element::ALL {
+            let bar: Bar = toml::from_str(&format!("left = [{:?}]", element.name()))?;
+            assert_eq!(bar.left, [element]);
+        }
         Ok(())
     }
 
