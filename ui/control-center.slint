@@ -397,7 +397,7 @@ component ListRow inherits Rectangle {
 }
 
 // A part of the strip at the bottom. Neighbours share their slanted edge, and the ends are cut
-// like the corner of the window next to them.
+// in parallel to the corner of the window.
 component PowerButton inherits Rectangle {
     in property <bool> first;
     in property <bool> last;
@@ -411,8 +411,8 @@ component PowerButton inherits Rectangle {
     private property <color> tint: root.armed || root.hovered ? Theme.ink : Theme.text;
     private property <float> w: self.width / 1px - 1;
     private property <string> left-edge: root.first ? " L 12 41 L 0 29 Z" : " L 0 41 Z";
-    private property <string> right-edge: root.last ? " L " + root.w + " 29 L " + (root.w - 12) + " 41" : " L " + (root.w - 10) + " 41";
-    private property <string> outline: "M " + (root.first ? 0 : 10) + " 0 L " + root.w + " 0" + root.right-edge + root.left-edge;
+    private property <string> right-edge: root.last ? " L " + root.w + " 12 L " + root.w + " 41" : " L " + (root.w - 10) + " 41";
+    private property <string> outline: "M " + (root.first ? 0 : 10) + " 0 L " + (root.last ? root.w - 12 : root.w) + " 0" + root.right-edge + root.left-edge;
     // The middle of the visible shape, because only one side of the ends is slanted.
     private property <length> middle: root.width / 2 + (root.first ? -2.5px : root.last ? 2.5px : 0px);
 
