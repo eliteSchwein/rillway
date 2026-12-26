@@ -1,4 +1,4 @@
-import { BarText, Theme } from "common.slint";
+import { BarText, ClockText, Theme } from "common.slint";
 import { Levels, Speed, SystemProgram, SystemState } from "system.slint";
 
 // Slanted cells that light up from the left.
@@ -277,9 +277,22 @@ component Divider inherits Rectangle {
     }
 }
 
-// The time in dark letters on red. It is disturbed for a moment whenever the minute changes.
+component ClockDigits inherits HorizontalLayout {
+    in property <string> hours;
+    in property <string> minutes;
+    in property <color> tint;
+
+    for part in [root.hours, ":", root.minutes]: ClockText {
+        text: part;
+        tint: root.tint;
+        size: 64px;
+    }
+}
+
+// The time in dark digits on red. It is disturbed for a moment whenever the minute changes.
 component Clock inherits Rectangle {
-    in property <string> text;
+    in property <string> hours;
+    in property <string> minutes;
     in property <string> seconds;
 
     // Counts down while it is disturbed.
@@ -289,7 +302,7 @@ component Clock inherits Rectangle {
     width: time.preferred-width + small.preferred-width + 62px;
     clip: true;
 
-    changed text => { root.disturbance = 9; }
+    changed minutes => { root.disturbance = 9; }
 
     Timer {
         interval: 50ms;
@@ -306,31 +319,35 @@ component Clock inherits Rectangle {
         fill: Theme.red;
     }
 
-    if root.disturbance > 0: BarText {
+    if root.disturbance > 0: ClockDigits {
         x: 16px - root.offset;
+        y: 0px;
+        width: self.preferred-width;
         height: 100%;
-        text: root.text;
-        color: Theme.cyan;
-        font-size: 64px;
+        hours: root.hours;
+        minutes: root.minutes;
+        tint: Theme.cyan;
     }
 
-    time := BarText {
+    time := ClockDigits {
         x: 16px + root.offset;
         y: 0px;
+        width: self.preferred-width;
         height: 100%;
-        text: root.text;
-        color: Theme.ink;
-        font-size: 64px;
+        hours: root.hours;
+        minutes: root.minutes;
+        tint: Theme.ink;
     }
 
-    small := BarText {
+    small := ClockText {
         x: 16px + time.preferred-width + 8px;
         // On the same line as the large digits.
-        y: 11px;
+        y: 12px;
+        width: self.preferred-width;
         height: 100%;
         text: root.seconds;
-        color: Theme.ink;
-        font-size: 30px;
+        tint: Theme.ink;
+        size: 30px;
     }
 
     // Strips that are torn out of the picture.
@@ -347,6 +364,7 @@ component Clock inherits Rectangle {
 // on big screens, so that it is always at least about 1000 pixels wide.
 export component DashboardWindow inherits Window {
     in property <string> hours;
+    in property <string> minutes;
     in property <string> seconds;
     in property <string> weekday;
     in property <string> date;
@@ -387,7 +405,8 @@ export component DashboardWindow inherits Window {
         spacing: 16px;
 
         Clock {
-            text: root.hours;
+            hours: root.hours;
+            minutes: root.minutes;
             seconds: root.seconds;
         }
 

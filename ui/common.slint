@@ -13,12 +13,43 @@ export global Theme {
     in-out property <color> surface: #16080a;
     in-out property <color> ink: #0b0405;
     out property <duration> hover-time: 180ms;
+    // Whether the font for clocks is installed.
+    in-out property <bool> lcd-clocks;
 }
 
 export component BarText inherits Text {
     font-family: "Rillway Tech";
     font-weight: 700;
     vertical-alignment: center;
+}
+
+// A part of the time, such as `12` or `:`, in the font of digital clocks if there is one.
+export component ClockText inherits Rectangle {
+    in property <string> text;
+    in property <color> tint;
+    in property <length> size;
+
+    private property <length> font-size: Theme.lcd-clocks ? root.size * 1.05 : root.size;
+
+    preferred-width: label.preferred-width;
+    min-width: label.preferred-width;
+    horizontal-stretch: 0;
+
+    label := Text {
+        x: (parent.width - self.width) / 2;
+        // The font of the digital clocks claims to be higher than it is, and would be too low.
+        y: Theme.lcd-clocks ? root.font-size * -0.127 : 0px;
+        width: self.preferred-width;
+        height: 100%;
+        text: root.text;
+        color: root.tint;
+        // The digits of the second one are equally wide, but its colon would be, too.
+        font-family: !Theme.lcd-clocks ? "Rillway Tech" : root.text == ":" ? "Digital-7" : "Digital-7 Mono";
+        font-size: root.font-size;
+        // Its lines would be too thin for the bar.
+        font-weight: Theme.lcd-clocks && root.size > 24px ? 400 : 700;
+        vertical-alignment: center;
+    }
 }
 
 // Tells the panel which cursor to show. Slint's software window cannot do that itself.

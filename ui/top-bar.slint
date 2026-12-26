@@ -1,4 +1,4 @@
-import { BarText, ClickArea, Icon, Icons, Theme } from "common.slint";
+import { BarText, ClockText, ClickArea, Icon, Icons, Theme } from "common.slint";
 
 export struct TrayItem {
     address: string,
@@ -719,12 +719,11 @@ export component TopBar inherits Window {
         width: root.time-width;
         height: 100%;
 
-        for glyph in root.clock: BarText {
+        for glyph in root.clock: ClockText {
             width: glyph == ":" ? 7px : 12px;
             text: glyph;
-            horizontal-alignment: center;
-            color: Theme.cyan;
-            font-size: 21px;
+            tint: Theme.cyan;
+            size: 21px;
         }
     }
 

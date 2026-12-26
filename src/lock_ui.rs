@@ -23,6 +23,7 @@ use crate::{
     LockFinger, LockIcon, LockLabel, LockPanel, LockPlate, LockTile, Theme,
     auth::User,
     battery::State as BatteryState,
+    clock_font,
     config::{self, Colors as ColorSource, Settings},
     fingerprint::Finger,
     hyprland::{self, State},
@@ -82,6 +83,7 @@ impl Studio {
 
     fn panel(&self, unit: f32) -> Result<Panel, Box<dyn Error>> {
         let ui = LockPanel::new()?;
+        clock_font::apply(&ui.global::<Theme>());
         let window = self.open(&ui, &ui.global::<Theme>())?;
         let size = scaled(PANEL_SIZE, unit);
         resize(&window, size, unit);

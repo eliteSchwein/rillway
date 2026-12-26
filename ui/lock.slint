@@ -1,4 +1,4 @@
-import { BarText, Icon, Icons, Tag, Theme } from "common.slint";
+import { BarText, ClockText, Icon, Icons, Tag, Theme } from "common.slint";
 import { Alarm, DeniedLabel } from "locked-window.slint";
 
 export enum LockIcon {
@@ -40,11 +40,10 @@ component CutShape inherits Path {
     stroke-width: 1.5px;
 }
 
-component Digit inherits BarText {
+component Digit inherits ClockText {
     // All digits are equally wide, so that the time does not wobble.
     width: 56px;
-    font-size: 116px;
-    horizontal-alignment: center;
+    size: 116px;
 }
 
 component Colon inherits Rectangle {
@@ -299,7 +298,7 @@ export component LockPanel inherits Window {
                 if index == 2 || index == 4: Colon { }
                 Digit {
                     text: digit;
-                    color: index < 4 ? Theme.text : Theme.cyan;
+                    tint: index < 4 ? Theme.text : Theme.cyan;
                 }
             }
         }

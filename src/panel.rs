@@ -93,6 +93,7 @@ use crate::{
     center::{self, Direction, PowerAction},
     center_ui::{self, CenterView, Event as CenterEvent},
     clipboard::{self, ClipboardEvent, Content, Copies},
+    clock_font,
     config::{self, Colors, Config, Element, Settings},
     controls, dashboard, file_dialog,
     focus::FocusView,
@@ -498,6 +499,7 @@ impl Ui {
 
     fn new_bar(&self) -> Result<BarUi, Box<dyn Error>> {
         let bar = TopBar::new()?;
+        clock_font::apply(&bar.global::<Theme>());
         let arrangement = Arrangement::connect(&bar);
         let window = UiWindow::new(&bar, &self.windows)?;
         Ok(BarUi {
@@ -683,6 +685,7 @@ impl Ui {
     /// position among them.
     fn new_dashboard(&self, look: &Look) -> Result<(DashboardWindow, UiWindow), Box<dyn Error>> {
         let dashboard = DashboardWindow::new()?;
+        clock_font::apply(&dashboard.global::<Theme>());
         let window = UiWindow::new(&dashboard, &self.windows)?;
         look.apply(&dashboard.global::<Theme>());
         Ok((dashboard, window))

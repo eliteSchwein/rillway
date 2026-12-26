@@ -30,7 +30,8 @@ fn describe_platform(release: &str, kernel: &str) -> String {
 
 pub(crate) fn show_time(window: &DashboardWindow, status: &Status) {
     let time = |format| status.time().format(format).to_string().to_uppercase();
-    window.set_hours(time("%H:%M").into());
+    window.set_hours(time("%H").into());
+    window.set_minutes(time("%M").into());
     window.set_seconds(time("%S").into());
     window.set_weekday(time("%A").into());
     window.set_date(time("%d %b %Y").into());

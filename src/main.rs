@@ -12,6 +12,7 @@ mod capture;
 mod center;
 mod center_ui;
 mod clipboard;
+mod clock_font;
 mod config;
 mod controls;
 mod dashboard;
@@ -112,6 +113,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
 fn preview() -> Result<(), Box<dyn Error>> {
     let bar = TopBar::new()?;
+    clock_font::apply(&bar.global::<Theme>());
     bar_layout::Arrangement::connect(&bar);
     let overlay = Overlay::new()?;
     let mut status = Status::default();
