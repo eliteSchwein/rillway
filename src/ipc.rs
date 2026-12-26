@@ -31,8 +31,9 @@ Without a command, Rillway starts the bar. The commands control the running one:
   media               toggle | next | previous
   wallpaper           <image> | random
 
-Other options:
+These work without the bar:
 
+  lock                lock the screen, and wait until it is unlocked
   --preview           show the bar in a normal window
   --help              show this text";
 

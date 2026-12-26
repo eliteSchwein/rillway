@@ -80,7 +80,20 @@ Click the status section or run `rillway control-center`:
 - The volume of the audio output and the microphone
 - Lock, log out, suspend, restart and shut down. Logging out, restarting and shutting down need a second click within three seconds
 
-Networks need NetworkManager and Bluetooth needs BlueZ. Locking sends the lock signal of `loginctl`, so a lock screen has to be running that reacts to it, such as through `hypridle`.
+Networks need NetworkManager and Bluetooth needs BlueZ.
+
+## Lock screen
+
+`loginctl lock-session`, the button in the control center and `rillway lock` lock all monitors. The desktop tilts and comes apart into its layers: the wallpaper, each window, and the bar. Unlocking puts it together again. The windows are shown as they were when the screen was locked. Those with the `no_screen_share` rule, or all of them with `window-pictures = false`, appear as locked. The picture of the user is `~/.face` or the one from AccountsService.
+
+- Enter checks the password, Escape or Ctrl+U deletes it. An empty one is not checked, so accounts without a password can only be unlocked with `loginctl`
+- `loginctl unlock-session` unlocks without a password, for example from another terminal (Ctrl+Alt+F3)
+- While Rillway is running, it reacts to the signals of `loginctl` and locks before the computer sleeps, which waits until the desktop is hidden. `before-sleep = false` turns that off. Other programs see the state in the `LockedHint` of the session
+- To lock after some time, use a program such as `hypridle` with `on-timeout = loginctl lock-session`
+
+This needs a compositor with `ext-session-lock-v1`. The lock screen is a process of its own that does not depend on the bar. If it crashes, the compositor keeps everything hidden and the lock screen starts again; Hyprland only allows that with `misc:allow_session_lock_restore = true`.
+
+Passwords are checked by PAM with the rules of `login`, or those in `/etc/pam.d/rillway` if that file exists. Building needs the development files of PAM on some distributions (`libpam0g-dev`, `pam-devel`).
 
 ## Wallpapers
 
@@ -167,6 +180,7 @@ Applications come from the desktop entries, including newly installed ones. With
 | `brightness up\|down [percent]` | built-in screens, needs `brightnessctl` |
 | `wallpaper <image>`, `wallpaper random` | change the wallpaper of all monitors |
 | `media toggle\|next\|previous` | the player that is shown in the bar |
+| `lock` | lock the screen and wait until it is unlocked; also works without the bar |
 
 With Hyprland's Lua configuration:
 

@@ -1,9 +1,10 @@
 import { BarText } from "common.slint";
 
 // A warning stays red, whatever the colors of the wallpaper are.
-global Alarm {
+export global Alarm {
     out property <color> red: #ff4b45;
     out property <color> red-muted: #a3302f;
+    out property <color> red-faint: #4a1719;
     out property <color> cyan: #5ef6ff;
     out property <color> ink: #0b0405;
 }

@@ -24,6 +24,7 @@ pub(crate) struct Settings {
     pub(crate) bar: Bar,
     pub(crate) tray: Tray,
     pub(crate) notifications: Notifications,
+    pub(crate) lock: Lock,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -142,6 +143,25 @@ impl Colors {
 pub(crate) struct Tray {
     /// The IDs of the icons that are only in the window behind the arrow.
     pub(crate) hidden: Vec<String>,
+}
+
+/// The lock screen.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, rename_all = "kebab-case")]
+pub(crate) struct Lock {
+    /// Whether to lock before the computer sleeps.
+    pub(crate) before_sleep: bool,
+    /// Whether to show the contents of the windows.
+    pub(crate) window_pictures: bool,
+}
+
+impl Default for Lock {
+    fn default() -> Self {
+        Self {
+            before_sleep: true,
+            window_pictures: true,
+        }
+    }
 }
 
 /// A part of the bar.

@@ -2,6 +2,7 @@ mod activity;
 mod activity_ui;
 mod agenda;
 mod apps;
+mod auth;
 mod bar_layout;
 mod battery;
 mod bluetooth;
@@ -15,11 +16,17 @@ mod controls;
 mod file_dialog;
 mod focus;
 mod gpu;
+mod guard;
 mod history;
 mod hyprland;
 mod icons;
 mod ipc;
 mod launcher;
+mod lock;
+mod lock_gl;
+mod lock_scene;
+mod lock_ui;
+mod logind;
 mod look;
 mod media;
 mod models;
@@ -34,6 +41,7 @@ mod power;
 mod preview;
 mod radio;
 mod settings_ui;
+mod snapshot;
 mod status;
 mod streams;
 mod system;
@@ -70,6 +78,13 @@ fn run() -> Result<(), Box<dyn Error>> {
     match arguments.first().map(String::as_str) {
         None => panel::run(),
         Some("--preview") => preview(),
+        Some("lock") if arguments.len() == 1 => lock::run(),
+        // Only used by the lock screen itself.
+        Some(lock::SCREEN_ARGUMENT) => lock::run_screen(
+            arguments
+                .get(1)
+                .is_some_and(|again| again == lock::AGAIN_ARGUMENT),
+        ),
         Some("--help" | "-h") => {
             println!("{}", ipc::HELP);
             Ok(())

@@ -361,7 +361,7 @@ fn ease(progress: f32) -> f32 {
 }
 
 /// A monitor that stands on its side still reports the size it would have otherwise.
-fn pixel_size(logical: (u32, u32), mode: (i32, i32)) -> (i32, i32) {
+pub(crate) fn pixel_size(logical: (u32, u32), mode: (i32, i32)) -> (i32, i32) {
     if (logical.0 < logical.1) == (mode.0 < mode.1) {
         mode
     } else {

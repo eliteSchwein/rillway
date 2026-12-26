@@ -181,6 +181,13 @@ struct Record {
     scheme: Scheme,
 }
 
+/// The colors that were used last. Returns `None` if there are none yet.
+pub(crate) fn last_scheme() -> Option<Scheme> {
+    let record = fs::read(config::cache_home()?.join("rillway/theme.json")).ok()?;
+    let record: Record = serde_json::from_slice(&record).ok()?;
+    Some(record.scheme)
+}
+
 struct Directories {
     config: PathBuf,
     data: PathBuf,

@@ -91,6 +91,7 @@ use crate::{
     config::{self, Colors, Config, Element, Settings},
     controls, file_dialog,
     focus::FocusView,
+    guard,
     hyprland::{self, State},
     ipc::{self, Call, MediaKey, PanelCommand},
     launcher::{self, Key as LauncherKey, Launcher},
@@ -114,7 +115,7 @@ use crate::{
     wallpaper_ui::{self, Picker, PickerEvent, PickerKey},
 };
 
-const BAR_HEIGHT: u32 = 34;
+pub(crate) const BAR_HEIGHT: u32 = 34;
 pub(crate) const APPS: &str = "APPS";
 pub(crate) const CONTROL_CENTER: &str = "CONTROL CENTER";
 pub(crate) const SYSTEM: &str = "SYSTEM";
@@ -268,11 +269,11 @@ impl Reveal {
     }
 }
 
-type Windows = Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>;
+pub(crate) type Windows = Rc<RefCell<Vec<Rc<MinimalSoftwareWindow>>>>;
 
 /// Hands each new component its own window and records it for the panel to draw.
 #[derive(Default)]
-struct SlintPlatform(Windows);
+pub(crate) struct SlintPlatform(pub(crate) Windows);
 
 impl Platform for SlintPlatform {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
@@ -877,6 +878,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let monitor = monitor::start(move |report| reports.send(report).is_ok())?;
     monitor_ui::connect(&ui.system, &monitor);
 
+    guard::start()?;
     let (calls, call_source) = channel::channel();
     if let Err(error) = ipc::start(move |call| calls.send(call).is_ok(), actions.clone()) {
         eprintln!("rillway: commands are unavailable: {error}");
@@ -2513,6 +2515,8 @@ impl Panel {
             bar: bar_settings,
             tray,
             notifications,
+            // Read when the screen is locked.
+            lock: _,
         } = self.config.settings().clone();
         for bar in &self.bars {
             bar.ui.set_plate_solidity(bar_settings.opacity);

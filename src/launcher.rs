@@ -574,17 +574,7 @@ fn run(app: &App) -> io::Result<()> {
         .or_else(|| env::var_os("HOME").map(PathBuf::from))
         .filter(|directory| directory.is_dir());
 
-    // In its own scope, applications keep running when Rillway is stopped as a service.
-    let scope = [
-        "systemd-run",
-        "--user",
-        "--scope",
-        "--collect",
-        "--quiet",
-        "--slice=app.slice",
-        "--",
-    ];
-    let prefix: &[&str] = if is_installed(scope[0]) { &scope } else { &[] };
+    let prefix = scope("--slice=app.slice");
     let mut arguments = prefix.iter().chain(&command);
     let program = arguments
         .next()
@@ -601,6 +591,23 @@ fn run(app: &App) -> io::Result<()> {
         process.current_dir(directory);
     }
     process.spawn()?.wait().map(drop)
+}
+
+/// What to put in front of a command, so that it runs in its own scope. Then it keeps running
+/// when Rillway is stopped as a service. Empty without systemd.
+pub(crate) fn scope(slice: &'static str) -> Vec<&'static str> {
+    if !is_installed("systemd-run") {
+        return Vec::new();
+    }
+    vec![
+        "systemd-run",
+        "--user",
+        "--scope",
+        "--collect",
+        "--quiet",
+        slice,
+        "--",
+    ]
 }
 
 /// Counts how often each application was started.

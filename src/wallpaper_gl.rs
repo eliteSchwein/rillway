@@ -38,6 +38,16 @@ pub(crate) struct Texture {
     height: u32,
 }
 
+impl Texture {
+    pub(crate) fn id(&self) -> glow::Texture {
+        self.id
+    }
+
+    pub(crate) fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+}
+
 impl Drop for Texture {
     fn drop(&mut self) {
         // SAFETY: The texture belongs to this context, which is current on the only thread that
@@ -112,7 +122,7 @@ impl Renderer {
             })
         };
         // SAFETY: The context is current.
-        let program = unsafe { create_program(&gl) }?;
+        let program = unsafe { create_program(&gl, VERTEX_SHADER, FRAGMENT_SHADER) }?;
         Ok(Self {
             egl,
             display,
@@ -132,7 +142,13 @@ impl Renderer {
         self.upload(image.width(), image.height(), &image)
     }
 
-    fn upload(&self, width: u32, height: u32, pixels: &[u8]) -> Result<Texture, Box<dyn Error>> {
+    /// Moves RGBA pixels to the graphics card.
+    pub(crate) fn upload(
+        &self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Result<Texture, Box<dyn Error>> {
         let gl = &self.gl;
         // SAFETY: The context is current, and the pixels have the size that is given.
         unsafe {
@@ -198,14 +214,27 @@ impl Renderer {
         target.size = size;
     }
 
+    pub(crate) fn gl(&self) -> &Rc<glow::Context> {
+        &self.gl
+    }
+
     /// Draws a frame and commits the surface.
     pub(crate) fn draw(&self, target: &Target, picture: &Picture) -> Result<(), Box<dyn Error>> {
+        self.draw_with(target, |size| self.paint(size, picture))
+    }
+
+    /// The same for anything else. `paint` gets the size of the surface.
+    pub(crate) fn draw_with(
+        &self,
+        target: &Target,
+        paint: impl FnOnce((i32, i32)),
+    ) -> Result<(), Box<dyn Error>> {
         let surface = Some(target.egl_surface);
         self.egl
             .make_current(self.display, surface, surface, Some(self.context))?;
         // The frame callbacks set the pace. Waiting here would slow down the other monitors.
         self.egl.swap_interval(self.display, 0)?;
-        self.paint(target.size, picture);
+        paint(target.size);
         self.egl.swap_buffers(self.display, target.egl_surface)?;
         Ok(())
     }
@@ -257,7 +286,7 @@ impl Renderer {
 }
 
 /// Returns the part of the image that is visible if it covers the whole screen.
-fn cover(image: (u32, u32), screen: (i32, i32)) -> [f32; 2] {
+pub(crate) fn cover(image: (u32, u32), screen: (i32, i32)) -> [f32; 2] {
     let image = image.0 as f32 / image.1 as f32;
     let screen = screen.0 as f32 / screen.1 as f32;
     [(screen / image).min(1.0), (image / screen).min(1.0)]
@@ -266,13 +295,17 @@ fn cover(image: (u32, u32), screen: (i32, i32)) -> [f32; 2] {
 /// # Safety
 ///
 /// The context has to be current.
-unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program, String> {
+pub(crate) unsafe fn create_program(
+    gl: &glow::Context,
+    vertex_shader: &str,
+    fragment_shader: &str,
+) -> Result<glow::Program, String> {
     // SAFETY: Guaranteed by the caller.
     unsafe {
         let program = gl.create_program()?;
         for (kind, source) in [
-            (glow::VERTEX_SHADER, VERTEX_SHADER),
-            (glow::FRAGMENT_SHADER, FRAGMENT_SHADER),
+            (glow::VERTEX_SHADER, vertex_shader),
+            (glow::FRAGMENT_SHADER, fragment_shader),
         ] {
             let shader = gl.create_shader(kind)?;
             gl.shader_source(shader, source);
@@ -324,7 +357,16 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn render(renderer: &Renderer, size: (i32, i32), picture: &Picture) -> Vec<u8> {
+    fn render(renderer: &Renderer, size: (i32, i32), picture: &Picture) -> Vec<u8> {
+        render_with(renderer, size, || renderer.paint(size, picture))
+    }
+
+    /// Returns what `paint` draws.
+    pub(crate) fn render_with(
+        renderer: &Renderer,
+        size: (i32, i32),
+        paint: impl FnOnce(),
+    ) -> Vec<u8> {
         let gl = &renderer.gl;
         let mut pixels = vec![0; (size.0 * size.1 * 4) as usize];
         // SAFETY: The context is current, and the buffer has room for all pixels.
@@ -340,7 +382,7 @@ pub(crate) mod tests {
                 glow::RENDERBUFFER,
                 Some(target),
             );
-            renderer.paint(size, picture);
+            paint();
             gl.read_pixels(
                 0,
                 0,

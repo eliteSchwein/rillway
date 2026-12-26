@@ -104,6 +104,7 @@ enum ActiveWindow {
 #[derive(Debug, PartialEq)]
 pub(crate) struct PlacedWindow<'a> {
     pub(crate) address: &'a str,
+    pub(crate) class: &'a str,
     pub(crate) icon: Option<&'a Path>,
     pub(crate) x: f32,
     pub(crate) y: f32,
@@ -225,6 +226,7 @@ impl State {
             .into_iter()
             .map(|client| PlacedWindow {
                 address: &client.address,
+                class: &client.class,
                 icon: client.icon.as_deref(),
                 x: client.at.0 - monitor.x,
                 y: client.at.1 - monitor.y,
@@ -238,6 +240,10 @@ impl State {
         self.monitors
             .iter()
             .any(|monitor| monitor.active_workspace.id == workspace)
+    }
+
+    pub(crate) fn active_workspace(&self, monitor: &str) -> Option<i32> {
+        Some(self.monitor(monitor)?.active_workspace.id)
     }
 
     /// Counts from 1 on every monitor.
@@ -320,6 +326,13 @@ fn watch(directory: &Path, mut publish: impl FnMut(State) -> bool) -> io::Result
         }
         is_outdated |= state.is_affected_by(String::from_utf8_lossy(&event).trim_end());
     }
+}
+
+/// Reads the state once. Returns `None` if Hyprland is not running.
+pub(crate) fn read() -> Option<State> {
+    read_state(&socket_directory()?, &mut AppIcons::new())
+        .inspect_err(|error| eprintln!("rillway: could not read the desktops: {error}"))
+        .ok()
 }
 
 fn read_state(directory: &Path, icons: &mut AppIcons) -> io::Result<State> {

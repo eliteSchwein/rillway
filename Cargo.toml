@@ -25,6 +25,8 @@ slint = { version = "1.19.1", default-features = false, features = [
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-scanner = "0.31"
 zbus = "5.19"
+libc = "0.2"
+zeroize = "1.8"
 toml = "1.2"
 toml_edit = "0.25"
 glow = "0.18"

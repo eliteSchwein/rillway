@@ -1,0 +1,426 @@
+import { BarText, Icon, Icons, Tag, Theme } from "common.slint";
+import { Alarm, LockedWindow } from "locked-window.slint";
+
+export enum LockIcon {
+    ethernet,
+    wifi,
+    speaker,
+    speaker-muted,
+    battery,
+    battery-charging,
+}
+
+export struct LockTile {
+    icon: LockIcon,
+    text: string,
+    // Something that needs attention soon.
+    warns: bool,
+}
+
+// A shape with two opposite corners cut off.
+component CutShape inherits Path {
+    in property <float> cut: 12;
+    // Slint keeps room for the line, so that it ends exactly at the edges.
+    private property <float> w: (self.width - self.stroke-width) / 1px;
+    private property <float> h: (self.height - self.stroke-width) / 1px;
+
+    viewbox-width: root.w;
+    viewbox-height: root.h;
+    commands: "M " + root.cut + " 0 L " + root.w + " 0 L " + root.w + " " + (root.h - root.cut) + " L " + (root.w - root.cut) + " " + root.h + " L 0 " + root.h + " L 0 " + root.cut + " Z";
+    stroke-width: 1.5px;
+}
+
+component Digit inherits BarText {
+    // All digits are equally wide, so that the time does not wobble.
+    width: 56px;
+    font-size: 116px;
+    horizontal-alignment: center;
+}
+
+component Colon inherits Rectangle {
+    width: 24px;
+
+    for index in 2: Path {
+        x: 7px - index * 2px;
+        y: 47px + index * 30px;
+        width: 11px;
+        height: 11px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M 2 0 L 10 0 L 8 10 L 0 10 Z";
+        fill: Theme.red;
+    }
+}
+
+component Battery inherits Rectangle {
+    in property <bool> charging;
+    in property <color> tint;
+
+    width: 22px;
+    height: 12px;
+
+    Path {
+        x: 0px;
+        width: 19px;
+        height: 12px;
+        viewbox-width: 17.5;
+        viewbox-height: 10.5;
+        commands: "M 0 0 L 17.5 0 L 17.5 10.5 L 0 10.5 Z";
+        stroke: root.tint;
+        stroke-width: 1.5px;
+    }
+
+    Rectangle {
+        x: 20px;
+        y: 3.5px;
+        width: 2px;
+        height: 5px;
+        background: root.tint;
+    }
+
+    if root.charging: Path {
+        x: 5px;
+        y: 2px;
+        width: 9px;
+        height: 8px;
+        viewbox-width: 9;
+        viewbox-height: 8;
+        commands: "M 5 0 L 1 4.6 L 4.2 4.6 L 3.6 8 L 8 3.2 L 4.8 3.2 Z";
+        fill: root.tint;
+    }
+}
+
+component InfoTile inherits Rectangle {
+    in property <LockTile> tile;
+    private property <color> tint: root.tile.warns ? Theme.yellow : Theme.cyan;
+
+    height: 40px;
+
+    CutShape {
+        width: 100%;
+        height: 100%;
+        cut: 8;
+        fill: Theme.surface;
+        stroke: Theme.outline;
+    }
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: 9px;
+
+        VerticalLayout {
+            alignment: center;
+
+            if root.tile.icon == LockIcon.battery || root.tile.icon == LockIcon.battery-charging: Battery {
+                charging: root.tile.icon == LockIcon.battery-charging;
+                tint: root.tint;
+            }
+
+            if root.tile.icon != LockIcon.battery && root.tile.icon != LockIcon.battery-charging: Icon {
+                width: 17px;
+                commands: root.tile.icon == LockIcon.ethernet ? Icons.ethernet : root.tile.icon == LockIcon.wifi ? Icons.wifi : root.tile.icon == LockIcon.speaker ? Icons.speaker : Icons.speaker-muted;
+                stroke: root.tint;
+            }
+        }
+
+        BarText {
+            text: root.tile.text;
+            color: root.tile.warns ? Theme.yellow : Theme.text;
+            font-size: 18px;
+        }
+    }
+}
+
+component PasswordField inherits Rectangle {
+    in property <int> length;
+    in property <bool> checking;
+    in property <bool> caps-lock;
+    in property <bool> accepted;
+    // Shown instead of the hint until something is typed.
+    in property <string> problem;
+
+    private property <bool> is-wrong: root.problem != "" && root.length == 0 && !root.checking;
+    private property <color> tint: root.accepted ? Theme.cyan : root.is-wrong ? Alarm.red : root.length > 0 ? Theme.cyan : Theme.red-muted;
+    private property <int> visible-marks: min(root.length, 24);
+
+    height: 56px;
+
+    CutShape {
+        width: 100%;
+        height: 100%;
+        fill: root.is-wrong ? Alarm.red-faint : Theme.surface;
+        stroke: root.tint;
+    }
+
+    // A light runs through the field while the password is checked.
+    if root.checking: Rectangle {
+        x: 2px;
+        y: root.height - 5px;
+        width: root.width - 16px;
+        height: 3px;
+        clip: true;
+
+        Rectangle {
+            x: mod(animation-tick(), 900ms) / 900ms * (parent.width + self.width) - self.width;
+            width: 140px;
+            background: @linear-gradient(90deg, transparent 0%, Theme.cyan 100%);
+        }
+    }
+
+    Icon {
+        x: 20px;
+        width: 20px;
+        commands: Icons.lock;
+        stroke: root.tint;
+    }
+
+    BarText {
+        x: 56px;
+        width: root.width - 76px;
+        text: root.accepted ? "ACCESS GRANTED" : root.checking ? "CHECKING" : root.is-wrong ? "ACCESS DENIED" : "ENTER PASSWORD";
+        color: root.accepted ? Theme.cyan : root.is-wrong ? Alarm.red : Theme.text-muted;
+        font-size: 20px;
+        letter-spacing: 1.5px;
+        visible: root.accepted || root.checking || root.length == 0;
+    }
+
+    if !root.accepted && !root.checking: Rectangle {
+        x: 56px;
+        width: root.width - 76px;
+
+        for index in root.visible-marks: Path {
+            x: index * 14px;
+            width: 13px;
+            height: 18px;
+            viewbox-width: 13;
+            viewbox-height: 18;
+            commands: "M 5 0 L 13 0 L 8 18 L 0 18 Z";
+            fill: Theme.cyan;
+        }
+    }
+
+    if root.caps-lock && !root.accepted: Tag {
+        x: root.width - self.width - 16px;
+        y: -7px;
+        text: "CAPS LOCK";
+        fill: Theme.yellow;
+    }
+}
+
+// The left part of the lock screen.
+export component LockPanel inherits Window {
+    in property <string> date;
+    // The digits without separators, such as 142914.
+    in property <[string]> digits;
+    in property <string> user;
+    in property <string> initial;
+    in property <image> picture;
+    in property <bool> has-picture;
+    in property <string> since;
+    in property <int> password-length;
+    in property <bool> checking;
+    in property <bool> caps-lock;
+    in property <bool> accepted;
+    in property <string> problem;
+    // Shakes the field every time it grows.
+    in property <int> failures;
+    in property <[LockTile]> tiles;
+
+    private property <float> shake: root.failures;
+    private property <float> shake-left: root.failures - root.shake;
+
+    animate shake { duration: 460ms; }
+
+    title: "Rillway lock screen";
+    background: transparent;
+    preferred-width: 520px;
+    preferred-height: 560px;
+
+    Rectangle {
+        x: 0px;
+        y: 24px;
+        width: 480px;
+        height: 512px;
+
+        Tag {
+            x: 0px;
+            y: 0px;
+            text: "SESSION LOCKED";
+            fill: Theme.red;
+        }
+
+        BarText {
+            x: 0px;
+            y: 24px;
+            height: 40px;
+            text: root.date;
+            color: Theme.text;
+            font-size: 32px;
+            letter-spacing: 1px;
+        }
+
+        HorizontalLayout {
+            x: -3px;
+            y: 62px;
+            height: 124px;
+            alignment: start;
+
+            for digit[index] in root.digits: HorizontalLayout {
+                if index == 2 || index == 4: Colon { }
+                Digit {
+                    text: digit;
+                    color: index < 4 ? Theme.text : Theme.cyan;
+                }
+            }
+        }
+
+        // The picture of the user, or their initial.
+        avatar := Rectangle {
+            x: 0px;
+            y: 208px;
+            width: 88px;
+            height: 88px;
+
+            CutShape {
+                width: 100%;
+                height: 100%;
+                fill: Theme.red-faint;
+                stroke: Theme.red;
+            }
+
+            if root.has-picture: Image {
+                width: 100%;
+                height: 100%;
+                source: root.picture;
+            }
+
+            if !root.has-picture: BarText {
+                text: root.initial;
+                color: Theme.red;
+                font-size: 56px;
+            }
+
+            CutShape {
+                width: 100%;
+                height: 100%;
+                fill: transparent;
+                stroke: Theme.red;
+            }
+        }
+
+        BarText {
+            x: 108px;
+            y: avatar.y + 10px;
+            width: 372px;
+            height: 36px;
+            text: root.user;
+            color: Theme.text;
+            font-size: 32px;
+            overflow: elide;
+        }
+
+        BarText {
+            x: 108px;
+            y: avatar.y + 48px;
+            height: 24px;
+            text: root.since;
+            color: Theme.text-muted;
+            font-size: 18px;
+        }
+
+        PasswordField {
+            x: sin(root.shake-left * 1080deg) * root.shake-left * 12px;
+            y: 324px;
+            width: 480px;
+            length: root.password-length;
+            checking: root.checking;
+            caps-lock: root.caps-lock;
+            accepted: root.accepted;
+            problem: root.problem;
+        }
+
+        HorizontalLayout {
+            x: 0px;
+            y: 396px;
+            width: 480px;
+            spacing: 10px;
+
+            for tile in root.tiles: InfoTile {
+                horizontal-stretch: 1;
+                tile: tile;
+            }
+        }
+
+        BarText {
+            x: 0px;
+            y: root.tiles.length > 0 ? 448px : 392px;
+            width: 480px;
+            height: 48px;
+            vertical-alignment: top;
+            text: root.problem;
+            color: Alarm.red;
+            font-size: 18px;
+            wrap: word-wrap;
+            overflow: elide;
+            visible: root.password-length == 0 && !root.checking && !root.accepted;
+        }
+    }
+}
+
+// The name of a layer.
+export component LockLabel inherits Window {
+    in property <string> text;
+    in property <bool> locked;
+
+    private property <float> w: min(root.width / 1px, label.preferred-width / 1px + 30) - 1;
+    private property <float> h: root.height / 1px - 1;
+
+    title: "Rillway layer";
+    background: transparent;
+    preferred-width: 176px;
+    preferred-height: 30px;
+
+    Path {
+        x: 0px;
+        width: (root.w + 1) * 1px;
+        height: 100%;
+        viewbox-width: root.w;
+        viewbox-height: root.h;
+        commands: "M 9 0 L " + root.w + " 0 L " + (root.w - 9) + " " + root.h + " L 0 " + root.h + " Z";
+        fill: root.locked ? Alarm.red : Theme.cyan;
+    }
+
+    label := BarText {
+        x: 15px;
+        width: root.width - 30px;
+        text: root.text;
+        color: Theme.ink;
+        font-size: 17px;
+        letter-spacing: 0.5px;
+        overflow: elide;
+    }
+}
+
+// Stands in for a window whose contents must not be shown.
+export component LockPlate inherits Window {
+    in property <image> app-icon;
+
+    title: "Rillway locked window";
+    background: transparent;
+
+    LockedWindow {
+        width: 100%;
+        height: 100%;
+        time: 1430ms;
+        icon-size: icon.height;
+    }
+
+    icon := Image {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: min(72px, root.width * 0.4, root.height * 0.4);
+        height: self.width;
+        image-fit: contain;
+        source: root.app-icon;
+    }
+}
