@@ -681,11 +681,10 @@ impl Ui {
 
     /// Creates the window that covers a monitor while a part of it is selected. `index` is its
     /// position among them.
-    /// Always has the original colors. It fills the screen, so there is nothing to match, and
-    /// those of most wallpapers are too calm for it.
-    fn new_dashboard(&self) -> Result<(DashboardWindow, UiWindow), Box<dyn Error>> {
+    fn new_dashboard(&self, look: &Look) -> Result<(DashboardWindow, UiWindow), Box<dyn Error>> {
         let dashboard = DashboardWindow::new()?;
         let window = UiWindow::new(&dashboard, &self.windows)?;
+        look.apply(&dashboard.global::<Theme>());
         Ok((dashboard, window))
     }
 
@@ -2628,7 +2627,7 @@ impl Panel {
     }
 
     fn new_dashboard(&self, bar: &Bar) -> Result<Dashboard, Box<dyn Error>> {
-        let (ui, window) = self.ui.new_dashboard()?;
+        let (ui, window) = self.ui.new_dashboard(&self.look)?;
         dashboard::show_platform(&ui);
         dashboard::show_time(&ui, &self.status);
         dashboard::show_media(&ui, self.players.current());
@@ -3329,6 +3328,9 @@ impl Panel {
             self.ui.apply_look(&look);
             for bar in &self.bars {
                 look.apply(&bar.ui.global::<Theme>());
+            }
+            for dashboard in &self.dashboards {
+                look.apply(&dashboard.ui.global::<Theme>());
             }
             self.look = look;
         }
@@ -4980,7 +4982,7 @@ mod tests {
     #[test]
     fn dashboards_fill_every_screen() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
-        let (dashboard, window) = ui.new_dashboard()?;
+        let (dashboard, window) = ui.new_dashboard(&Look::read(&ui.system.global::<Theme>()))?;
         let state = dashboard.global::<SystemState>();
         dashboard::show_time(&dashboard, &Status::default());
         monitor_ui::show_status(&state, &Status::default());
