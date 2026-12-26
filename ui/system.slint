@@ -53,7 +53,7 @@ export global Levels {
     }
 }
 
-export component Heading inherits HorizontalLayout {
+component Heading inherits HorizontalLayout {
     in property <string> text;
     in property <string> note;
     in property <color> note-color: Theme.text-muted;
@@ -87,7 +87,7 @@ export component Heading inherits HorizontalLayout {
 }
 
 // One bar for each of the last seconds, the latest on the right.
-export component Graph inherits Rectangle {
+component Graph inherits Rectangle {
     // In percent of the height.
     in property <[int]> values;
     in property <color> tint: Theme.cyan;
@@ -183,9 +183,13 @@ export component Speed inherits HorizontalLayout {
 export global SystemState {
     in property <string> processor;
     in property <int> cpu-percent;
+    // Together, and alone.
     in property <string> cpu-detail;
+    in property <string> cpu-temperature;
+    in property <string> cpu-frequency;
     // The histories contain a value for each of the last seconds, the latest at the end.
     in property <[int]> history;
+    in property <int> history-peak;
     in property <[int]> down-history;
     in property <[int]> up-history;
     in property <string> traffic-peak;

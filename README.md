@@ -151,7 +151,7 @@ The histories cover the last 61 seconds and are always recorded. Everything else
 
 ## Dashboard
 
-The page `Dashboard` in the settings turns a whole screen into a system monitor, for example a small one that is otherwise unused. It shows what the system window does, with the time, the date and what is playing at the top. It lies between the wallpaper and the windows, takes no clicks, and leaves room for the bar if there is one. The contents grow with the screen.
+The page `Dashboard` in the settings turns a whole screen into a system monitor, for example a small one that is otherwise unused. It shows what the system window does, with the time, the date and what is playing at the top. It lies between the wallpaper and the windows, takes no clicks, and leaves room for the bar if there is one. The contents grow with the screen. It always has the original colors, even if Rillway uses those of the wallpaper.
 
 In the configuration, it is a list of connectors:
 

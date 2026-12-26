@@ -1,5 +1,7 @@
 //! Fills whole screens with the measurements of the system window, a clock and what is playing.
 
+use std::fs;
+
 use crate::{DashboardWindow, media::Media, status::Status};
 
 /// The size that the contents are made for.
@@ -11,6 +13,19 @@ pub(crate) fn zoom((width, height): (u32, u32)) -> f32 {
     let fit = (width as f32 / DESIGN_SIZE.0).min(height as f32 / DESIGN_SIZE.1);
     // A surface can be empty for a moment while its monitor changes.
     if fit < 1.0 { fit.max(0.1) } else { fit.sqrt() }
+}
+
+/// Shows what does not change while Rillway is running.
+pub(crate) fn show_platform(window: &DashboardWindow) {
+    let release = fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    window.set_platform(describe_platform(&release, kernel.trim()).into());
+}
+
+fn describe_platform(release: &str, kernel: &str) -> String {
+    let name = release.lines().find_map(|line| line.strip_prefix("NAME="));
+    let name = name.map_or("LINUX", |name| name.trim_matches('"'));
+    format!("{name}  //  KERNEL {kernel}").to_uppercase()
 }
 
 pub(crate) fn show_time(window: &DashboardWindow, status: &Status) {
@@ -51,6 +66,16 @@ mod tests {
             assert!(width as f32 / zoom >= DESIGN_SIZE.0 - 0.1);
             assert!(height as f32 / zoom >= DESIGN_SIZE.1 - 0.1);
         }
+    }
+
+    #[test]
+    fn platforms_have_a_name() {
+        let release = "PRETTY_NAME=\"Arch Linux!\"\nNAME=\"Arch Linux\"\nID=arch\n";
+        assert_eq!(
+            describe_platform(release, "7.0-arch1"),
+            "ARCH LINUX  //  KERNEL 7.0-ARCH1"
+        );
+        assert_eq!(describe_platform("", "7.0"), "LINUX  //  KERNEL 7.0");
     }
 
     #[test]

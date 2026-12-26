@@ -38,6 +38,7 @@ pub(crate) fn show_status(state: &SystemState, status: &Status) {
         state.get_history(),
         status.cpu_history.percent_of(100),
     ));
+    state.set_history_peak(status.cpu_history.max() as i32);
     let traffic = &status.traffic;
     let (down, up) = (traffic.down.max(), traffic.up.max());
     state.set_traffic_peak(format!("PEAK {}/S DOWN, {}/S UP", decimal(down), decimal(up)).into());
@@ -101,14 +102,18 @@ pub(crate) fn show(state: &SystemState, report: &Report, snapshot: &Snapshot) {
     state.set_batteries(models::update(state.get_batteries(), batteries));
 
     state.set_processor(report.processor.to_uppercase().into());
-    let mut details = Vec::new();
-    details.extend(report.temperature.map(|degrees| format!("{degrees} °C")));
-    details.extend(
-        report
-            .frequency
-            .map(|kilohertz| format!("{:.1} GHZ", kilohertz as f64 / 1e6)),
-    );
+    let temperature = report.temperature.map(|degrees| format!("{degrees} °C"));
+    let frequency = report
+        .frequency
+        .map(|kilohertz| format!("{:.1} GHZ", kilohertz as f64 / 1e6));
+    let details: Vec<&str> = [&temperature, &frequency]
+        .into_iter()
+        .filter_map(Option::as_deref)
+        .collect();
     state.set_cpu_detail(details.join("   ").into());
+    let or_unknown = |value: Option<String>| value.unwrap_or_else(|| "—".into()).into();
+    state.set_cpu_temperature(or_unknown(temperature));
+    state.set_cpu_frequency(or_unknown(frequency));
 
     state.set_memory_percent(percent(report.memory));
     state.set_memory_detail(of_total(report.memory));
