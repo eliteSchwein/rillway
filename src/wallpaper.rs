@@ -17,8 +17,8 @@ use calloop::{
 };
 use calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState, Region},
-    delegate_compositor, delegate_layer, delegate_output, delegate_registry,
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
+    delegate_dispatch2, delegate_registry,
     output::{OutputHandler, OutputState},
     reexports::protocols::wp::viewporter::client::{
         wp_viewport::WpViewport, wp_viewporter::WpViewporter,
@@ -335,7 +335,7 @@ impl Engine {
             let is_moving = progress < 1.0;
             if is_moving {
                 let surface = screen.layer.wl_surface();
-                surface.frame(&self.qh, surface.clone());
+                surface.frame(&self.qh, FrameCallbackData(surface.clone()));
                 screen.frame_pending = true;
             }
             let picture = Picture {
@@ -489,9 +489,7 @@ impl ProvidesRegistryState for Engine {
     registry_handlers![OutputState];
 }
 
-delegate_compositor!(Engine);
-delegate_output!(Engine);
-delegate_layer!(Engine);
+delegate_dispatch2!(Engine);
 delegate_registry!(Engine);
 delegate_noop!(Engine: ignore WpViewporter);
 delegate_noop!(Engine: ignore WpViewport);

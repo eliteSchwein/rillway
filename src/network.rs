@@ -2,10 +2,7 @@
 
 use std::{collections::HashMap, fmt, io, thread, time::Duration};
 
-use zbus::{
-    blocking::Connection,
-    zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value},
-};
+use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
 
 use crate::bus::{Objects, Properties, call, get, objects, set};
 
@@ -384,7 +381,7 @@ fn security(point: &Properties) -> Security {
 /// Looks for networks. The results arrive over the next seconds.
 pub(crate) fn scan(connection: &Connection, network: &Network) {
     if let (Some(true), Some(device)) = (network.wifi, &network.wifi_device) {
-        let options: HashMap<&str, Value<'_>> = HashMap::new();
+        let options: HashMap<&str, Variant<'_>> = HashMap::new();
         // Refused if it was done a moment ago, which does not matter.
         let _: zbus::Result<()> = call(
             connection,
@@ -432,9 +429,9 @@ pub(crate) fn perform(connection: &Connection, command: &Command) -> io::Result<
             password,
         } => {
             // NetworkManager completes everything else from the access point.
-            let mut settings: HashMap<&str, HashMap<&str, Value<'_>>> = HashMap::new();
+            let mut settings: HashMap<&str, HashMap<&str, Variant<'_>>> = HashMap::new();
             if let Some(Secret(password)) = password {
-                let security = HashMap::from([("psk", Value::from(password.as_str()))]);
+                let security = HashMap::from([("psk", Variant::from(password.as_str()))]);
                 settings.insert("802-11-wireless-security", security);
             }
             let (profile, active): (OwnedObjectPath, OwnedObjectPath) = call(
@@ -477,7 +474,7 @@ pub(crate) fn perform(connection: &Connection, command: &Command) -> io::Result<
 fn wait(connection: &Connection, active: &OwnedObjectPath) -> io::Result<()> {
     for _ in 0..CONNECT_ATTEMPTS {
         // The object disappears after a failure.
-        let state: Option<u32> = call::<OwnedValue>(
+        let state: Option<u32> = call::<OwnedVariant>(
             connection,
             SERVICE,
             active,
@@ -536,11 +533,11 @@ pub(crate) mod tests {
         }
     }
 
-    fn properties(values: Vec<(&str, Value<'static>)>) -> Properties {
+    fn properties(values: Vec<(&str, Variant<'static>)>) -> Properties {
         values
             .into_iter()
             .map(|(name, value)| {
-                let value = OwnedValue::try_from(value).expect("no file descriptors");
+                let value = OwnedVariant::try_from(value).expect("no file descriptors");
                 (name.to_owned(), value)
             })
             .collect()

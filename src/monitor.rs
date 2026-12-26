@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use zbus::blocking::Connection;
+use zbus::Connection;
 
 use crate::{
     PowerProfile, bus, gpu,

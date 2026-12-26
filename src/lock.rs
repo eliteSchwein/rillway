@@ -22,9 +22,8 @@ use calloop::{
 use calloop_wayland_source::WaylandSource;
 use chrono::Local;
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
-    delegate_compositor, delegate_keyboard, delegate_output, delegate_pointer, delegate_registry,
-    delegate_seat, delegate_session_lock,
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
+    delegate_dispatch2, delegate_registry,
     output::{OutputHandler, OutputState},
     reexports::protocols::wp::viewporter::client::{
         wp_viewport::WpViewport, wp_viewporter::WpViewporter,
@@ -535,7 +534,7 @@ impl Locker {
             }
             // Nothing more is drawn until the screen has shown this. One that is off never does.
             let surface = screen.surface.wl_surface();
-            surface.frame(&self.qh, surface.clone());
+            surface.frame(&self.qh, FrameCallbackData(surface.clone()));
             screen.frame_pending = true;
             let scene = Scene {
                 layout: &view.layout,
@@ -983,12 +982,7 @@ impl ProvidesRegistryState for Locker {
     registry_handlers![OutputState, SeatState];
 }
 
-delegate_compositor!(Locker);
-delegate_output!(Locker);
-delegate_seat!(Locker);
-delegate_pointer!(Locker);
-delegate_keyboard!(Locker);
-delegate_session_lock!(Locker);
+delegate_dispatch2!(Locker);
 delegate_registry!(Locker);
 delegate_noop!(Locker: ignore WpViewporter);
 delegate_noop!(Locker: ignore WpViewport);

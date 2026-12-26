@@ -11,7 +11,7 @@ calloop = "0.14"
 calloop-wayland-source = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
-smithay-client-toolkit = { version = "0.20", default-features = false, features = ["calloop", "xkbcommon"] }
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "xkbcommon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The feature for the order of the fonts can change with every minor version.
@@ -27,7 +27,8 @@ slint = { version = "~1.19.1", default-features = false, features = [
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-scanner = "0.31"
-zbus = "5.19"
+zbus = "6.9"
+futures-lite = "2.7"
 libc = "0.2"
 zeroize = "1.8"
 toml = "1.2"

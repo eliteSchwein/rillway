@@ -13,19 +13,16 @@ use std::{
 use chrono::{DateTime, Local};
 use slint::{Image, Model, ModelRc, SharedString};
 use zbus::{
-    blocking::{
-        Connection, MessageIterator,
-        connection::Builder,
-        fdo::{DBusProxy, MonitoringProxy},
-    },
-    fdo::RequestNameFlags,
+    Connection, MessageStream, OwnedVariant, Str, Structure, Variant, block_on,
+    connection::Builder,
+    fdo::{DBusProxy, MonitoringProxy, RequestNameFlags},
     message::{Message, Type},
     object_server::SignalEmitter,
-    zvariant::{OwnedValue, Str, Structure, Value},
 };
 
 use crate::{
-    NotificationCenter, NotificationRow, apps::AppIcons, icons, launcher, models, tray::Icon,
+    NotificationCenter, NotificationRow, apps::AppIcons, bus::Incoming, icons, launcher, models,
+    tray::Icon,
 };
 
 const SERVICE: &str = "org.freedesktop.Notifications";
@@ -51,7 +48,7 @@ type NotifyArguments = (
     String,
     String,
     Vec<String>,
-    HashMap<String, OwnedValue>,
+    HashMap<String, OwnedVariant>,
     i32,
 );
 
@@ -172,14 +169,14 @@ pub(crate) fn start(
 /// Asks to check the owner of the service again whenever it changes. Needs a connection of its
 /// own, because dbus-broker does not pass these signals on to monitors.
 fn follow_owner(requests: &Sender<Request>) -> zbus::Result<()> {
-    let connection = Connection::session()?;
-    let bus = DBusProxy::new(&connection)?;
-    let changes = bus.receive_name_owner_changed_with_args(&[(0, SERVICE)])?;
+    let connection = block_on(Connection::session())?;
+    let bus = block_on(DBusProxy::new(&connection))?;
+    let changes = block_on(bus.receive_name_owner_changed_with_args(&[(0, SERVICE)]))?;
     // It may have changed before.
     if requests.send(Request::Refresh).is_err() {
         return Ok(());
     }
-    for _ in changes {
+    for _ in Incoming(changes) {
         if requests.send(Request::Refresh).is_err() {
             return Ok(());
         }
@@ -189,8 +186,8 @@ fn follow_owner(requests: &Sender<Request>) -> zbus::Result<()> {
 
 /// Reads along on the bus, which works no matter which program provides the service.
 fn watch(publish: impl Fn(Update) -> bool) -> zbus::Result<()> {
-    let connection = Connection::session()?;
-    let messages = MessageIterator::from(&connection);
+    let connection = block_on(Connection::session())?;
+    let messages = Incoming(MessageStream::from(&connection));
     let rules = [
         format!("type='method_call',interface='{SERVICE}',member='Notify'"),
         // The answers contain the IDs.
@@ -201,7 +198,8 @@ fn watch(publish: impl Fn(Update) -> bool) -> zbus::Result<()> {
         .iter()
         .map(|rule| rule.as_str().try_into())
         .collect::<zbus::Result<Vec<_>>>()?;
-    MonitoringProxy::new(&connection)?.become_monitor(&rules, 0)?;
+    let monitoring = block_on(MonitoringProxy::new(&connection))?;
+    block_on(monitoring.become_monitor(&rules, 0))?;
 
     let mut watcher = Watcher {
         icons: AppIcons::new(),
@@ -319,8 +317,8 @@ fn read_timeout(milliseconds: i32, urgency: Option<u8>) -> Timeout {
     }
 }
 
-fn hint<'a, T: TryFrom<&'a Value<'a>>>(
-    hints: &'a HashMap<String, OwnedValue>,
+fn hint<'a, T: TryFrom<&'a Variant<'a>>>(
+    hints: &'a HashMap<String, OwnedVariant>,
     key: &str,
 ) -> Option<T> {
     T::try_from(hints.get(key)?).ok()
@@ -352,7 +350,7 @@ fn parse_actions(actions: &[String]) -> (bool, Vec<Action>) {
 }
 
 /// Reads an image that was sent as raw pixels.
-fn parse_image(value: &Value<'_>) -> Option<Icon> {
+fn parse_image(value: &Variant<'_>) -> Option<Icon> {
     let image: Structure<'_> = value.try_clone().ok()?.try_into().ok()?;
     let (width, height, stride, _, depth, channels, bytes) =
         <(i32, i32, i32, bool, i32, i32, Vec<u8>)>::try_from(image).ok()?;
@@ -431,15 +429,14 @@ fn plain_text(text: &str) -> String {
 
 /// Provides the service as soon as no other program does, and handles requests.
 fn serve(requests: &Receiver<Request>, publish: impl Fn(Update) -> bool) -> zbus::Result<()> {
-    let connection = Builder::session()?
-        .serve_at(PATH, Service::default())?
-        .build()?;
+    let connection = Builder::session().serve_at(PATH, Service::default());
+    let connection = block_on(connection.build())?;
     // Takes over from other shells that allow it, or else waits in line until they quit.
-    connection.request_name_with_flags(SERVICE, RequestNameFlags::ReplaceExisting.into())?;
+    block_on(connection.request_name_with_flags(SERVICE, RequestNameFlags::REPLACE_EXISTING))?;
     let own_name = connection.unique_name().map(ToString::to_string);
-    let bus = DBusProxy::new(&connection)?;
+    let bus = block_on(DBusProxy::new(&connection))?;
     let owner = || {
-        let owner = bus.get_name_owner(SERVICE.try_into().ok()?).ok()?;
+        let owner = block_on(bus.get_name_owner(SERVICE.try_into().ok()?)).ok()?;
         Some(owner.to_string())
     };
     let publish_invokable = || {
@@ -451,13 +448,13 @@ fn serve(requests: &Receiver<Request>, publish: impl Fn(Update) -> bool) -> zbus
         return Ok(());
     }
     let emit_closed = |id: u32, reason: u32| {
-        connection.emit_signal(
+        block_on(connection.emit_signal(
             None::<&str>,
             PATH,
             SERVICE,
             "NotificationClosed",
             &(id, reason),
-        )
+        ))
     };
     for request in requests {
         match request {
@@ -478,13 +475,13 @@ fn serve(requests: &Receiver<Request>, publish: impl Fn(Update) -> bool) -> zbus
                 resident,
             } => {
                 if Some(&key.service) == own_name.as_ref() && owner() == own_name {
-                    connection.emit_signal(
+                    block_on(connection.emit_signal(
                         None::<&str>,
                         PATH,
                         SERVICE,
                         "NotificationReplied",
                         &(key.id, text),
-                    )?;
+                    ))?;
                     if !resident {
                         emit_closed(key.id, DISMISSED)?;
                     }
@@ -499,13 +496,13 @@ fn serve(requests: &Receiver<Request>, publish: impl Fn(Update) -> bool) -> zbus
             } => {
                 // Applications ignore actions from any other program.
                 if Some(&key.service) == own_name.as_ref() && owner() == own_name {
-                    connection.emit_signal(
+                    block_on(connection.emit_signal(
                         None::<&str>,
                         PATH,
                         SERVICE,
                         "ActionInvoked",
                         &(key.id, action),
-                    )?;
+                    ))?;
                     if !resident {
                         emit_closed(key.id, DISMISSED)?;
                     }
@@ -543,7 +540,7 @@ impl Service {
         _summary: &str,
         _body: &str,
         _actions: Vec<String>,
-        _hints: HashMap<String, OwnedValue>,
+        _hints: HashMap<String, OwnedVariant>,
         _timeout: i32,
     ) -> u32 {
         if replaced > 0 {
@@ -927,7 +924,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn arguments(hints: HashMap<String, OwnedValue>) -> NotifyArguments {
+    fn arguments(hints: HashMap<String, OwnedVariant>) -> NotifyArguments {
         let text = String::from;
         (
             text("no such application"),
@@ -959,20 +956,20 @@ pub(crate) mod tests {
     #[test]
     fn answers_supply_the_id() -> zbus::Result<()> {
         let mut watcher = watcher();
-        let call = Message::method_call(PATH, "Notify")?
-            .sender(":1.7")?
-            .interface(SERVICE)?
+        let call = Message::method_call(PATH, "Notify")
+            .sender(":1.7")
+            .interface(SERVICE)
             .build(&arguments(HashMap::new()))?;
         assert_eq!(watcher.handle(&call), None);
 
-        let other = Message::method_return(&call.header())?
-            .sender(":1.5")?
-            .destination(":1.8")?
+        let other = Message::method_return(&call.header())
+            .sender(":1.5")
+            .destination(":1.8")
             .build(&3_u32)?;
         assert_eq!(watcher.handle(&other), None);
 
-        let answer = Message::method_return(&call.header())?
-            .sender(":1.5")?
+        let answer = Message::method_return(&call.header())
+            .sender(":1.5")
             .build(&42_u32)?;
         let Some(Update::Shown(key, notification)) = watcher.handle(&answer) else {
             panic!("the notification is missing");
@@ -983,8 +980,8 @@ pub(crate) mod tests {
         assert!(watcher.pending.is_empty());
 
         let closed = |reason: u32| -> zbus::Result<Message> {
-            Message::signal(PATH, SERVICE, "NotificationClosed")?
-                .sender(":1.5")?
+            Message::signal(PATH, SERVICE, "NotificationClosed")
+                .sender(":1.5")
                 .build(&(42_u32, reason))
         };
         assert_eq!(watcher.handle(&closed(1)?), None);
@@ -1073,7 +1070,7 @@ pub(crate) mod tests {
 
     #[test]
     fn hints_are_respected() {
-        let read = |key: &str, value: Value<'_>| {
+        let read = |key: &str, value: Variant<'_>| {
             let hints = HashMap::from([(key.to_owned(), value.try_to_owned().unwrap())]);
             watcher().read(arguments(hints))
         };

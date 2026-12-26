@@ -1,21 +1,24 @@
 //! Short forms for talking to services on the system bus.
+//!
+//! Everything here waits for the answer, because each service is followed by a thread of its own.
+//! `block_on` must not be used by the methods of an interface that Rillway provides: it panics
+//! there.
 
 use std::{collections::HashMap, time::Duration};
 
+use futures_lite::{Stream, StreamExt};
 use serde::{Serialize, de::DeserializeOwned};
 use zbus::{
-    Message,
-    blocking::{Connection, MessageIterator, connection::Builder, fdo::DBusProxy},
-    message::Type as MessageType,
-    zvariant::{DynamicType, ObjectPath, OwnedObjectPath, OwnedValue, Type, Value},
+    Connection, DynamicType, Message, MessageStream, ObjectPath, OwnedObjectPath, OwnedVariant,
+    Type, Variant, block_on, connection::Builder, fdo::DBusProxy, message::Type as MessageType,
 };
 
-pub(crate) type Properties = HashMap<String, OwnedValue>;
+pub(crate) type Properties = HashMap<String, OwnedVariant>;
 /// The properties of all objects by path and interface.
 pub(crate) type Objects = HashMap<OwnedObjectPath, HashMap<String, Properties>>;
 
 pub(crate) fn connect(timeout: Duration) -> zbus::Result<Connection> {
-    Builder::system()?.method_timeout(timeout).build()
+    block_on(Builder::system().method_timeout(timeout).build())
 }
 
 pub(crate) fn call<T: DeserializeOwned + Type>(
@@ -26,8 +29,7 @@ pub(crate) fn call<T: DeserializeOwned + Type>(
     method: &str,
     arguments: &(impl Serialize + DynamicType),
 ) -> zbus::Result<T> {
-    connection
-        .call_method(Some(service), path, Some(interface), method, arguments)?
+    block_on(connection.call_method(Some(service), path, Some(interface), method, arguments))?
         .body()
         .deserialize()
 }
@@ -53,7 +55,7 @@ pub(crate) fn set<'a>(
     path: &ObjectPath<'_>,
     interface: &str,
     property: &str,
-    value: impl Into<Value<'a>>,
+    value: impl Into<Variant<'a>>,
 ) -> zbus::Result<()> {
     call(
         connection,
@@ -66,7 +68,7 @@ pub(crate) fn set<'a>(
 }
 
 /// Returns `None` if the property is missing or has another type.
-pub(crate) fn get<T: TryFrom<OwnedValue>>(properties: &Properties, name: &str) -> Option<T> {
+pub(crate) fn get<T: TryFrom<OwnedVariant>>(properties: &Properties, name: &str) -> Option<T> {
     T::try_from(properties.get(name)?.try_clone().ok()?).ok()
 }
 
@@ -77,15 +79,32 @@ pub(crate) fn signals(
     service: &'static str,
     rules: &[String],
 ) -> zbus::Result<impl Iterator<Item = Message> + use<>> {
-    let messages = MessageIterator::from(connection);
-    let bus = DBusProxy::new(connection)?;
-    for rule in rules {
-        bus.add_match_rule(rule.as_str().try_into()?)?;
-    }
+    let messages = Incoming(MessageStream::from(connection));
+    add_match_rules(connection, rules)?;
     let connection = connection.clone();
     Ok(messages.flatten().filter(move |message| {
         message.message_type() == MessageType::Signal && is_from(&connection, message, service)
     }))
+}
+
+/// Waits for each item of a stream. Ends when the connection does.
+pub(crate) struct Incoming<S>(pub(crate) S);
+
+impl<S: Stream + Unpin> Iterator for Incoming<S> {
+    type Item = S::Item;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        block_on(self.0.next())
+    }
+}
+
+/// Lets the bus also send the messages that match one of the rules.
+pub(crate) fn add_match_rules(connection: &Connection, rules: &[String]) -> zbus::Result<()> {
+    let bus = block_on(DBusProxy::new(connection))?;
+    for rule in rules {
+        block_on(bus.add_match_rule(rule.as_str().try_into()?))?;
+    }
+    Ok(())
 }
 
 /// Every program can send a signal directly to another one, whatever its rules are. The bus

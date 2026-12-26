@@ -466,7 +466,7 @@ fn bluetooth_rows(state: &State) -> Vec<(CenterRow, Target)> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use zbus::zvariant::OwnedObjectPath;
+    use zbus::OwnedObjectPath;
 
     use super::*;
     use crate::network::{

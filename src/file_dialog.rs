@@ -9,12 +9,9 @@ use std::{
     thread,
 };
 
-use zbus::{
-    blocking::{Connection, Proxy},
-    zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value},
-};
+use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant, Proxy, Variant, block_on};
 
-use crate::bus;
+use crate::bus::{self, Incoming};
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -49,7 +46,7 @@ pub(crate) fn open(
 }
 
 fn choose(request: &Request) -> zbus::Result<Option<PathBuf>> {
-    let connection = Connection::session()?;
+    let connection = block_on(Connection::session())?;
     let name = connection
         .unique_name()
         .ok_or_else(|| zbus::Error::Failure("the session bus gave no name".into()))?;
@@ -57,13 +54,13 @@ fn choose(request: &Request) -> zbus::Result<Option<PathBuf>> {
     let token = "rillway";
     let handle = answer_path(name, token);
     // The answer could arrive before the call returns.
-    let answer = Proxy::new(
+    let answer = block_on(Proxy::new(
         &connection,
         PORTAL,
         handle.as_str(),
         "org.freedesktop.portal.Request",
-    )?;
-    let mut answers = answer.receive_signal("Response")?;
+    ))?;
+    let mut answers = Incoming(block_on(answer.receive_signal("Response"))?);
 
     let (title, is_folder) = match request.kind {
         Kind::Folder => ("Choose the folder with your wallpapers", true),
@@ -73,16 +70,16 @@ fn choose(request: &Request) -> zbus::Result<Option<PathBuf>> {
     let mut folder = request.folder.as_os_str().as_bytes().to_vec();
     folder.push(0);
     let mut options = HashMap::from([
-        ("handle_token", Value::from(token)),
-        ("modal", Value::from(true)),
-        ("directory", Value::from(is_folder)),
-        ("current_folder", Value::from(folder)),
+        ("handle_token", Variant::from(token)),
+        ("modal", Variant::from(true)),
+        ("directory", Variant::from(is_folder)),
+        ("current_folder", Variant::from(folder)),
     ]);
     if !is_folder {
         let types: Vec<(u32, &str)> = ["image/png", "image/jpeg", "image/webp"]
             .map(|kind| (1, kind))
             .into();
-        options.insert("filters", Value::from(vec![("Images", types)]));
+        options.insert("filters", Variant::from(vec![("Images", types)]));
     }
     let parent = request
         .parent
@@ -99,7 +96,7 @@ fn choose(request: &Request) -> zbus::Result<Option<PathBuf>> {
     let Some(message) = answers.next() else {
         return Err(zbus::Error::Failure("the portal has stopped".into()));
     };
-    let (code, mut results): (u32, HashMap<String, OwnedValue>) = message.body().deserialize()?;
+    let (code, mut results): (u32, HashMap<String, OwnedVariant>) = message.body().deserialize()?;
     // Canceling has its own code, but closing the window counts as a failure for some dialogs.
     if code != 0 {
         return Ok(None);

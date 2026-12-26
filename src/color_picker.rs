@@ -3,10 +3,7 @@
 use std::{collections::HashMap, io, thread, time::Duration};
 
 use slint::{Color, Image, Rgb8Pixel, SharedPixelBuffer};
-use zbus::{
-    blocking::connection::Builder,
-    zvariant::{Structure, Value},
-};
+use zbus::{Structure, Variant, block_on, connection::Builder};
 
 use crate::{
     ColorPickerWindow, ColorSample,
@@ -129,12 +126,11 @@ fn notify(color: Rgb) -> zbus::Result<()> {
     // Width, height, bytes in a row, transparency, bits per channel, channels and the pixels.
     let swatch = color.repeat((SWATCH * SWATCH) as usize);
     let image = Structure::from((SWATCH, SWATCH, SWATCH * 3, false, 8_i32, 3_i32, swatch));
-    let hints = HashMap::from([("image-data", Value::from(image))]);
+    let hints = HashMap::from([("image-data", Variant::from(image))]);
     let actions: [&str; 0] = [];
-    let connection = Builder::session()?
-        .method_timeout(NOTIFICATION_TIMEOUT)
-        .build()?;
-    connection.call_method(
+    let connection = Builder::session().method_timeout(NOTIFICATION_TIMEOUT);
+    let connection = block_on(connection.build())?;
+    block_on(connection.call_method(
         Some("org.freedesktop.Notifications"),
         "/org/freedesktop/Notifications",
         Some("org.freedesktop.Notifications"),
@@ -149,7 +145,7 @@ fn notify(color: Rgb) -> zbus::Result<()> {
             hints,
             -1_i32,
         ),
-    )?;
+    ))?;
     Ok(())
 }
 

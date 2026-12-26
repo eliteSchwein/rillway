@@ -8,7 +8,7 @@ use std::{
 use calloop::EventLoop;
 use calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
-    delegate_output, delegate_registry, delegate_shm,
+    delegate_dispatch2, delegate_registry,
     output::{OutputHandler, OutputState},
     reexports::protocols_wlr::screencopy::v1::client::{
         zwlr_screencopy_frame_v1::{self, ZwlrScreencopyFrameV1},
@@ -349,9 +349,8 @@ impl ProvidesRegistryState for Camera {
     registry_handlers![OutputState];
 }
 
-delegate_output!(Camera);
+delegate_dispatch2!(Camera);
 delegate_registry!(Camera);
-delegate_shm!(Camera);
 delegate_noop!(Camera: ignore HyprlandToplevelExportManagerV1);
 delegate_noop!(Camera: ignore ZwlrScreencopyManagerV1);
 

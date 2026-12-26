@@ -2,11 +2,7 @@
 
 use std::time::Duration;
 
-use zbus::{
-    Message,
-    blocking::Connection,
-    zvariant::{ObjectPath, OwnedFd, OwnedObjectPath, OwnedValue},
-};
+use zbus::{Connection, Message, ObjectPath, OwnedFd, OwnedObjectPath, OwnedVariant};
 
 use crate::bus;
 
@@ -60,7 +56,7 @@ impl Session {
     }
 
     pub(crate) fn is_locked(&self) -> zbus::Result<bool> {
-        let value: OwnedValue = bus::call(
+        let value: OwnedVariant = bus::call(
             &self.connection,
             SERVICE,
             &self.path,
@@ -68,7 +64,7 @@ impl Session {
             "Get",
             &(SESSION, "LockedHint"),
         )?;
-        Ok(value.try_into()?)
+        value.try_into()
     }
 
     /// The computer only goes to sleep after the result was dropped, or after some seconds.
@@ -128,7 +124,7 @@ mod tests {
     fn signals_are_told_apart() {
         let session = ObjectPath::from_static_str_unchecked("/org/freedesktop/login1/session/_31");
         let read_at = |path: &str, interface, member, sleeps: Option<bool>| {
-            let message = Message::signal(path, interface, member).unwrap();
+            let message = Message::signal(path, interface, member);
             let message = match sleeps {
                 Some(sleeps) => message.build(&sleeps),
                 None => message.build(&()),

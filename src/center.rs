@@ -10,7 +10,7 @@ use std::{
 };
 
 use serde::Deserialize;
-use zbus::{blocking::Connection, zvariant::OwnedObjectPath};
+use zbus::{Connection, OwnedObjectPath};
 
 use crate::{
     bluetooth::{self, Bluetooth},

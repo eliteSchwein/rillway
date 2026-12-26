@@ -2,7 +2,7 @@
 
 use std::io;
 
-use zbus::{blocking::Connection, zvariant::OwnedObjectPath};
+use zbus::{Connection, OwnedObjectPath};
 
 use crate::bus::{Objects, call, get, objects, set};
 
@@ -97,7 +97,7 @@ pub(crate) fn perform(connection: &Connection, command: &Command) -> io::Result<
 pub(crate) mod tests {
     use std::collections::HashMap;
 
-    use zbus::zvariant::{OwnedValue, Value};
+    use zbus::{OwnedVariant, Variant};
 
     use super::*;
 
@@ -114,10 +114,10 @@ pub(crate) mod tests {
     fn only_paired_devices_are_listed() -> Result<(), Box<dyn std::error::Error>> {
         let adapter = OwnedObjectPath::try_from("/hci0")?;
         let mut objects = Objects::new();
-        let mut add = |path: &str, interface: &str, values: Vec<(&str, Value<'static>)>| {
+        let mut add = |path: &str, interface: &str, values: Vec<(&str, Variant<'static>)>| {
             let mut properties = HashMap::new();
             for (name, value) in values {
-                properties.insert(name.to_owned(), OwnedValue::try_from(value)?);
+                properties.insert(name.to_owned(), OwnedVariant::try_from(value)?);
             }
             objects
                 .entry(OwnedObjectPath::try_from(path)?)

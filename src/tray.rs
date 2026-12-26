@@ -13,21 +13,24 @@ use std::{
 };
 
 use zbus::{
-    blocking::{Connection, MessageIterator, Proxy, connection::Builder, fdo::DBusProxy},
-    fdo::RequestNameFlags,
+    Connection, MessageStream, OwnedVariant, Proxy, Variant, block_on,
+    connection::Builder,
+    fdo::{DBusProxy, RequestNameFlags},
     message::{Header, Type},
     object_server::SignalEmitter,
-    zvariant::{OwnedValue, Value},
 };
 
-use crate::icons::IconFinder;
+use crate::{
+    bus::{self, Incoming},
+    icons::IconFinder,
+};
 
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 const ITEM: &str = "org.kde.StatusNotifierItem";
 const MENU: &str = "com.canonical.dbusmenu";
 /// An entry's ID, properties and children.
-type MenuLayout = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
+type MenuLayout = (i32, HashMap<String, OwnedVariant>, Vec<OwnedVariant>);
 
 /// Applications often change several properties at once.
 const REFRESH_DELAY: Duration = Duration::from_millis(50);
@@ -129,16 +132,14 @@ fn run(
     requests: &Receiver<Request>,
 ) -> zbus::Result<()> {
     let registry = Registry::default();
-    let connection = Builder::session()?
-        .method_timeout(CALL_TIMEOUT)
-        .serve_at(
-            WATCHER_PATH,
-            Watcher {
-                registry: registry.clone(),
-                events: events.clone(),
-            },
-        )?
-        .build()?;
+    let connection = Builder::session().method_timeout(CALL_TIMEOUT).serve_at(
+        WATCHER_PATH,
+        Watcher {
+            registry: registry.clone(),
+            events: events.clone(),
+        },
+    );
+    let connection = block_on(connection.build())?;
     listen(&connection, events.clone())?;
     let mut tray = Tray {
         hosting: claim_watcher(&connection),
@@ -199,7 +200,8 @@ fn run(
 
 /// Becomes the tray service unless another shell already provides it.
 fn claim_watcher(connection: &Connection) -> bool {
-    match connection.request_name_with_flags(WATCHER, RequestNameFlags::DoNotQueue.into()) {
+    let request = connection.request_name_with_flags(WATCHER, RequestNameFlags::DO_NOT_QUEUE);
+    match block_on(request) {
         Ok(_) => true,
         Err(zbus::Error::NameTaken) => false,
         Err(error) => {
@@ -210,15 +212,13 @@ fn claim_watcher(connection: &Connection) -> bool {
 }
 
 fn listen(connection: &Connection, events: Sender<Request>) -> zbus::Result<()> {
-    let bus = DBusProxy::new(connection)?;
-    let messages = MessageIterator::from(connection);
-    for rule in [
+    let messages = Incoming(MessageStream::from(connection));
+    let rules = [
         format!("type='signal',interface='{ITEM}'"),
         format!("type='signal',interface='{WATCHER}'"),
         "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'".into(),
-    ] {
-        bus.add_match_rule(rule.as_str().try_into()?)?;
-    }
+    ];
+    bus::add_match_rules(connection, &rules)?;
     thread::Builder::new()
         .name("tray-signals".into())
         .spawn(move || {
@@ -262,17 +262,21 @@ impl Tray {
             return;
         }
         let name = format!("org.kde.StatusNotifierHost-{}-rillway", std::process::id());
-        let result = self.connection.request_name(name.as_str()).and_then(|()| {
-            self.watcher()?
-                .call::<_, _, ()>("RegisterStatusNotifierHost", &(name.as_str(),))
+        let result = block_on(async {
+            self.connection.request_name(name.as_str()).await?;
+            let watcher = self.watcher().await?;
+            let arguments = (name.as_str(),);
+            watcher
+                .call::<_, _, ()>("RegisterStatusNotifierHost", &arguments)
+                .await
         });
         if let Err(error) = result {
             eprintln!("rillway: could not register with the tray service: {error}");
         }
     }
 
-    fn watcher(&self) -> zbus::Result<Proxy<'static>> {
-        Proxy::new(&self.connection, WATCHER, WATCHER_PATH, WATCHER)
+    async fn watcher(&self) -> zbus::Result<Proxy<'static>> {
+        Proxy::new(&self.connection, WATCHER, WATCHER_PATH, WATCHER).await
     }
 
     /// Returns whether the items need to be read again.
@@ -282,13 +286,13 @@ impl Tray {
             return true;
         }
         for address in self.registry.remove_service(name) {
-            let result = self.connection.emit_signal(
+            let result = block_on(self.connection.emit_signal(
                 None::<&str>,
                 WATCHER_PATH,
                 WATCHER,
                 "StatusNotifierItemUnregistered",
                 &(address,),
-            );
+            ));
             if let Err(error) = result {
                 eprintln!("rillway: could not announce a closed tray icon: {error}");
             }
@@ -303,9 +307,11 @@ impl Tray {
         let addresses = if self.hosting {
             self.registry.addresses()
         } else {
-            self.watcher()
-                .and_then(|watcher| watcher.get_property("RegisteredStatusNotifierItems"))
-                .unwrap_or_default()
+            block_on(async {
+                let watcher = self.watcher().await?;
+                watcher.get_property("RegisteredStatusNotifierItems").await
+            })
+            .unwrap_or_default()
         };
         let items: Vec<Item> = addresses
             .into_iter()
@@ -319,13 +325,14 @@ impl Tray {
 
     fn read_item(&self, address: &str) -> zbus::Result<Option<Item>> {
         let (service, path) = split_address(address);
-        let proxy = Proxy::new(
+        let properties: bus::Properties = bus::call(
             &self.connection,
             service,
-            path,
+            &path.try_into()?,
             "org.freedesktop.DBus.Properties",
+            "GetAll",
+            &(ITEM,),
         )?;
-        let properties: HashMap<String, OwnedValue> = proxy.call("GetAll", &(ITEM,))?;
         let text = |key: &str| {
             properties
                 .get(key)
@@ -366,8 +373,8 @@ impl Tray {
 
     fn process_name(&self, service: &str) -> Option<String> {
         let name = service.try_into().ok()?;
-        let bus = DBusProxy::new(&self.connection).ok()?;
-        let process = bus.get_connection_unix_process_id(name).ok()?;
+        let bus = block_on(DBusProxy::new(&self.connection)).ok()?;
+        let process = block_on(bus.get_connection_unix_process_id(name)).ok()?;
         let name = std::fs::read_to_string(format!("/proc/{process}/comm")).ok()?;
         Some(name.trim_end().to_owned())
     }
@@ -383,7 +390,14 @@ impl Tray {
     fn call_item(&self, address: &str, method: &str) -> zbus::Result<()> {
         let (service, path) = split_address(address);
         // Wayland clients cannot know global coordinates, so there are none to pass on.
-        Proxy::new(&self.connection, service, path, ITEM)?.call(method, &(0, 0))
+        bus::call(
+            &self.connection,
+            service,
+            &path.try_into()?,
+            ITEM,
+            method,
+            &(0, 0),
+        )
     }
 
     fn open_menu(&self, address: &str) -> zbus::Result<Option<Menu>> {
@@ -405,9 +419,9 @@ impl Tray {
             }));
         };
         // Optional: lets applications fill the menu just in time.
-        let _ = proxy.call::<_, _, bool>("AboutToShow", &(0,));
+        let _ = block_on(proxy.call::<_, _, bool>("AboutToShow", &(0,)));
         let (_, (_, _, children)): (u32, MenuLayout) =
-            proxy.call("GetLayout", &(0, -1, Vec::<&str>::new()))?;
+            block_on(proxy.call("GetLayout", &(0, -1, Vec::<&str>::new())))?;
         let entries = parse_entries(children.iter().map(|child| &**child));
         Ok(Some(Menu {
             address: address.to_owned(),
@@ -421,7 +435,7 @@ impl Tray {
             return Ok(());
         };
         match self.menu_proxy(item)? {
-            Some(proxy) => proxy.call("Event", &(id, "clicked", Value::from(0), 0_u32)),
+            Some(proxy) => block_on(proxy.call("Event", &(id, "clicked", Variant::from(0), 0_u32))),
             None => self.call_item(address, "ContextMenu"),
         }
     }
@@ -431,7 +445,7 @@ impl Tray {
             return Ok(None);
         };
         let service = split_address(&item.address).0.to_owned();
-        Proxy::new(&self.connection, service, path, MENU).map(Some)
+        block_on(Proxy::new(&self.connection, service, path, MENU)).map(Some)
     }
 }
 
@@ -540,28 +554,32 @@ fn split_address(address: &str) -> (&str, &str) {
     }
 }
 
-fn text<'a>(value: &'a Value<'_>) -> Option<&'a str> {
+fn text<'a>(value: &'a Variant<'_>) -> Option<&'a str> {
     match value {
-        Value::Str(text) => Some(text.as_str()),
-        Value::ObjectPath(path) => Some(path.as_str()),
-        Value::Value(value) => text(value),
+        Variant::Str(text) => Some(text.as_str()),
+        Variant::ObjectPath(path) => Some(path.as_str()),
+        Variant::Variant(value) => text(value),
         _ => None,
     }
 }
 
 /// Picks the smallest icon that does not have to be enlarged.
-fn parse_pixmaps(value: &Value<'_>) -> Option<Icon> {
+fn parse_pixmaps(value: &Variant<'_>) -> Option<Icon> {
     const WANTED_SIZE: i32 = 32;
-    let Value::Array(pixmaps) = value else {
+    let Variant::Array(pixmaps) = value else {
         return None;
     };
     let mut candidates: Vec<(i32, i32, Vec<u8>)> = pixmaps
         .iter()
         .filter_map(|pixmap| {
-            let Value::Structure(pixmap) = pixmap else {
+            let Variant::Structure(pixmap) = pixmap else {
                 return None;
             };
-            let [Value::I32(width), Value::I32(height), Value::Array(bytes)] = pixmap.fields()
+            let [
+                Variant::I32(width),
+                Variant::I32(height),
+                Variant::Array(bytes),
+            ] = pixmap.fields()
             else {
                 return None;
             };
@@ -576,7 +594,7 @@ fn parse_pixmaps(value: &Value<'_>) -> Option<Icon> {
             let argb: Vec<u8> = bytes
                 .iter()
                 .filter_map(|byte| match byte {
-                    Value::U8(byte) => Some(*byte),
+                    Variant::U8(byte) => Some(*byte),
                     _ => None,
                 })
                 .collect();
@@ -598,7 +616,7 @@ fn parse_pixmaps(value: &Value<'_>) -> Option<Icon> {
     })
 }
 
-fn parse_entries<'a>(values: impl Iterator<Item = &'a Value<'a>>) -> Vec<MenuEntry> {
+fn parse_entries<'a>(values: impl Iterator<Item = &'a Variant<'a>>) -> Vec<MenuEntry> {
     let mut entries: Vec<MenuEntry> = Vec::new();
     for entry in values.filter_map(parse_entry) {
         // Hidden entries can leave separators without anything to separate.
@@ -613,16 +631,16 @@ fn parse_entries<'a>(values: impl Iterator<Item = &'a Value<'a>>) -> Vec<MenuEnt
     entries
 }
 
-fn parse_entry(value: &Value<'_>) -> Option<MenuEntry> {
+fn parse_entry(value: &Variant<'_>) -> Option<MenuEntry> {
     let structure = match value {
-        Value::Value(value) => return parse_entry(value),
-        Value::Structure(structure) => structure,
+        Variant::Variant(value) => return parse_entry(value),
+        Variant::Structure(structure) => structure,
         _ => return None,
     };
     let [
-        Value::I32(id),
-        Value::Dict(properties),
-        Value::Array(children),
+        Variant::I32(id),
+        Variant::Dict(properties),
+        Variant::Array(children),
     ] = structure.fields()
     else {
         return None;
@@ -632,11 +650,11 @@ fn parse_entry(value: &Value<'_>) -> Option<MenuEntry> {
             .iter()
             .find(|(key, _)| text(key) == Some(name))
             .map(|(_, value)| match value {
-                Value::Value(value) => &**value,
+                Variant::Variant(value) => &**value,
                 value => value,
             })
     };
-    let flag = |name| !matches!(property(name), Some(Value::Bool(false)));
+    let flag = |name| !matches!(property(name), Some(Variant::Bool(false)));
     if !flag("visible") {
         return None;
     }
@@ -650,7 +668,7 @@ fn parse_entry(value: &Value<'_>) -> Option<MenuEntry> {
         id: *id,
         label: strip_mnemonic(property("label").and_then(text).unwrap_or_default()),
         enabled: flag("enabled"),
-        checked: checkable.then(|| matches!(property("toggle-state"), Some(Value::I32(1)))),
+        checked: checkable.then(|| matches!(property("toggle-state"), Some(Variant::I32(1)))),
         children: parse_entries(children.iter()),
     })
 }
@@ -671,16 +689,16 @@ fn strip_mnemonic(label: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use zbus::zvariant::{Structure, StructureBuilder};
+    use zbus::{Structure, wire::StructureBuilder};
 
     use super::*;
 
     fn entry(
         id: i32,
-        properties: &[(&str, Value<'static>)],
-        children: Vec<Value<'static>>,
-    ) -> Value<'static> {
-        let properties: HashMap<String, Value<'static>> = properties
+        properties: &[(&str, Variant<'static>)],
+        children: Vec<Variant<'static>>,
+    ) -> Variant<'static> {
+        let properties: HashMap<String, Variant<'static>> = properties
             .iter()
             .map(|(key, value)| ((*key).to_owned(), value.try_clone().unwrap()))
             .collect();
@@ -690,7 +708,7 @@ mod tests {
             .add_field(children)
             .build()
             .unwrap();
-        Value::Structure(structure)
+        Variant::Structure(structure)
     }
 
     fn action(id: i32, label: &str) -> MenuEntry {
@@ -795,7 +813,7 @@ mod tests {
 
     #[test]
     fn pixmaps_are_converted_and_broken_ones_skipped() {
-        let pixmaps = Value::from(vec![
+        let pixmaps = Variant::from(vec![
             (1_i32, 1_i32, vec![1_u8, 2, 3, 4]),
             (40, 1, vec![0; 160]),
             (32, 32, vec![0; 3]),
@@ -806,7 +824,7 @@ mod tests {
         };
         assert_eq!(width, 40);
         assert_eq!(
-            parse_pixmaps(&Value::from(vec![(1_i32, 1_i32, vec![1_u8, 2, 3, 4])])),
+            parse_pixmaps(&Variant::from(vec![(1_i32, 1_i32, vec![1_u8, 2, 3, 4])])),
             Some(Icon::Pixels {
                 width: 1,
                 height: 1,

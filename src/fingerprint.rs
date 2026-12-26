@@ -7,10 +7,7 @@ use std::{
     time::Duration,
 };
 
-use zbus::{
-    blocking::Connection,
-    zvariant::{ObjectPath, OwnedObjectPath},
-};
+use zbus::{Connection, ObjectPath, OwnedObjectPath, fdo};
 
 use crate::bus;
 
@@ -140,12 +137,16 @@ enum Problem {
 
 impl From<zbus::Error> for Problem {
     fn from(error: zbus::Error) -> Self {
-        let is_missing = matches!(&error, zbus::Error::MethodError(name, ..) if matches!(
-            name.as_str(),
-            "net.reactivated.Fprint.Error.NoSuchDevice"
-                | "net.reactivated.Fprint.Error.NoEnrolledPrints"
-                | "org.freedesktop.DBus.Error.ServiceUnknown"
-        ));
+        let is_missing = match &error {
+            zbus::Error::MethodError(name, ..) => matches!(
+                name.as_str(),
+                "net.reactivated.Fprint.Error.NoSuchDevice"
+                    | "net.reactivated.Fprint.Error.NoEnrolledPrints"
+            ),
+            // The errors of the bus itself have their own type.
+            zbus::Error::FDO(error) => matches!(**error, fdo::Error::ServiceUnknown(_)),
+            _ => false,
+        };
         if is_missing {
             Self::Missing
         } else {
@@ -328,6 +329,8 @@ impl Drop for Reader {
 mod tests {
     use std::cell::{Cell, RefCell};
 
+    use zbus::Message;
+
     use super::*;
 
     const PATH: &str = "/net/reactivated/Fprint/Device/0";
@@ -343,6 +346,21 @@ mod tests {
             self.0.set(self.0.get() + 1);
             Ok(())
         }
+    }
+
+    #[test]
+    fn missing_readers_are_no_failure() -> zbus::Result<()> {
+        let is_missing = |name: &str| -> zbus::Result<bool> {
+            let call = Message::method_call(PATH, "Claim").build(&())?;
+            let reply = Message::error(&call.header(), name).build(&("Some reason",))?;
+            Ok(matches!(zbus::Error::from(reply).into(), Problem::Missing))
+        };
+        assert!(is_missing("net.reactivated.Fprint.Error.NoSuchDevice")?);
+        assert!(is_missing("net.reactivated.Fprint.Error.NoEnrolledPrints")?);
+        assert!(is_missing("org.freedesktop.DBus.Error.ServiceUnknown")?);
+        assert!(!is_missing("net.reactivated.Fprint.Error.AlreadyInUse")?);
+        assert!(!is_missing("org.freedesktop.DBus.Error.NoReply")?);
+        Ok(())
     }
 
     /// Returns what was published, how often the reader was opened, and how often it was

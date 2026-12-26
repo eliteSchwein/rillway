@@ -1,9 +1,6 @@
 //! Reads and changes the power profile of power-profiles-daemon.
 
-use zbus::{
-    blocking::Connection,
-    zvariant::{ObjectPath, OwnedValue},
-};
+use zbus::{Connection, ObjectPath, OwnedVariant};
 
 use crate::{
     PowerProfile,
@@ -56,7 +53,7 @@ pub(crate) fn read(connection: &Connection) -> Option<Power> {
 }
 
 fn parse(properties: &Properties) -> Option<Power> {
-    let available = get::<Vec<OwnedValue>>(properties, "Profiles")?
+    let available = get::<Vec<OwnedVariant>>(properties, "Profiles")?
         .into_iter()
         .filter_map(|entry| {
             profile(&get::<String>(
@@ -86,22 +83,25 @@ pub(crate) fn select(connection: &Connection, profile: PowerProfile) -> zbus::Re
 
 #[cfg(test)]
 mod tests {
-    use zbus::zvariant::Value;
+    use zbus::Variant;
 
     use super::*;
 
     fn properties(active: &str, degraded: &str) -> Properties {
         let entry = |name: &str| {
-            std::collections::HashMap::from([("Profile".to_owned(), Value::from(name.to_owned()))])
+            std::collections::HashMap::from([(
+                "Profile".to_owned(),
+                Variant::from(name.to_owned()),
+            )])
         };
         let profiles = vec![entry("power-saver"), entry("cooler"), entry("performance")];
         [
-            ("Profiles", Value::from(profiles)),
-            ("ActiveProfile", Value::from(active.to_owned())),
-            ("PerformanceDegraded", Value::from(degraded.to_owned())),
+            ("Profiles", Variant::from(profiles)),
+            ("ActiveProfile", Variant::from(active.to_owned())),
+            ("PerformanceDegraded", Variant::from(degraded.to_owned())),
         ]
         .into_iter()
-        .map(|(name, value)| (name.to_owned(), OwnedValue::try_from(value).unwrap()))
+        .map(|(name, value)| (name.to_owned(), OwnedVariant::try_from(value).unwrap()))
         .collect()
     }
 

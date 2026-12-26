@@ -13,13 +13,13 @@ use std::{
 
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use zbus::{
-    blocking::{Connection, MessageIterator, connection::Builder, fdo::DBusProxy},
-    message::Type,
-    zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Value},
+    Connection, DynamicType, MessageStream, OwnedObjectPath, OwnedVariant, Variant, block_on,
+    connection::Builder, fdo::DBusProxy, message::Type,
 };
 
 use crate::{
     TopBar,
+    bus::{self, Incoming},
     streams::{self, Volume},
     visualizer::Source,
 };
@@ -192,7 +192,7 @@ fn run(
     requests: &Receiver<Request>,
     artworks: &Sender<String>,
 ) -> zbus::Result<()> {
-    let connection = Builder::session()?.method_timeout(CALL_TIMEOUT).build()?;
+    let connection = block_on(Builder::session().method_timeout(CALL_TIMEOUT).build())?;
     listen(&connection, events)?;
     let mut reader = Reader {
         connection: connection.clone(),
@@ -319,8 +319,7 @@ fn call(
     method: &str,
     arguments: &(impl serde::Serialize + DynamicType),
 ) -> zbus::Result<()> {
-    connection
-        .call_method(Some(player), PATH, Some(interface), method, arguments)
+    block_on(connection.call_method(Some(player), PATH, Some(interface), method, arguments))
         .map(drop)
 }
 
@@ -328,23 +327,21 @@ fn set(
     connection: &Connection,
     media: &Media,
     property: &str,
-    value: Value<'_>,
+    value: Variant<'_>,
 ) -> zbus::Result<()> {
     let arguments = (PLAYER, property, value);
     call(connection, &media.player, PROPERTIES, "Set", &arguments)
 }
 
 fn listen(connection: &Connection, events: Sender<Request>) -> zbus::Result<()> {
-    let bus = DBusProxy::new(connection)?;
-    let messages = MessageIterator::from(connection);
-    for rule in [
+    let messages = Incoming(MessageStream::from(connection));
+    let rules = [
         format!(
             "type='signal',interface='org.freedesktop.DBus.Properties',path='{PATH}',arg0='{PLAYER}'"
         ),
         "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'".into(),
-    ] {
-        bus.add_match_rule(rule.as_str().try_into()?)?;
-    }
+    ];
+    bus::add_match_rules(connection, &rules)?;
     thread::Builder::new()
         .name("media-signals".into())
         .spawn(move || {
@@ -383,9 +380,8 @@ struct Application {
 impl Reader {
     /// Reading the volume takes additional programs, so it is optional.
     fn read(&mut self, with_volume: bool) -> zbus::Result<Vec<Media>> {
-        let bus = DBusProxy::new(&self.connection)?;
-        let mut players: Vec<String> = bus
-            .list_names()?
+        let bus = block_on(DBusProxy::new(&self.connection))?;
+        let mut players: Vec<String> = block_on(bus.list_names())?
             .into_iter()
             .map(|name| name.to_string())
             .filter(|name| name.starts_with(PREFIX) && name != PROXY_PLAYER)
@@ -432,26 +428,19 @@ impl Reader {
         let process = player
             .try_into()
             .ok()
-            .and_then(|player| bus.get_connection_unix_process_id(player).ok());
+            .and_then(|player| block_on(bus.get_connection_unix_process_id(player)).ok());
         let application = Application { name, process };
         self.applications
             .insert(player.to_owned(), application.clone());
         application
     }
 
-    fn properties(&self, player: &str, interface: &str) -> Option<HashMap<String, OwnedValue>> {
-        self.connection
-            .call_method(
-                Some(player),
-                PATH,
-                Some(PROPERTIES),
-                "GetAll",
-                &(interface,),
-            )
-            .ok()?
-            .body()
-            .deserialize()
-            .ok()
+    fn properties(&self, player: &str, interface: &str) -> Option<HashMap<String, OwnedVariant>> {
+        let arguments = (interface,);
+        let answer =
+            self.connection
+                .call_method(Some(player), PATH, Some(PROPERTIES), "GetAll", &arguments);
+        block_on(answer).ok()?.body().deserialize().ok()
     }
 }
 
@@ -459,13 +448,13 @@ impl Reader {
 fn parse(
     player: String,
     application: String,
-    mut properties: HashMap<String, OwnedValue>,
+    mut properties: HashMap<String, OwnedVariant>,
 ) -> Option<Media> {
     let status = String::try_from(properties.remove("PlaybackStatus")?).ok()?;
     if status == "Stopped" {
         return None;
     }
-    let mut metadata: HashMap<String, OwnedValue> = properties
+    let mut metadata: HashMap<String, OwnedVariant> = properties
         .remove("Metadata")
         .and_then(|metadata| metadata.try_into().ok())
         .unwrap_or_default();
@@ -541,7 +530,7 @@ fn parse(
 }
 
 /// Reads microseconds. Some players send them unsigned.
-fn duration(value: &OwnedValue) -> Option<Duration> {
+fn duration(value: &OwnedVariant) -> Option<Duration> {
     i64::try_from(value)
         .ok()
         .and_then(|value| u64::try_from(value).ok())
@@ -709,14 +698,14 @@ pub(crate) mod tests {
         }
     }
 
-    fn owned(value: Value<'_>) -> OwnedValue {
+    fn owned(value: Variant<'_>) -> OwnedVariant {
         value.try_to_owned().unwrap()
     }
 
-    fn properties(status: &str, title: &str, length: Value<'_>) -> HashMap<String, OwnedValue> {
+    fn properties(status: &str, title: &str, length: Variant<'_>) -> HashMap<String, OwnedVariant> {
         let metadata = HashMap::from([
-            ("xesam:title", Value::from(title)),
-            ("xesam:artist", Value::from(vec!["One", "", "Two"])),
+            ("xesam:title", Variant::from(title)),
+            ("xesam:artist", Variant::from(vec!["One", "", "Two"])),
             ("mpris:length", length),
         ]);
         HashMap::from([
@@ -730,7 +719,7 @@ pub(crate) mod tests {
         ])
     }
 
-    fn read(properties: HashMap<String, OwnedValue>) -> Option<Media> {
+    fn read(properties: HashMap<String, OwnedVariant>) -> Option<Media> {
         parse("a".into(), "A".into(), properties)
     }
 
@@ -757,11 +746,11 @@ pub(crate) mod tests {
     #[test]
     fn live_streams_have_no_length() {
         for (length, expected) in [
-            (Value::from(9_000_000_i64), Some(9)),
-            (Value::from(9_000_000_u64), Some(9)),
-            (Value::from(0_i64), None),
-            (Value::from(-1_i64), None),
-            (Value::from(i64::MAX), None),
+            (Variant::from(9_000_000_i64), Some(9)),
+            (Variant::from(9_000_000_u64), Some(9)),
+            (Variant::from(0_i64), None),
+            (Variant::from(-1_i64), None),
+            (Variant::from(i64::MAX), None),
         ] {
             let media = read(properties("Playing", "x", length)).unwrap();
             assert_eq!(media.length, expected.map(Duration::from_secs));
@@ -835,8 +824,8 @@ pub(crate) mod tests {
 
     #[test]
     fn players_control_their_own_volume_unless_they_are_browsers() {
-        let read = |player: &str, volume: Option<Value<'_>>| {
-            let mut properties = properties("Playing", "Title", Value::from(1_i64));
+        let read = |player: &str, volume: Option<Variant<'_>>| {
+            let mut properties = properties("Playing", "Title", Variant::from(1_i64));
             properties.extend(volume.map(|volume| ("Volume".to_owned(), owned(volume))));
             let mut media = parse(format!("{PREFIX}{player}"), "Name".into(), properties).unwrap();
             media.stream = Some(streams::tests::volume(40));

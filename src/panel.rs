@@ -28,9 +28,8 @@ use slint::{
     },
 };
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState, Region},
-    delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
-    delegate_registry, delegate_seat, delegate_shm, delegate_xdg_shell, delegate_xdg_window,
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
+    delegate_dispatch2, delegate_registry,
     output::{OutputHandler, OutputState},
     reexports::protocols::{
         wp::{
@@ -1552,7 +1551,7 @@ impl<S: WaylandSurface> SlintSurface<S> {
         surface.set_buffer_scale(self.scale as i32);
         buffer.attach_to(surface)?;
         surface.damage_buffer(0, 0, width, height);
-        surface.frame(qh, surface.clone());
+        surface.frame(qh, FrameCallbackData(surface.clone()));
         self.frame_pending = true;
         self.layer.commit();
         self.buffer = Some(buffer);
@@ -1837,7 +1836,7 @@ impl Pointer {
         }
         let serial = self
             .pointer
-            .data::<PointerData>()
+            .data::<PointerData<()>>()
             .and_then(PointerData::latest_enter_serial);
         if let (Some(shapes), Some(serial)) = (&self.shapes, serial) {
             shapes.set_shape(serial, shape);
@@ -4664,7 +4663,7 @@ impl PointerHandler for Panel {
         for event in events {
             if let PointerEventKind::Press { serial, .. } = event.kind {
                 self.last_press = pointer
-                    .data::<PointerData>()
+                    .data::<PointerData<()>>()
                     .map(|data| (data.seat().clone(), serial));
             }
             let is_enter = matches!(event.kind, PointerEventKind::Enter { .. });
@@ -4860,15 +4859,7 @@ impl ProvidesRegistryState for Panel {
     registry_handlers![OutputState, SeatState];
 }
 
-delegate_compositor!(Panel);
-delegate_output!(Panel);
-delegate_shm!(Panel);
-delegate_layer!(Panel);
-delegate_xdg_shell!(Panel);
-delegate_xdg_window!(Panel);
-delegate_seat!(Panel);
-delegate_pointer!(Panel);
-delegate_keyboard!(Panel);
+delegate_dispatch2!(Panel);
 delegate_registry!(Panel);
 delegate_noop!(Panel: WpViewporter);
 delegate_noop!(Panel: ZxdgExporterV2);
