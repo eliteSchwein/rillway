@@ -762,7 +762,7 @@ mod tests {
         assert!(panels.update(&renderer).unwrap());
         assert!(!panels.update(&renderer).unwrap());
         let layers = desktop.layers(size);
-        let render = |panels: &Panels, progress| {
+        let render_at = |panels: &Panels, progress, time| {
             let scene = Scene {
                 layout: &layout,
                 pose: Pose::new(progress),
@@ -770,9 +770,11 @@ mod tests {
                 labels: &labels,
                 panel: panels.texture(layout.unit),
                 tick: 3.0,
+                time,
             };
             render_with(&renderer, size, || painter.paint(size, &scene))
         };
+        let render = |panels: &Panels, progress| render_at(panels, progress, 1.0);
         let pixel = |image: &[u8], x: i32, y: i32| {
             let start = ((y * size.0 + x) * 4) as usize;
             [image[start], image[start + 1], image[start + 2]]
@@ -786,6 +788,20 @@ mod tests {
         let last = render(&panels, 1.0);
         assert!(last.chunks(4).any(|pixel| pixel[1] > 180 && pixel[0] < 20));
         assert_ne!(pixel(&last, 200, 200), [0, 200, 0]);
+
+        // Only the warning on the locked window moves.
+        let later = render_at(&panels, 1.0, 1.7);
+        let moved: Vec<usize> = (0..last.len() / 4)
+            .filter(|index| later[index * 4..][..4] != last[index * 4..][..4])
+            .collect();
+        assert!(moved.len() > 500, "{} pixels moved", moved.len());
+        let corners = layout.corners(&layers[2].area, 2, &Pose::new(1.0));
+        let (left, right) = (corners[0].0 - 1.0, corners[3].0 + 1.0);
+        assert!(
+            moved
+                .iter()
+                .all(|index| (left..=right).contains(&((index % 960) as f32)))
+        );
 
         // The password only changes the panel.
         facts.password_length = 5;

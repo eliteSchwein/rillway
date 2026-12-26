@@ -13,6 +13,8 @@ const VERTEX_SHADER: &str = include_str!("lock.vert");
 const LAYER_SHADER: &str = include_str!("lock.frag");
 const BACKGROUND_SHADER: &str = include_str!("lock-background.frag");
 
+/// After this many seconds, the movements of the warning start again without a jump.
+const WARNING_PERIOD: f32 = 23.4;
 /// `GL_TEXTURE_MAX_ANISOTROPY_EXT`, from an extension that nearly all drivers have.
 const ANISOTROPY: u32 = 0x84FE;
 const ANISOTROPY_EXTENSION: &str = "GL_EXT_texture_filter_anisotropic";
@@ -46,6 +48,13 @@ pub(crate) enum Content {
     Bar(Rc<Texture>),
 }
 
+impl Layer {
+    /// Whether it never stands still.
+    pub(crate) fn is_moving(&self) -> bool {
+        matches!(self.content, Content::Window(_, true))
+    }
+}
+
 /// Everything on one screen.
 pub(crate) struct Scene<'a> {
     pub(crate) layout: &'a Layout,
@@ -57,6 +66,8 @@ pub(crate) struct Scene<'a> {
     pub(crate) panel: Option<&'a Texture>,
     /// Changes a few times per second while something appears.
     pub(crate) tick: f32,
+    /// In seconds, for the warning on windows that must not be shown.
+    pub(crate) time: f32,
 }
 
 pub(crate) struct Painter {
@@ -81,6 +92,8 @@ struct Shape<'a> {
     opacity: f32,
     dash: f32,
     reveal: f32,
+    /// The time for the moving warning, or `None` without one.
+    alarm: Option<f32>,
 }
 
 impl<'a> Shape<'a> {
@@ -97,6 +110,7 @@ impl<'a> Shape<'a> {
             opacity: 1.0,
             dash: 0.0,
             reveal: 1.0,
+            alarm: None,
         }
     }
 
@@ -224,6 +238,11 @@ impl Painter {
                     Content::Window(texture, is_locked) => shapes.push(Shape {
                         frame: with_alpha(if *is_locked { ALARM } else { cold }, detail),
                         cut,
+                        // Keeps neighbouring windows from moving in step.
+                        alarm: is_locked.then(|| {
+                            let phase = (area.x * 0.007 + area.y * 0.003) / unit;
+                            (scene.time + phase) % WARNING_PERIOD
+                        }),
                         // Fades in, because the real window looked different.
                         opacity: if *is_locked {
                             (pose.tilt() * 3.0).min(1.0)
@@ -310,6 +329,7 @@ impl Painter {
                 ("opacity", shape.opacity),
                 ("dash", shape.dash),
                 ("reveal", shape.reveal),
+                ("alarm", shape.alarm.unwrap_or(-1.0)),
             ] {
                 gl.uniform_1_f32(location(name).as_ref(), value);
             }

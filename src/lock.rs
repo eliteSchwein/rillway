@@ -73,6 +73,8 @@ const MAX_CRASHES: u32 = 20;
 const STABLE_TIME: Duration = Duration::from_secs(10);
 /// In bytes. Growing the text would leave copies of it in the memory.
 const MAX_PASSWORD: usize = 512;
+/// The warnings move in steps, because redrawing at the rate of a fast screen is expensive.
+const WARNING_STEP: Duration = Duration::from_millis(33);
 /// How long a frame gets to appear before the session is unlocked.
 const LAST_FRAME: Duration = Duration::from_millis(40);
 
@@ -191,6 +193,8 @@ pub(crate) fn run_screen(is_locked: bool) -> Result<(), Box<dyn Error>> {
             ..Facts::default()
         },
         stage: Stage::Waiting,
+        start: Instant::now(),
+        warning_step: 0,
         failure: None,
         renderer,
         connection: connection.clone(),
@@ -311,6 +315,9 @@ struct Locker {
     password: Password,
     facts: Facts,
     stage: Stage,
+    start: Instant,
+    /// How often the warnings have moved.
+    warning_step: u128,
     /// Why the lock screen has to be started again.
     failure: Option<String>,
     renderer: Renderer,
@@ -334,6 +341,12 @@ struct View {
     layout: Layout,
     layers: Vec<Layer>,
     labels: Vec<Texture>,
+}
+
+impl View {
+    fn has_warnings(&self) -> bool {
+        self.layers.iter().any(Layer::is_moving)
+    }
 }
 
 impl Locker {
@@ -450,6 +463,13 @@ impl Locker {
         if is_animated {
             return Some(ANIMATION_STEP);
         }
+        // Screens that are off do not ask for frames, so nothing has to move there.
+        let has_warnings = self.screens.iter().any(|screen| {
+            !screen.frame_pending && screen.view.as_ref().is_some_and(View::has_warnings)
+        });
+        if has_warnings {
+            return Some(WARNING_STEP);
+        }
         // The clock shows seconds.
         let past = Local::now().timestamp_subsec_millis() % 1000;
         Some(Duration::from_millis(u64::from(1000 - past) + 1))
@@ -467,15 +487,20 @@ impl Locker {
         let now = Instant::now();
         let is_moving = self.stage.is_moving(now);
         let pose = Pose::new(self.stage.progress(now));
+        let time = self.start.elapsed();
+        let warning_step = time.as_millis() / WARNING_STEP.as_millis();
+        let warnings_move = warning_step != self.warning_step;
+        self.warning_step = warning_step;
         for screen in &mut self.screens {
-            screen.needs_frame |= has_changed;
             let Some(view) = &screen.view else {
                 continue;
             };
+            let has_warnings = view.has_warnings();
+            screen.needs_frame |= has_changed || (warnings_move && has_warnings);
             if !screen.needs_frame || screen.frame_pending {
                 continue;
             }
-            if is_moving {
+            if is_moving || has_warnings {
                 let surface = screen.surface.wl_surface();
                 surface.frame(&self.qh, surface.clone());
                 screen.frame_pending = true;
@@ -486,6 +511,7 @@ impl Locker {
                 layers: &view.layers,
                 labels: &view.labels,
                 panel: self.panels.texture(view.layout.unit),
+                time: time.as_secs_f32(),
                 tick: (self.facts.now.timestamp_subsec_millis() / 45) as f32,
             };
             self.renderer
