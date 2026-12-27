@@ -1,5 +1,5 @@
 import { BarText, ClickArea, Icon, Theme } from "common.slint";
-import { SlantedButton, SlantedTabs } from "controls.slint";
+import { SlantedButton, SlantedTabs, SlantedToggle } from "controls.slint";
 import { TileClock } from "desktop-tiles.slint";
 import { LockedWindow } from "locked-window.slint";
 import { PopupFrame, Unfold } from "popup.slint";
@@ -124,6 +124,8 @@ export component ShareWindow inherits Window {
     // Only the visible ones, four in a row.
     in property <[ShareTile]> tiles;
     in property <string> query;
+    // Whether the program may share the same thing again without asking.
+    in property <bool> may-restore;
     in property <string> position;
     in property <int> first-row;
     in property <int> visible-rows;
@@ -135,6 +137,7 @@ export component ShareWindow inherits Window {
     callback scrolled(int);
     callback show-screens(bool);
     callback select-region;
+    callback toggle-restoring;
     callback canceled;
 
     private property <bool> pointer-known;
@@ -300,7 +303,38 @@ export component ShareWindow inherits Window {
                 font-size: 15px;
             }
 
-            SlantedButton {
+            restoring := Rectangle {
+                x: cancel.x - self.width - 18px;
+                y: root.height - 32px;
+                width: caption.preferred-width + 62px;
+                height: 22px;
+
+                caption := BarText {
+                    x: 0px;
+                    width: self.preferred-width;
+                    height: 100%;
+                    text: "DON'T ASK AGAIN";
+                    color: root.may-restore ? Theme.text : Theme.text-muted;
+                    font-size: 14px;
+                    letter-spacing: 1px;
+                }
+
+                SlantedToggle {
+                    x: parent.width - self.width;
+                    checked: root.may-restore;
+                    hovered: restoring-touch.has-hover;
+                    tint: Theme.cyan;
+                }
+
+                restoring-touch := ClickArea {
+                    accessible-role: switch;
+                    accessible-label: "Let the program share this again without asking";
+                    accessible-checked: root.may-restore;
+                    clicked => { root.toggle-restoring(); }
+                }
+            }
+
+            cancel := SlantedButton {
                 x: root.width - self.width - 16px;
                 y: root.height - 32px;
                 text: "CANCEL";

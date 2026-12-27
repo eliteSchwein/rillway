@@ -48,6 +48,9 @@ const PATIENCE: Duration = Duration::from_millis(400);
 pub(crate) struct Request {
     windows: Vec<SharedWindow>,
     screens: Vec<SharedScreen>,
+    /// Whether the program may record the same thing again without asking. The portal only knows
+    /// the default.
+    may_restore: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -69,10 +72,11 @@ struct SharedScreen {
 }
 
 impl Request {
-    fn parse(windows: &str, screens: &str) -> Self {
+    fn parse(windows: &str, screens: &str, may_restore: bool) -> Self {
         Self {
             windows: parse_windows(windows),
             screens: parse_screens(screens),
+            may_restore,
         }
     }
 
@@ -140,24 +144,23 @@ fn parse_screen(list: &mut &str) -> Option<SharedScreen> {
 
 /// What the portal has to read for a choice.
 fn answer(choice: &str, may_restore: bool) -> String {
-    // Lets the program record the same thing again without asking.
     let flags = if may_restore { "r" } else { "" };
     format!("[SELECTION]{flags}/{choice}")
 }
 
-/// Asks through the bar, and prints the choice for the portal. It prints nothing if the user
+/// Asks through the bar, and prints its answer for the portal. It prints nothing if the user
 /// cancels.
 pub(crate) fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let list = |name| env::var_os(name).map(|list| list.to_string_lossy().into_owned());
     let (Some(windows), Some(screens)) = (list(WINDOW_LIST), list(SCREEN_LIST)) else {
         return Err("only the desktop portal of Hyprland can start the share picker".into());
     };
-    let request = Request::parse(&windows, &screens);
+    let may_restore = arguments.iter().any(|argument| argument == ALLOW_RESTORING);
+    let request = Request::parse(&windows, &screens, may_restore);
     match ipc::send(Command::Share(request)) {
-        Ok(choice) => {
-            if !choice.is_empty() {
-                let may_restore = arguments.iter().any(|argument| argument == ALLOW_RESTORING);
-                writeln!(std::io::stdout(), "{}", answer(&choice, may_restore))?;
+        Ok(answer) => {
+            if !answer.is_empty() {
+                writeln!(std::io::stdout(), "{answer}")?;
             }
             Ok(())
         }
@@ -281,6 +284,7 @@ pub(crate) enum ShareEvent {
     /// Contains the position of the monitor among those that are selected on.
     PickRegion(usize, ScreenRegion),
     CancelRegion,
+    ToggleRestoring,
 }
 
 /// In logical pixels of its monitor.
@@ -403,7 +407,8 @@ impl SharePicker {
     /// Ends the question.
     pub(crate) fn answer(self, choice: String) {
         // The portal may have given up.
-        let _ = self.reply.send(Ok(choice));
+        let answer = answer(&choice, self.request.may_restore);
+        let _ = self.reply.send(Ok(answer));
     }
 
     pub(crate) fn fail(self, error: &str) {
@@ -469,6 +474,10 @@ impl SharePicker {
         self.grid.reset(self.results.len(), 0);
     }
 
+    pub(crate) fn toggle_restoring(&mut self) {
+        self.request.may_restore = !self.request.may_restore;
+    }
+
     pub(crate) fn scroll(&mut self, rows: i32) {
         self.grid.scroll(rows);
     }
@@ -530,6 +539,7 @@ impl SharePicker {
         window.set_screens_open(self.page == Page::Screens);
         window.set_window_count(self.windows.len() as i32);
         window.set_screen_count(self.screens.len() as i32);
+        window.set_may_restore(self.request.may_restore);
         window.set_query(self.query.as_str().into());
         window.set_position(self.grid.position("").into());
         window.set_first_row(self.grid.first_row() as i32);
@@ -549,7 +559,7 @@ pub(crate) mod tests {
     const SCREENS: &str = "4:DP-3:0:0:3840:2160;5:a:b;c:-1024:0:1024:600;";
 
     pub(crate) fn request() -> Request {
-        Request::parse(WINDOWS, SCREENS)
+        Request::parse(WINDOWS, SCREENS, true)
     }
 
     fn picker() -> (SharePicker, Receiver<Reply>) {
@@ -620,6 +630,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn restoring_can_be_allowed_and_forbidden() {
+        let answered = |toggles: usize| {
+            let (mut picker, answer) = picker();
+            for _ in 0..toggles {
+                picker.toggle_restoring();
+            }
+            picker.answer("window:17".into());
+            answer.try_recv().unwrap().unwrap()
+        };
+        assert_eq!(answered(0), "[SELECTION]r/window:17");
+        assert_eq!(answered(1), "[SELECTION]/window:17");
+        assert_eq!(answered(2), "[SELECTION]r/window:17");
+    }
+
+    #[test]
     fn windows_and_screens_can_be_chosen() {
         let (mut picker, _answer) = picker();
         let pick = || ShareKey::Grid(GridKey::Pick);
@@ -660,7 +685,7 @@ pub(crate) mod tests {
         let list: String = (0..30)
             .map(|id| format!("{id}[HC>]a[HT>]b[HE>]1[HA>]"))
             .collect();
-        let mut picker = SharePicker::new(Request::parse(&list, SCREENS), reply);
+        let mut picker = SharePicker::new(Request::parse(&list, SCREENS, false), reply);
         assert_eq!(picker.size(2060), (WIDTH, 804));
         assert_eq!(picker.size(500), (WIDTH, 458));
         assert_eq!(picker.size(0), (WIDTH, 285));

@@ -687,6 +687,10 @@ impl Ui {
             let events = events.clone();
             move || emit(&events, UiEvent::Share(ShareEvent::SelectRegion))
         });
+        self.share.on_toggle_restoring({
+            let events = events.clone();
+            move || emit(&events, UiEvent::Share(ShareEvent::ToggleRestoring))
+        });
         self.share.on_canceled({
             let events = events.clone();
             move || emit(&events, UiEvent::ClosePopup)
@@ -3058,6 +3062,11 @@ impl Panel {
                 self.show_share();
                 return;
             }
+            ShareEvent::ToggleRestoring => {
+                share.toggle_restoring();
+                self.show_share();
+                return;
+            }
             ShareEvent::Open(page) => {
                 share.open(page);
                 None
@@ -5406,6 +5415,10 @@ mod tests {
             share_event(ShareEvent::Open(Page::Screens))
         );
         assert_eq!(clicked(370.0, 54.0), share_event(ShareEvent::SelectRegion));
+        assert_eq!(
+            clicked(width as f32 - 130.0, height as f32 - 20.0),
+            share_event(ShareEvent::ToggleRestoring)
+        );
         assert_eq!(
             clicked(width as f32 - 50.0, height as f32 - 20.0),
             [UiEvent::ClosePopup]

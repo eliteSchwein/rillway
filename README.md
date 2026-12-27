@@ -210,7 +210,7 @@ screencopy {
 - `SELECT REGION` darkens all monitors to drag a rectangle on one of them. Escape or a right click goes back
 - Windows with the `no_screen_share` rule appear as locked. They can be chosen, but the compositor only shares a black picture while the rule applies
 - Escape, `CANCEL` or a click elsewhere shares nothing
-- With `allow_token_by_default = true`, programs may share the same thing again without asking
+- `DON'T ASK AGAIN` lets the program share the same thing again later without asking, if it supports that. It is off at first, or on with `allow_token_by_default = true` in the same section of `xdph.conf`
 
 Without a running bar, the picker of the portal opens instead.
 
