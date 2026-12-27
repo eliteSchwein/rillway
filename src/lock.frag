@@ -76,6 +76,17 @@ vec3 warning(vec2 at, vec2 size, float soft) {
     return mix(result, band, is_band * step(100.0, size.y));
 }
 
+// The distance from a straight edge, and the size of a pixel in the same direction. Only distances
+// from a single edge may be measured: where two of them meet, drivers that measure four pixels at
+// once would get another size.
+vec2 measured(float inside) {
+    return vec2(inside, max(fwidth(inside), 0.0001));
+}
+
+vec2 nearest(vec2 a, vec2 b) {
+    return a.x <= b.x ? a : b;
+}
+
 void main() {
     vec2 at = position * extent;
     float shift = 0.0;
@@ -92,11 +103,13 @@ void main() {
     }
 
     vec2 far = extent - at;
-    float inside = min(min(at.x, far.x), min(at.y, far.y));
+    vec2 border = nearest(measured(at.x), measured(far.x));
+    border = nearest(border, nearest(measured(at.y), measured(far.y)));
     // Two opposite corners are cut off.
-    inside = min(inside, (at.x + at.y - cut) * 0.7071);
-    inside = min(inside, (far.x + far.y - cut) * 0.7071);
-    float pixel = max(fwidth(inside), 0.0001);
+    border = nearest(border, measured((at.x + at.y - cut) * 0.7071));
+    border = nearest(border, measured((far.x + far.y - cut) * 0.7071));
+    float inside = border.x;
+    float pixel = border.y;
     float coverage = clamp(inside / pixel + 0.5, 0.0, 1.0);
     if (dash > 0.0) {
         coverage *= step(0.5, fract(at.x / dash));
