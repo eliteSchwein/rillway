@@ -99,30 +99,28 @@ pub(crate) fn is_image(path: &Path) -> bool {
 }
 
 fn read_all(images: Vec<PathBuf>, publish: &(impl Fn(Update) -> bool + Sync)) {
-    let images = Mutex::new(images.into_iter());
-    let next = || images.lock().ok()?.next();
+    in_parallel(images, |path| match read(&path, SIZE, "thumbnails") {
+        Ok(pixels) => publish(Update::Thumbnail(path, pixels)),
+        Err(error) => {
+            eprintln!("rillway: could not read {}: {error}", path.display());
+            true
+        }
+    });
+}
+
+/// Works on some items at a time, until one of them returns false.
+pub(crate) fn in_parallel<T: Send>(items: Vec<T>, work: impl Fn(T) -> bool + Sync) {
+    let items = Mutex::new(items.into_iter());
+    let next = || items.lock().ok()?.next();
     thread::scope(|scope| {
         for _ in 0..WORKERS {
-            scope.spawn(|| {
-                while let Some(path) = next() {
-                    match read(&path, SIZE, "thumbnails") {
-                        Ok(pixels) => {
-                            if !publish(Update::Thumbnail(path, pixels)) {
-                                return;
-                            }
-                        }
-                        Err(error) => {
-                            eprintln!("rillway: could not read {}: {error}", path.display());
-                        }
-                    }
-                }
-            });
+            scope.spawn(|| while next().is_some_and(&work) {});
         }
     });
 }
 
 /// Keeps the small version in the given directory of the cache.
-fn read(path: &Path, size: (u32, u32), directory: &str) -> image::ImageResult<Vec<u8>> {
+pub(crate) fn read(path: &Path, size: (u32, u32), directory: &str) -> image::ImageResult<Vec<u8>> {
     let cached = cache_path(path, directory)?;
     if let Some(cached) = &cached
         && let Ok(image) = image::open(cached)

@@ -31,16 +31,33 @@ impl GridKey {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct Grid {
+    columns: usize,
     count: usize,
     selected: usize,
     first_row: usize,
     visible_rows: usize,
 }
 
+impl Default for Grid {
+    fn default() -> Self {
+        Self::new(Self::COLUMNS)
+    }
+}
+
 impl Grid {
+    /// Unless there is a reason for another number.
     pub(crate) const COLUMNS: usize = 4;
+
+    pub(crate) fn new(columns: usize) -> Self {
+        Self {
+            columns,
+            count: 0,
+            selected: 0,
+            first_row: 0,
+            visible_rows: 0,
+        }
+    }
 
     pub(crate) fn set_visible_rows(&mut self, rows: usize) {
         self.visible_rows = rows;
@@ -54,7 +71,7 @@ impl Grid {
 
     pub(crate) fn select(&mut self, index: usize) {
         self.selected = index.min(self.count.saturating_sub(1));
-        let row = self.selected / Self::COLUMNS;
+        let row = self.selected / self.columns;
         // No row is visible before the window opens for the first time.
         let last_first = (row + 1).saturating_sub(self.visible_rows.max(1));
         self.first_row = self.first_row.clamp(last_first, row);
@@ -67,7 +84,7 @@ impl Grid {
 
     /// Selects one of the visible tiles. Returns whether it exists.
     pub(crate) fn point_at(&mut self, tile: usize) -> bool {
-        let index = self.first_row * Self::COLUMNS + tile;
+        let index = self.first_row * self.columns + tile;
         let exists = index < self.count;
         if exists {
             self.selected = index;
@@ -80,9 +97,9 @@ impl Grid {
         match key {
             GridKey::Move(tiles) => self.select(add(self.selected, tiles)),
             GridKey::MoveRows(rows) => {
-                let index = add(self.selected, rows * Self::COLUMNS as i32);
+                let index = add(self.selected, rows * self.columns as i32);
                 // Stays in its column at the top, and reaches the last tile at the bottom.
-                if rows > 0 || self.selected >= Self::COLUMNS {
+                if rows > 0 || self.selected >= self.columns {
                     self.select(index);
                 }
             }
@@ -99,8 +116,8 @@ impl Grid {
     }
 
     pub(crate) fn visible(&self) -> Range<usize> {
-        let start = (self.first_row * Self::COLUMNS).min(self.count);
-        start..(start + self.visible_rows * Self::COLUMNS).min(self.count)
+        let start = (self.first_row * self.columns).min(self.count);
+        start..(start + self.visible_rows * self.columns).min(self.count)
     }
 
     pub(crate) fn first_row(&self) -> usize {
@@ -112,7 +129,7 @@ impl Grid {
     }
 
     pub(crate) fn rows(&self) -> usize {
-        self.count.div_ceil(Self::COLUMNS)
+        self.count.div_ceil(self.columns)
     }
 
     /// Such as `3 / 12`, or the given text if there are no tiles.

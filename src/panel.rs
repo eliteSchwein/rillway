@@ -79,7 +79,7 @@ use wayland_client::{
 
 use crate::{
     ActivityWindow, AppLauncher, CalendarWindow, ColorPickerWindow, ControlCenter, Cursor,
-    DashboardWindow, DesktopOverview, DesktopPreview, NotificationCenter, RadioWindow,
+    DashboardWindow, DesktopOverview, DesktopPreview, GameCenter, NotificationCenter, RadioWindow,
     RegionWindow, SettingsWindow, ShareWindow, SystemState, SystemWindow, Theme, ToastWindow,
     TopBar, TrayMenu, TrayWindow, WallpaperPicker, activity,
     activity_ui::{self, ActivityView},
@@ -105,6 +105,8 @@ use crate::{
     displays_ui, file_dialog,
     focus::FocusView,
     fonts::{self, Fonts},
+    games::{self, Game},
+    games_ui::{self, GameEvent, GameKey, GameLibrary},
     grid::GridKey,
     guard,
     hyprland::{self, State},
@@ -144,6 +146,7 @@ const DESKTOPS: &str = "DESKTOPS";
 const NOTIFICATIONS: &str = "NOTIFICATIONS";
 const RADIO: &str = "RADIO";
 const WALLPAPERS: &str = "WALLPAPERS";
+const GAMES: &str = "GAMES";
 const CLIPBOARD: &str = "CLIPBOARD";
 const SHARE: &str = "SHARE";
 const TRAY: &str = "TRAY";
@@ -208,6 +211,7 @@ enum UiEvent {
     Color(ColorEvent),
     Calendar(CalendarEvent),
     Picker(PickerEvent),
+    Game(GameEvent),
     Share(ShareEvent),
     Clipboard(ClipboardEvent),
     Settings(SettingsEvent),
@@ -411,6 +415,8 @@ struct Ui {
     toasts_window: UiWindow,
     picker: WallpaperPicker,
     picker_window: UiWindow,
+    games: GameCenter,
+    games_window: UiWindow,
     share: ShareWindow,
     share_window: UiWindow,
     settings: SettingsWindow,
@@ -452,6 +458,8 @@ impl Ui {
         let toasts_window = UiWindow::new(&toasts, &windows)?;
         let picker = WallpaperPicker::new()?;
         let picker_window = UiWindow::new(&picker, &windows)?;
+        let games = GameCenter::new()?;
+        let games_window = UiWindow::new(&games, &windows)?;
         let share = ShareWindow::new()?;
         let share_window = UiWindow::new(&share, &windows)?;
         let settings = SettingsWindow::new()?;
@@ -486,6 +494,8 @@ impl Ui {
             toasts_window,
             picker,
             picker_window,
+            games,
+            games_window,
             share,
             share_window,
             settings,
@@ -509,6 +519,7 @@ impl Ui {
         look.apply(&self.system.global::<Theme>());
         look.apply(&self.toasts.global::<Theme>());
         look.apply(&self.picker.global::<Theme>());
+        look.apply(&self.games.global::<Theme>());
         look.apply(&self.share.global::<Theme>());
         look.apply(&self.settings.global::<Theme>());
     }
@@ -595,6 +606,10 @@ impl Ui {
         });
         self.connect_center(events);
         self.connect_picker(events);
+        games_ui::connect(&self.games, {
+            let events = events.clone();
+            move |event| emit(&events, UiEvent::Game(event))
+        });
         self.connect_share(events);
         self.connect_tray(events);
         self.connect_settings(events);
@@ -1063,6 +1078,11 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let display_requests = displays::start(move |update| display_updates.send(update).is_ok())?;
     let (thumbnails, thumbnail_source) = channel::channel();
     let thumbnail_requests = thumbnails::start(move |update| thumbnails.send(update).is_ok())?;
+    let (game_updates, game_source) = channel::channel();
+    let game_requests = games::start(move |update| game_updates.send(update).is_ok())?;
+    let (banners, banner_source) = channel::channel();
+    let banner_requests =
+        games::start_banners(move |id, pixels, size| banners.send((id, pixels, size)).is_ok())?;
     let (file_results, file_source) = channel::channel::<FileResult>();
     let (pictures, picture_source) = channel::channel();
     let picture_requests =
@@ -1134,6 +1154,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         look: default_look.clone(),
         default_look,
         picker: Picker::default(),
+        games: GameLibrary::default(),
+        game_requests,
+        banner_requests,
         share: None,
         share_number: 0,
         share_updates,
@@ -1346,6 +1369,28 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             if let ChannelEvent::Msg((scheme, preview)) = event {
                 panel.settings.update_preview(scheme, preview);
                 panel.show_settings();
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
+        .insert_source(game_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg(update) = event {
+                let has_new_games = matches!(update, games::Update::Games(_));
+                panel.games.update(update);
+                panel.show_games();
+                if has_new_games {
+                    panel.request_banner();
+                }
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
+        .insert_source(banner_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg((id, pixels, size)) = event {
+                panel.games.set_banner(id, &pixels, size);
+                panel.show_games();
             }
         })
         .map_err(|error| error.error)?;
@@ -1967,6 +2012,9 @@ struct Panel {
     look: Look,
     default_look: Look,
     picker: Picker,
+    games: GameLibrary,
+    game_requests: Sender<(u32, u32)>,
+    banner_requests: Sender<games::Banner>,
     /// The question what to share while it is open.
     share: Option<SharePicker>,
     /// Counts the questions, because pictures for a previous one can still arrive.
@@ -2369,6 +2417,7 @@ impl Panel {
         self.ui.activity.set_reveal(visible);
         self.ui.system.set_reveal(visible);
         self.ui.picker.set_reveal(visible);
+        self.ui.games.set_reveal(visible);
         self.ui.share.set_reveal(visible);
     }
 
@@ -2457,6 +2506,10 @@ impl Panel {
                 UiEvent::ClosePopup => self.close_popup(),
                 UiEvent::Calendar(event) => self.change_calendar(event),
                 UiEvent::Picker(event) => self.handle_picker(event),
+                UiEvent::Game(event) => {
+                    let game = self.games.handle(event).cloned();
+                    self.play(game);
+                }
                 UiEvent::Share(event) => self.handle_share(event),
                 UiEvent::Clipboard(event) => {
                     let content = self.copied.handle(event);
@@ -2526,6 +2579,7 @@ impl Panel {
             CALENDAR => self.open_calendar(bar),
             TRAY => self.open_tray(bar),
             WALLPAPERS => self.open_picker(bar),
+            GAMES => self.open_games(bar),
             CLIPBOARD => self.open_clipboard(bar),
             SETTINGS => self.open_settings(),
             _ => {}
@@ -2559,6 +2613,7 @@ impl Panel {
                     ipc::Window::Desktops => DESKTOPS,
                     ipc::Window::Activity => ACTIVITY,
                     ipc::Window::Wallpapers => WALLPAPERS,
+                    ipc::Window::Games => GAMES,
                     ipc::Window::Clipboard => CLIPBOARD,
                     ipc::Window::Tray => TRAY,
                     ipc::Window::Settings => SETTINGS,
@@ -2920,6 +2975,12 @@ impl Panel {
             if let Some(key) = GridKey::read(event.keysym) {
                 self.handle_picker(PickerEvent::Key(key));
             }
+        } else if self.overlay == Some(GAMES) {
+            let key = GameKey::read(event.keysym, event.utf8.as_deref(), self.is_ctrl_pressed);
+            if let Some(key) = key {
+                let game = self.games.press(&key).cloned();
+                self.play(game);
+            }
         } else if self.overlay == Some(SHARE) {
             let key = ShareKey::read(event.keysym, event.utf8.as_deref(), self.is_ctrl_pressed);
             if let (Some(key), Some(share)) = (key, &mut self.share) {
@@ -2945,6 +3006,54 @@ impl Panel {
             } else {
                 self.show_launcher();
             }
+        }
+    }
+
+    fn open_games(&mut self, id: BarId) {
+        let Some(bar) = self.bar(id) else {
+            return;
+        };
+        let (height, scale) = (self.limit_height(bar, u32::MAX), bar.surface.scale);
+        let size = self.games.open(height, scale);
+        // Finds what was installed in the meantime. Until then, the known ones are shown.
+        if self.game_requests.send(self.games.cover_size()).is_err() {
+            eprintln!("rillway: the list of games is no longer updated");
+        }
+        self.overlay = Some(GAMES);
+        self.show_games();
+        self.request_banner();
+        self.open_popup(
+            id,
+            self.ui.games_window.clone(),
+            size,
+            Placement::Center,
+            "rillway-games",
+        );
+    }
+
+    fn show_games(&mut self) {
+        if self.overlay == Some(GAMES) {
+            self.games.show(&self.ui.games);
+        }
+    }
+
+    fn request_banner(&self) {
+        if self.overlay == Some(GAMES)
+            && let Some(request) = self.games.wanted_banner()
+            && self.banner_requests.send(request).is_err()
+        {
+            eprintln!("rillway: the pictures of games are no longer loaded");
+        }
+    }
+
+    /// Starts the game if one was chosen. Otherwise, another one may be selected now.
+    fn play(&mut self, game: Option<Game>) {
+        if let Some(game) = game {
+            games::play(&game);
+            self.close_popup();
+        } else {
+            self.show_games();
+            self.request_banner();
         }
     }
 
@@ -5575,6 +5684,44 @@ mod tests {
             events.try_iter().collect::<Vec<_>>(),
             [UiEvent::Color(ColorEvent::Cancel)]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn games_can_be_started() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
+        let window = &ui.games_window.window;
+        let mut library = games_ui::tests::library();
+        let (width, height) = library.open(1000, 1);
+        library.show(&ui.games);
+        render(window, width, height);
+        let events = || events.try_iter().collect::<Vec<_>>();
+
+        // The second cover, first while the pointer rests there.
+        let (x, y) = (16.0 + 140.0 + 60.0, 264.0 + 44.0 + 90.0);
+        let position = LogicalPosition::new(x, y);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        assert_eq!(events(), []);
+        let position = LogicalPosition::new(x + 1.0, y);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        assert_eq!(events(), [UiEvent::Game(GameEvent::Point(1))]);
+        click(window, x + 1.0, y);
+        assert_eq!(events().last(), Some(&UiEvent::Game(GameEvent::Start(1))));
+
+        click(window, 90.0, 42.0 + 172.0);
+        assert_eq!(events(), [UiEvent::Game(GameEvent::Play)]);
+        // The third tab.
+        click(window, 16.0 + 2.5 * 116.0, 264.0 + 18.0);
+        assert_eq!(events(), [UiEvent::Game(GameEvent::Store(2))]);
+
+        // Small screens show the covers further up.
+        let (width, height) = library.open(500, 1);
+        library.show(&ui.games);
+        render(window, width, height);
+        click(window, 60.0, 42.0 + 44.0 + 90.0);
+        assert_eq!(events().last(), Some(&UiEvent::Game(GameEvent::Start(0))));
         Ok(())
     }
 

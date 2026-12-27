@@ -532,3 +532,62 @@ export component SlantedToggle inherits Rectangle {
         fill: root.checked ? root.tint : Theme.text-muted;
     }
 }
+
+export component Search inherits Rectangle {
+    in property <string> text;
+    in property <bool> compact;
+
+    private property <bool> cursor-lit: true;
+
+    changed text => { root.cursor-lit = true; }
+    height: 32px;
+
+    Timer {
+        interval: 530ms;
+        running: root.text != "";
+        triggered => { root.cursor-lit = !root.cursor-lit; }
+    }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: root.width / 1px - 1;
+        viewbox-height: 31;
+        commands: "M 0 0 L " + (root.width / 1px - 1) + " 0 L " + (root.width / 1px - 1) + " 21 L " + (root.width / 1px - 11) + " 31 L 0 31 Z";
+        fill: Theme.ink;
+        stroke: root.text != "" ? Theme.cyan : Theme.red-muted;
+        stroke-width: 1px;
+    }
+
+    Icon {
+        x: root.compact ? (parent.width - self.width) / 2 : 12px;
+        width: 14px;
+        commands: "M 9.5 9.5 L 13 13 M 1 5.5 A 4.5 4.5 0 0 1 10 5.5 A 4.5 4.5 0 0 1 1 5.5";
+        stroke: root.text != "" ? Theme.cyan : Theme.text-muted;
+        stroke-width: 1.6px;
+    }
+
+    if !root.compact: Rectangle {
+        x: 36px;
+        width: parent.width - 48px;
+        clip: true;
+
+        typed := BarText {
+            // Keeps the end visible.
+            x: min(0px, parent.width - self.width - 4px);
+            width: self.preferred-width;
+            height: 100%;
+            text: root.text == "" ? "Type to search" : root.text;
+            color: root.text == "" ? Theme.text-muted : Theme.text;
+            font-size: 15px;
+        }
+
+        if root.text != "": Rectangle {
+            x: typed.x + typed.width + 1px;
+            width: 2px;
+            height: 14px;
+            background: Theme.cyan;
+            visible: root.cursor-lit;
+        }
+    }
+}

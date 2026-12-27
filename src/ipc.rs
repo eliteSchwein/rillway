@@ -23,7 +23,7 @@ Usage: rillway [command]
 Without a command, Rillway starts the bar. The commands control the running one:
 
   launcher | notifications | radio | calendar | system | control-center | desktops
-  | activity | clipboard | wallpapers | tray | settings
+  | activity | clipboard | wallpapers | games | tray | settings
                       [toggle | open | close]   a window on the focused monitor
   close               close whichever window is open
   dnd                 [toggle | on | off | status]
@@ -61,6 +61,7 @@ pub(crate) enum Window {
     Activity,
     Clipboard,
     Wallpapers,
+    Games,
     Tray,
     Settings,
 }
@@ -160,6 +161,7 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Command, String> {
         ["activity", change @ ..] => window(Window::Activity, change)?,
         ["clipboard", change @ ..] => window(Window::Clipboard, change)?,
         ["wallpapers", change @ ..] => window(Window::Wallpapers, change)?,
+        ["games", change @ ..] => window(Window::Games, change)?,
         ["tray", change @ ..] => window(Window::Tray, change)?,
         ["settings", change @ ..] => window(Window::Settings, change)?,
         ["wallpaper", "random"] => Command::Panel(PanelCommand::Wallpaper(None)),
@@ -339,6 +341,7 @@ mod tests {
     fn commands_are_parsed() {
         let window = |window, change| Ok(Command::Panel(PanelCommand::Window(window, change)));
         assert_eq!(read("launcher"), window(Window::Launcher, Change::Toggle));
+        assert_eq!(read("games"), window(Window::Games, Change::Toggle));
         assert_eq!(read("radio open"), window(Window::Radio, Change::On));
         assert_eq!(
             read("desktops close"),

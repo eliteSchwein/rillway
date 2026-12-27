@@ -609,7 +609,7 @@ fn read_limited(source: impl Read) -> Option<Vec<u8>> {
 }
 
 /// Streaming services only provide the address of the picture.
-fn download(address: &str) -> Option<Vec<u8>> {
+pub(crate) fn download(address: &str) -> Option<Vec<u8>> {
     let mut curl = Command::new("curl")
         .args(["--silent", "--fail", "--location", "--max-time", "10"])
         // Also applies to redirects.

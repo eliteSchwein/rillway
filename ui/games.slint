@@ -1,0 +1,441 @@
+import { BarText, ClickArea, Icon, Theme } from "common.slint";
+import { Search, SlantedTabs, Sweep } from "controls.slint";
+import { PopupFrame, Unfold } from "popup.slint";
+
+export struct GameTile {
+    name: string,
+    // Only if it needs to be told.
+    store: string,
+    has-cover: bool,
+    cover: image,
+    // Stands in for the cover.
+    has-icon: bool,
+    icon: image,
+    selected: bool,
+}
+
+component Tile inherits Rectangle {
+    in property <GameTile> tile;
+    callback clicked;
+    // Receives the position of the pointer.
+    callback pointed(length, length);
+
+    width: 128px;
+    height: 192px;
+    background: Theme.ink;
+
+    if root.tile.has-cover: Image {
+        width: 100%;
+        height: 100%;
+        source: root.tile.cover;
+        opacity: root.tile.selected ? 1 : 0.78;
+        animate opacity { duration: Theme.hover-time; }
+    }
+
+    if !root.tile.has-cover && root.tile.has-icon: Image {
+        y: 40px;
+        width: 64px;
+        height: 64px;
+        image-fit: contain;
+        source: root.tile.icon;
+    }
+
+    if !root.tile.has-cover: BarText {
+        x: 8px;
+        y: root.tile.has-icon ? 116px : 66px;
+        width: parent.width - 16px;
+        height: 60px;
+        horizontal-alignment: center;
+        vertical-alignment: root.tile.has-icon ? top : center;
+        wrap: word-wrap;
+        overflow: elide;
+        text: root.tile.name;
+        color: root.tile.selected ? Theme.text : Theme.text-muted;
+        font-size: 15px;
+    }
+
+    // Cuts the corner off.
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 127;
+        viewbox-height: 191;
+        commands: "M 128 176 L 128 192 L 112 192 Z";
+        fill: Theme.surface;
+        stroke: Theme.surface;
+        stroke-width: 1px;
+    }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 127;
+        viewbox-height: 191;
+        commands: "M 0 0 L 127 0 L 127 177 L 113 191 L 0 191 Z";
+        stroke: root.tile.selected ? Theme.red : Theme.outline;
+        stroke-width: root.tile.selected ? 2px : 1px;
+        animate stroke { duration: Theme.hover-time; }
+    }
+
+    // The heavy edge along the cut corner, as on the windows.
+    if root.tile.selected: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 127;
+        viewbox-height: 191;
+        commands: "M 127 167 L 127 177 L 113 191 L 103 191 Z";
+        fill: Theme.red;
+    }
+
+    if root.tile.store != "": Rectangle {
+        x: 0px;
+        y: 0px;
+        width: store.preferred-width + 22px;
+        height: 18px;
+
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: self.width / 1px;
+            viewbox-height: 18;
+            commands: "M 0 0 L " + (self.width / 1px) + " 0 L " + (self.width / 1px - 8) + " 18 L 0 18 Z";
+            fill: Theme.cyan;
+        }
+
+        store := BarText {
+            x: 8px;
+            text: root.tile.store;
+            color: Theme.ink;
+            font-size: 12px;
+            letter-spacing: 1px;
+        }
+    }
+
+    touch := ClickArea {
+        accessible-label: root.tile.name;
+        clicked => { root.clicked(); }
+        moved-over => { root.pointed(root.x + self.mouse-x, root.y + self.mouse-y); }
+    }
+}
+
+component PlayButton inherits Rectangle {
+    callback clicked;
+
+    private property <string> outline: "M 14 0 L 149 0 L 135 35 L 0 35 Z";
+    private property <color> tint: touch.has-hover ? Theme.ink : Theme.text;
+
+    width: 150px;
+    height: 36px;
+    animate tint { duration: Theme.hover-time; }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 149;
+        viewbox-height: 35;
+        commands: root.outline;
+        fill: Theme.ink;
+        stroke: Theme.red;
+        stroke-width: 1px;
+    }
+
+    Sweep {
+        lit: touch.has-hover;
+        outline: root.outline;
+    }
+
+    Path {
+        x: 42px;
+        width: 11px;
+        height: 14px;
+        viewbox-width: 11;
+        viewbox-height: 14;
+        commands: "M 0 0 L 11 7 L 0 14 Z";
+        fill: root.tint;
+    }
+
+    BarText {
+        x: 64px;
+        text: "PLAY";
+        color: root.tint;
+        font-size: 18px;
+        letter-spacing: 2px;
+    }
+
+    touch := ClickArea {
+        accessible-label: "Play";
+        clicked => { root.clicked(); }
+    }
+}
+
+component Fact inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+
+    BarText {
+        text: root.label;
+        color: Theme.red;
+        font-size: 12px;
+        letter-spacing: 1px;
+    }
+
+    BarText {
+        text: root.value;
+        color: Theme.cyan;
+        font-size: 17px;
+    }
+}
+
+// Shows the games of all stores. The panel handles the keyboard.
+export component GameCenter inherits Window {
+    // Only the visible ones, seven in a row.
+    in property <[GameTile]> tiles;
+    in property <[string]> stores;
+    in property <int> store;
+    in property <string> query;
+    in property <string> position;
+    in property <bool> loading;
+    // The selected game. Small screens have no room for its banner.
+    in property <bool> has-game;
+    in property <bool> roomy: true;
+    in property <string> name;
+    in property <string> details;
+    in property <string> played;
+    in property <string> last-played;
+    in property <string> size;
+    in property <bool> has-banner;
+    in property <image> banner;
+    in property <int> first-row;
+    in property <int> visible-rows;
+    in property <int> all-rows;
+    in property <float> reveal: 1;
+    // Receive the position among the visible ones.
+    callback started(int);
+    callback pointed(int);
+    callback scrolled(int);
+    callback select-store(int);
+    // Starts the selected one.
+    callback play;
+
+    // Where the pointer was seen last, once it was seen.
+    private property <bool> pointer-known;
+    private property <length> pointer-x;
+    private property <length> pointer-y;
+    private property <length> top: root.roomy ? 264px : 42px;
+
+    title: "Rillway games";
+    background: transparent;
+
+    changed reveal => {
+        if root.reveal < 1 {
+            root.pointer-known = false;
+        }
+    }
+
+    Unfold {
+        width: 100%;
+        height: 100%;
+        reveal: root.reveal;
+
+        PopupFrame {
+            width: 100%;
+            height: 100%;
+            cut: 16px;
+            popup-title: "GAMES";
+
+            if root.roomy: Rectangle {
+                x: 16px;
+                y: 42px;
+                width: root.width - 32px;
+                height: 210px;
+                background: Theme.ink;
+                clip: true;
+
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.banner;
+                    opacity: root.has-banner ? 1 : 0;
+                    animate opacity { duration: root.has-banner ? 200ms : 0ms; }
+                }
+
+                // Keeps the text readable.
+                Rectangle {
+                    background: @linear-gradient(90deg, Theme.ink.with-alpha(94%) 0%, Theme.ink.with-alpha(72%) 38%, Theme.ink.with-alpha(0%) 78%);
+                }
+
+                Rectangle {
+                    x: 0px;
+                    width: 3px;
+                    background: Theme.red;
+                }
+
+                if root.has-game: BarText {
+                    x: 24px;
+                    y: 18px;
+                    height: 18px;
+                    text: root.details;
+                    color: Theme.red;
+                    font-size: 14px;
+                    letter-spacing: 2px;
+                }
+
+                if root.has-game: BarText {
+                    x: 24px;
+                    y: 38px;
+                    width: parent.width - 48px;
+                    height: 42px;
+                    text: root.name;
+                    overflow: elide;
+                    color: Theme.text;
+                    font-size: 34px;
+                }
+
+                if root.has-game: HorizontalLayout {
+                    x: 24px;
+                    y: 92px;
+                    width: self.preferred-width;
+                    height: self.preferred-height;
+                    spacing: 32px;
+
+                    if root.last-played != "": Fact {
+                        label: "LAST PLAYED";
+                        value: root.last-played;
+                    }
+
+                    if root.played != "": Fact {
+                        label: "PLAYED";
+                        value: root.played;
+                    }
+
+                    if root.size != "": Fact {
+                        label: "SIZE";
+                        value: root.size;
+                    }
+                }
+
+                if root.has-game: PlayButton {
+                    x: 24px;
+                    y: 154px;
+                    clicked => { root.play(); }
+                }
+
+                // Cuts the corner off.
+                Path {
+                    x: parent.width - 24px;
+                    y: parent.height - 24px;
+                    width: 24px;
+                    height: 24px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M 25 0 L 25 25 L 0 25 Z";
+                    fill: Theme.surface;
+                }
+
+                Path {
+                    private property <float> w: self.width / 1px - 1;
+
+                    width: 100%;
+                    height: 100%;
+                    viewbox-width: self.w;
+                    viewbox-height: 209;
+                    commands: "M 0 0 L " + self.w + " 0 L " + self.w + " 185 L " + (self.w - 24) + " 209 L 0 209 Z";
+                    stroke: Theme.outline;
+                    stroke-width: 1px;
+                }
+            }
+
+            if root.stores.length > 2: SlantedTabs {
+                x: 16px;
+                y: root.top + 4px;
+                width: root.stores.length * 116px;
+                tabs: root.stores;
+                current: root.store;
+                selected(i) => { root.select-store(i); }
+            }
+
+            Search {
+                x: root.width - self.width - 16px;
+                y: root.top;
+                width: 300px;
+                text: root.query;
+            }
+
+            grid := TouchArea {
+                // Touchpads send many small steps.
+                private property <length> scrolled;
+
+                x: 16px;
+                y: root.top + 44px;
+                width: root.width - 32px;
+                height: root.visible-rows * 204px;
+                scroll-event(event) => {
+                    self.scrolled += event.delta-y;
+                    if abs(self.scrolled / 1px) >= 15 {
+                        root.scrolled(self.scrolled > 0px ? -1 : 1);
+                        self.scrolled = 0px;
+                    }
+                    return EventResult.accept;
+                }
+
+                for tile[i] in root.tiles: Tile {
+                    x: mod(i, 7) * 140px;
+                    y: floor(i / 7) * 204px;
+                    tile: tile;
+                    clicked => { root.started(i); }
+                    pointed(x, y) => {
+                        // A pointer that rests where the window opens must not change what
+                        // Enter starts.
+                        if root.pointer-known && !tile.selected && (x != root.pointer-x || y != root.pointer-y) {
+                            root.pointed(i);
+                        }
+                        root.pointer-known = true;
+                        root.pointer-x = x;
+                        root.pointer-y = y;
+                    }
+                }
+
+                if root.tiles.length == 0: BarText {
+                    y: 70px;
+                    height: 30px;
+                    horizontal-alignment: center;
+                    text: root.loading ? "LOADING" : root.query != "" ? "NO SIGNAL" : "NO GAMES INSTALLED";
+                    color: Theme.text-muted;
+                    font-size: 18px;
+                    letter-spacing: 4px;
+                }
+            }
+
+            // Shows the position while there is more than fits.
+            if root.all-rows > root.visible-rows: Rectangle {
+                x: root.width - 9px;
+                y: grid.y + (grid.height - 12px) * root.first-row / root.all-rows;
+                width: 3px;
+                height: (grid.height - 12px) * root.visible-rows / root.all-rows;
+                background: Theme.red;
+            }
+
+            BarText {
+                // Kept clear of the cut corner.
+                x: 24px;
+                y: root.height - 32px;
+                width: root.width - 140px;
+                height: 20px;
+                overflow: elide;
+                text: !root.roomy && root.has-game ? root.name : "↑ ↓ ← →  SELECT     ENTER  PLAY     TAB  STORE     ESC  CLOSE";
+                color: root.roomy ? Theme.text-muted.with-alpha(60%) : Theme.text;
+                font-size: root.roomy ? 12px : 15px;
+                letter-spacing: 1px;
+            }
+
+            BarText {
+                x: root.width - self.width - 16px;
+                y: root.height - 33px;
+                height: 22px;
+                text: root.position;
+                color: Theme.cyan;
+                font-size: 15px;
+            }
+        }
+    }
+}

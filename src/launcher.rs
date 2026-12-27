@@ -11,6 +11,7 @@ use std::{
     thread,
 };
 
+use serde::Serialize;
 use slint::Image;
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
@@ -38,18 +39,19 @@ const TERMINALS: [(&str, Option<&str>); 7] = [
     ("konsole", Some("-e")),
 ];
 
-#[derive(Clone, Debug, PartialEq)]
-struct App {
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct App {
     /// The name of its desktop entry.
-    id: String,
-    name: String,
+    pub(crate) id: String,
+    pub(crate) name: String,
     /// What kind of application it is.
-    detail: String,
-    keywords: Vec<String>,
-    icon: String,
-    command: Vec<String>,
-    directory: Option<PathBuf>,
-    in_terminal: bool,
+    pub(crate) detail: String,
+    pub(crate) categories: Vec<String>,
+    pub(crate) keywords: Vec<String>,
+    pub(crate) icon: String,
+    pub(crate) command: Vec<String>,
+    pub(crate) directory: Option<PathBuf>,
+    pub(crate) in_terminal: bool,
 }
 
 /// Everything that takes long to read.
@@ -67,7 +69,7 @@ pub(crate) fn start(publish: impl Fn(Catalog) -> bool + Send + 'static) -> io::R
         .spawn(move || {
             loop {
                 let catalog = Catalog {
-                    apps: read_apps(&application_directories()),
+                    apps: installed_apps(),
                     icons: IconFinder::new(),
                     launches: read_launches().unwrap_or_default(),
                 };
@@ -79,7 +81,12 @@ pub(crate) fn start(publish: impl Fn(Catalog) -> bool + Send + 'static) -> io::R
     Ok(sender)
 }
 
-fn application_directories() -> Vec<PathBuf> {
+pub(crate) fn installed_apps() -> Vec<App> {
+    read_apps(&application_directories())
+}
+
+/// The one of the user comes first.
+pub(crate) fn application_directories() -> Vec<PathBuf> {
     data_directories()
         .into_iter()
         .map(|directory| directory.join("applications"))
@@ -181,6 +188,10 @@ fn parse_app(id: String, path: &Path, entry: &str, locale: &str, desktop: &str) 
         id,
         name,
         detail,
+        categories: values
+            .get("Categories")
+            .map(|categories| categories.split(';').map(str::to_owned).collect())
+            .unwrap_or_default(),
         keywords: text("Keywords")
             .split(';')
             .filter(|keyword| !keyword.is_empty())
@@ -604,7 +615,7 @@ impl Launcher {
 }
 
 /// Starts an application and waits until it ends, so that it does not remain as a zombie.
-fn run(app: &App) -> io::Result<()> {
+pub(crate) fn run(app: &App) -> io::Result<()> {
     let mut command = Vec::new();
     if app.in_terminal {
         let (terminal, option) = TERMINALS
@@ -662,13 +673,17 @@ pub(crate) fn scope(slice: &'static str) -> Vec<&'static str> {
     ]
 }
 
-/// Counts how often each application was started.
-fn launches_file() -> Option<PathBuf> {
+pub(crate) fn state_directory() -> Option<PathBuf> {
     let state = env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".local/state")))?;
-    Some(state.join("rillway/launches.json"))
+    Some(state.join("rillway"))
+}
+
+/// Counts how often each application was started.
+fn launches_file() -> Option<PathBuf> {
+    Some(state_directory()?.join("launches.json"))
 }
 
 fn read_launches() -> Option<HashMap<String, u32>> {
@@ -677,12 +692,16 @@ fn read_launches() -> Option<HashMap<String, u32>> {
 
 fn write_launches(launches: &HashMap<String, u32>) -> io::Result<()> {
     let path = launches_file().ok_or_else(|| io::Error::other("there is no home directory"))?;
+    replace_json(&path, launches)
+}
+
+pub(crate) fn replace_json(path: &Path, contents: &impl Serialize) -> io::Result<()> {
     if let Some(directory) = path.parent() {
         fs::create_dir_all(directory)?;
     }
     // Replaced at once, so that it is never incomplete.
     let new = path.with_extension("json.new");
-    fs::write(&new, serde_json::to_vec(launches)?)?;
+    fs::write(&new, serde_json::to_vec(contents)?)?;
     fs::rename(new, path)
 }
 
@@ -695,6 +714,7 @@ pub(crate) mod tests {
             id: name.to_lowercase(),
             name: name.into(),
             detail: detail.into(),
+            categories: Vec::new(),
             keywords: keywords.iter().map(ToString::to_string).collect(),
             icon: String::new(),
             command: vec![format!("/usr/bin/{}", name.to_lowercase())],
