@@ -1,6 +1,7 @@
 import { Avatar } from "avatar.slint";
 import { BarText, ClickArea, Icon, Theme } from "common.slint";
 import { Heading, SelectButton, SelectMenu, SelectOption, SlantedButton, SlantedSlider, SlantedTabs, SlantedToggle, Sweep } from "controls.slint";
+import { MonitorChoice, MonitorMap, MonitorTile } from "monitors.slint";
 import { PopupFrame } from "popup.slint";
 
 export struct SettingsPage {
@@ -55,16 +56,17 @@ component PageButton inherits Rectangle {
     callback clicked;
 
     private property <float> w: self.width / 1px - 1;
-    private property <string> outline: "M 0 0 L " + root.w + " 0 L " + root.w + " 39 L " + (root.w - 12) + " 51 L 0 51 Z";
+    private property <float> h: self.height / 1px - 1;
+    // The lines of the text keep their distance.
+    private property <length> text-top: (self.height - 38px) / 2;
+    private property <string> outline: "M 0 0 L " + root.w + " 0 L " + root.w + " " + (root.h - 12) + " L " + (root.w - 12) + " " + root.h + " L 0 " + root.h + " Z";
     private property <bool> lit: touch.has-hover && !root.page.active;
-
-    height: 52px;
 
     Path {
         width: 100%;
         height: 100%;
         viewbox-width: root.w;
-        viewbox-height: 51;
+        viewbox-height: root.h;
         commands: root.outline;
         fill: root.page.active ? Theme.red-faint : Theme.ink;
         stroke: root.page.active ? Theme.red : Theme.outline;
@@ -84,8 +86,8 @@ component PageButton inherits Rectangle {
         width: 52px;
         height: 100%;
         viewbox-width: 52;
-        viewbox-height: 52;
-        commands: "M 0 0 L 52 0 L 40 52 L 0 52 Z";
+        viewbox-height: root.h + 1;
+        commands: "M 0 0 L 52 0 L 40 " + (root.h + 1) + " L 0 " + (root.h + 1) + " Z";
         fill: root.page.active ? Theme.cyan : root.lit ? transparent : Theme.red-faint;
         animate fill { duration: Theme.hover-time; }
     }
@@ -103,7 +105,7 @@ component PageButton inherits Rectangle {
 
     if !root.compact: BarText {
         x: 62px + sweep.shift;
-        y: 7px;
+        y: root.text-top;
         width: parent.width - 72px - sweep.shift;
         height: 20px;
         text: root.page.title;
@@ -115,7 +117,7 @@ component PageButton inherits Rectangle {
 
     if !root.compact: BarText {
         x: 62px + sweep.shift;
-        y: 27px;
+        y: root.text-top + 20px;
         width: parent.width - 78px - sweep.shift;
         height: 16px;
         text: root.page.details;
@@ -491,6 +493,25 @@ export component SettingsWindow inherits Window {
     in property <bool> can-toggle-bars;
     in property <float> bar-opacity;
     in property <string> bar-opacity-text;
+    // Only those that have their own place.
+    in property <[MonitorTile]> monitor-tiles;
+    in property <float> monitors-width;
+    in property <float> monitors-height;
+    // All that are connected, and the position of the chosen one.
+    in property <[string]> monitor-names;
+    in property <int> monitor;
+    in property <string> monitor-name;
+    in property <string> monitor-details;
+    in property <bool> monitor-on;
+    in property <bool> can-toggle-monitor;
+    in property <[MonitorChoice]> monitor-choices;
+    // Whether the configuration of Hyprland contains what is saved here.
+    in property <bool> monitors-loaded;
+    in property <bool> monitors-changed;
+    in property <bool> monitors-waiting;
+    in property <string> monitors-problem;
+    // How long the changes can still be confirmed, or 0.
+    in property <int> monitors-seconds;
     in property <string> deployed-path;
     in property <bool> has-deployed;
     in property <string> changed-path;
@@ -528,6 +549,15 @@ export component SettingsWindow inherits Window {
     callback set-sound-style(int);
     callback set-lock-volume(float);
     callback play-lock-sounds;
+    callback select-monitor(int);
+    callback move-monitor(int, float, float);
+    callback toggle-monitor;
+    // Contains the positions in `monitor-choices` and of the option.
+    callback choose-for-monitor(int, int);
+    callback apply-monitors;
+    callback discard-monitors;
+    callback keep-monitors;
+    callback revert-monitors;
     callback reset;
     callback wallpapers;
     callback random-wallpaper;
@@ -539,11 +569,14 @@ export component SettingsWindow inherits Window {
     in-out property <bool> reset-armed;
     out property <length> content-height: list.content-height;
     private property <bool> compact: root.width < 760px;
+    // Moves the pages closer together if they would not fit.
+    private property <length> page-step: root.height < 602px ? 50px : 56px;
     private property <length> sidebar: root.compact ? 48px : 264px;
     private property <[string]> icons: [
         "M 1 2 L 13 2 L 13 12 L 1 12 Z M 1 10 L 5 6 L 8 9 L 10 7.5 L 13 10 M 9.5 4.5 L 10.5 4.5",
         "M 1 3 L 13 3 L 13 11 L 1 11 Z M 1 6 L 13 6 M 5 3 L 4 6 M 10 3 L 9 6",
         "M 1 2 L 13 2 L 13 10 L 1 10 Z M 4 13 L 10 13 M 3.5 7.5 L 5 7.5 L 6.5 4 L 8 8 L 9 6 L 10.5 6",
+        "M 1 3 L 8.5 3 L 8.5 9 L 1 9 Z M 3 12 L 6.5 12 M 4.75 9 L 4.75 12 M 10.5 5 L 13 5 L 13 12 L 9.5 12",
         "M 7 1 L 11 6.5 A 4.6 4.6 0 1 1 3 6.5 Z M 7 11 A 2.4 2.4 0 0 0 9.2 8.6",
         "M 1.5 12.5 L 6 1.5 L 8 1.5 L 12.5 12.5 M 3.3 8.5 L 10.7 8.5",
         "M 2 6 L 12 6 L 12 13 L 2 13 Z M 4 6 L 4 4 A 3 3 0 0 1 10 4 L 10 6 M 7 8.5 L 7 10.5",
@@ -554,23 +587,28 @@ export component SettingsWindow inherits Window {
     title: "Rillway settings";
     background: transparent;
 
-    // For the menu with the sounds.
-    out property <bool> menu-opened: sound-menu.opened;
+    // What the menu is for: the position in `monitor-choices`, or -1 for the sounds.
+    private property <int> menu-choice: -1;
+    private property <bool> asks-to-keep: root.monitors-seconds > 0;
+    private property <bool> has-monitor-bar: root.asks-to-keep
+        || (root.page == 3 && (root.monitors-changed || root.monitors-waiting || root.monitors-problem != ""));
+
+    out property <bool> menu-opened: menu.opened;
 
     public function dismiss-menu() {
-        sound-menu.dismiss();
+        menu.dismiss();
     }
 
     public function step-in-menu(rows: int) {
-        sound-menu.step(rows);
+        menu.step(rows);
     }
 
     public function choose-in-menu() {
-        sound-menu.choose();
+        menu.choose();
     }
 
     changed page => {
-        sound-menu.dismiss();
+        menu.dismiss();
         list.content-y = 0px;
         root.reset-armed = false;
     }
@@ -609,8 +647,9 @@ export component SettingsWindow inherits Window {
 
         for item[i] in root.pages: PageButton {
             x: 16px;
-            y: 86px + i * 56px;
+            y: 86px + i * root.page-step;
             width: root.sidebar;
+            height: root.page-step - 4px;
             page: item;
             compact: root.compact;
             commands: root.icons[item.index];
@@ -645,7 +684,7 @@ export component SettingsWindow inherits Window {
             x: root.sidebar + 40px;
             y: 86px;
             width: root.width - self.x - 20px;
-            height: root.height - self.y - 16px;
+            height: root.height - self.y - 16px - (root.has-monitor-bar ? 62px : 0px);
             content-width: self.width;
             content-height: contents.preferred-height;
             // Dragging moves the sliders. The wheel still scrolls.
@@ -790,7 +829,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if (root.page == 0 || root.page == 5) && root.dialog-problem != "": SettingRow {
+                if (root.page == 0 || root.page == 6) && root.dialog-problem != "": SettingRow {
                     text: "Nothing could be chosen";
                     details: root.dialog-problem;
                     details-color: Theme.yellow;
@@ -887,7 +926,64 @@ export component SettingsWindow inherits Window {
                     toggled => { root.toggle-dashboard(i); }
                 }
 
-                if root.page == 3: SettingRow {
+                if root.page == 3 && root.monitor-names.length == 0: SettingRow {
+                    text: "No monitors found";
+                    details: root.monitors-problem != "" ? root.monitors-problem : "This page needs Hyprland";
+                }
+
+                if root.page == 3 && root.monitor-names.length > 0 && !root.monitors-loaded: SettingRow {
+                    text: "hyprland.lua does not load the monitors yet";
+                    details: "Add this line below your own monitors: require(\"rillway.monitors\"). The README explains more";
+                    details-color: Theme.yellow;
+                }
+
+                if root.page == 3 && root.monitor-names.length > 0: MonitorMap {
+                    height: 216px;
+                    tiles: root.monitor-tiles;
+                    total-width: root.monitors-width;
+                    total-height: root.monitors-height;
+                    enabled: !root.asks-to-keep && !root.monitors-waiting;
+                    selected(i) => { root.select-monitor(i); }
+                    moved(i, x, y) => { root.move-monitor(i, x, y); }
+                }
+
+                if root.page == 3 && root.monitor-names.length > 1: Rectangle {
+                    height: 36px;
+
+                    SlantedTabs {
+                        width: 100%;
+                        tabs: root.monitor-names;
+                        current: root.monitor;
+                        selected(i) => { root.select-monitor(i); }
+                    }
+                }
+
+                if root.page == 3 && root.monitor-names.length > 0: ToggleRow {
+                    text: root.monitor-name;
+                    details: root.monitor-details;
+                    checked: root.monitor-on;
+                    enabled: root.can-toggle-monitor;
+                    toggled => { root.toggle-monitor(); }
+                }
+
+                for choice[i] in root.page == 3 ? root.monitor-choices : []: SettingRow {
+                    height: 46px;
+                    text: choice.title;
+                    details: choice.details;
+
+                    SelectButton {
+                        width: 172px;
+                        label: choice.title;
+                        text: choice.options[choice.current].name;
+                        opened: menu.opened && root.menu-choice == i;
+                        clicked => {
+                            root.menu-choice = i;
+                            menu.toggle(self.absolute-position, self.width);
+                        }
+                    }
+                }
+
+                if root.page == 4: SettingRow {
                     text: "Rillway";
                     details: "The bar and its windows";
 
@@ -899,23 +995,23 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.page == 3: ToggleRow {
+                if root.page == 4: ToggleRow {
                     text: "Dark mode";
                     details: root.light ? "Apps are light" : "Apps are dark";
                     checked: !root.light;
                     toggled => { root.set-light(!root.light); }
                 }
 
-                if root.page == 3: SliderRow {
+                if root.page == 4: SliderRow {
                     text: "Contrast";
                     value: root.contrast;
                     value-text: root.contrast-text;
                     moved(value) => { root.set-contrast(value); }
                 }
 
-                if root.page == 3: Heading { text: "SCHEME"; height: 34px; }
+                if root.page == 4: Heading { text: "SCHEME"; height: 34px; }
 
-                if root.page == 3: Rectangle {
+                if root.page == 4: Rectangle {
                     height: 3 * 46px + 18px;
                     background: Theme.ink;
 
@@ -931,7 +1027,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.page == 4: SettingRow {
+                if root.page == 5: SettingRow {
                     text: root.font-name;
                     details: root.has-font ? "Type to search for another one" : root.clock-fonts ? "Not installed, so the font of the text is used" : "Not installed, so Rillway Tech is used";
                     details-color: root.has-font ? Theme.text-muted : Theme.yellow;
@@ -944,7 +1040,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.page == 4: grid := Rectangle {
+                if root.page == 5: grid := Rectangle {
                     private property <int> columns: self.width < 480px ? 2 : 3;
                     private property <length> tile-width: (self.width - 24px - (self.columns - 1) * 6px) / self.columns;
 
@@ -970,7 +1066,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.page == 5: Rectangle {
+                if root.page == 6: Rectangle {
                     height: 112px;
                     background: Theme.ink;
 
@@ -1035,52 +1131,55 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.page == 5: ToggleRow {
+                if root.page == 6: ToggleRow {
                     text: "Window contents";
                     details: root.window-pictures ? "Shows what was open" : "Windows appear as locked";
                     checked: root.window-pictures;
                     toggled => { root.set-window-pictures(!root.window-pictures); }
                 }
 
-                if root.page == 5: ToggleRow {
+                if root.page == 6: ToggleRow {
                     text: "Music";
                     details: "Shows what is playing";
                     checked: root.lock-music;
                     toggled => { root.set-lock-music(!root.lock-music); }
                 }
 
-                if root.page == 5: ToggleRow {
+                if root.page == 6: ToggleRow {
                     text: "Fingerprint";
                     details: "Unlocks, too, if one is enrolled with fprintd";
                     checked: root.fingerprint;
                     toggled => { root.set-fingerprint(!root.fingerprint); }
                 }
 
-                if root.page == 5: ToggleRow {
+                if root.page == 6: ToggleRow {
                     text: "Before sleep";
                     details: "Locks when the computer suspends";
                     checked: root.lock-before-sleep;
                     toggled => { root.set-lock-before-sleep(!root.lock-before-sleep); }
                 }
 
-                if root.page == 5: Heading { text: "SOUND"; height: 32px; }
+                if root.page == 6: Heading { text: "SOUND"; height: 32px; }
 
-                if root.page == 5: ToggleRow {
+                if root.page == 6: ToggleRow {
                     text: "Lock and unlock";
                     details: root.lock-sounds ? "Can be heard" : "Muted";
                     checked: root.lock-sounds;
                     toggled => { root.set-lock-sounds(!root.lock-sounds); }
                 }
 
-                if root.page == 5: SettingRow {
+                if root.page == 6: SettingRow {
                     text: "Style";
 
                     SelectButton {
                         width: 172px;
                         label: "Style";
                         text: root.sound-styles[root.sound-style].name;
-                        opened: sound-menu.opened;
-                        clicked => { sound-menu.toggle(self.absolute-position, self.width); }
+                        opened: menu.opened && root.menu-choice < 0;
+                        clicked => {
+                            root.menu-choice = -1;
+                            menu.toggle(self.absolute-position, self.width);
+                        }
                     }
 
                     SlantedButton {
@@ -1090,29 +1189,29 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.page == 5: SliderRow {
+                if root.page == 6: SliderRow {
                     text: "Volume";
                     value: root.lock-volume;
                     value-text: root.lock-volume-text;
                     moved(value) => { root.set-lock-volume(value); }
                 }
 
-                if (root.page == 3 || root.page == 6) && root.problem != "": SettingRow {
+                if (root.page == 4 || root.page == 7) && root.problem != "": SettingRow {
                     text: "The colors could not be changed";
                     details: root.problem;
                     details-color: Theme.yellow;
                 }
 
-                if root.page == 6: ToggleRow {
+                if root.page == 7: ToggleRow {
                     text: "Color apps like the wallpaper";
                     details: "Uses matugen";
                     checked: root.matugen;
                     toggled => { root.set-matugen(!root.matugen); }
                 }
 
-                if root.page == 6: Heading { text: "APPS"; height: 34px; }
+                if root.page == 7: Heading { text: "APPS"; height: 34px; }
 
-                for template[i] in root.page == 6 ? root.templates : []: ToggleRow {
+                for template[i] in root.page == 7 ? root.templates : []: ToggleRow {
                     height: 46px;
                     text: template.name;
                     details: template.available ? "" : "Not found on this computer";
@@ -1121,7 +1220,7 @@ export component SettingsWindow inherits Window {
                     toggled => { root.toggle-template(i); }
                 }
 
-                if root.page == 7: SettingRow {
+                if root.page == 8: SettingRow {
                     text: "deploy.cfg";
                     details: root.deployed-path;
 
@@ -1133,7 +1232,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.page == 7: SettingRow {
+                if root.page == 8: SettingRow {
                     text: "user.cfg";
                     details: root.changed-path;
 
@@ -1145,7 +1244,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.page == 7: SettingRow {
+                if root.page == 8: SettingRow {
                     text: "Reset";
                     details: "Returns to deploy.cfg, but keeps the wallpaper";
 
@@ -1160,13 +1259,52 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.page == 7: SettingRow {
+                if root.page == 8: SettingRow {
                     text: "Version";
 
                     BarText {
                         text: root.version;
                         color: Theme.cyan;
                         font-size: 15px;
+                    }
+                }
+            }
+        }
+
+        // Stays visible until the changes are confirmed, also on other pages.
+        if root.has-monitor-bar: SettingRow {
+            x: list.x;
+            y: root.height - 70px;
+            width: list.width;
+            text: root.asks-to-keep ? "Keep these monitor settings?"
+                : root.monitors-waiting ? "Changing the monitors"
+                : root.monitors-problem != "" ? "The monitors could not be changed"
+                : "Not applied yet";
+            details: root.asks-to-keep ? "Undone in " + root.monitors-seconds + " s"
+                : root.monitors-waiting ? ""
+                : root.monitors-problem != "" ? root.monitors-problem
+                : "You can check the result before it is saved";
+            details-color: root.asks-to-keep || root.monitors-problem != "" ? Theme.yellow : Theme.text-muted;
+
+            if root.asks-to-keep || (root.monitors-changed && !root.monitors-waiting): SlantedButton {
+                text: root.asks-to-keep ? "UNDO" : "DISCARD";
+                clicked => {
+                    if root.asks-to-keep {
+                        root.revert-monitors();
+                    } else {
+                        root.discard-monitors();
+                    }
+                }
+            }
+
+            if root.asks-to-keep || (root.monitors-changed && !root.monitors-waiting): SlantedButton {
+                text: root.asks-to-keep ? "KEEP" : "APPLY";
+                enabled: root.asks-to-keep || root.monitors-loaded;
+                clicked => {
+                    if root.asks-to-keep {
+                        root.keep-monitors();
+                    } else {
+                        root.apply-monitors();
                     }
                 }
             }
@@ -1182,11 +1320,17 @@ export component SettingsWindow inherits Window {
         }
     }
 
-    sound-menu := SelectMenu {
+    menu := SelectMenu {
         width: 100%;
         height: 100%;
-        options: root.sound-styles;
-        current: root.sound-style;
-        selected(i) => { root.set-sound-style(i); }
+        options: root.menu-choice < 0 ? root.sound-styles : root.monitor-choices[root.menu-choice].options;
+        current: root.menu-choice < 0 ? root.sound-style : root.monitor-choices[root.menu-choice].current;
+        selected(i) => {
+            if root.menu-choice < 0 {
+                root.set-sound-style(i);
+            } else {
+                root.choose-for-monitor(root.menu-choice, i);
+            }
+        }
     }
 }

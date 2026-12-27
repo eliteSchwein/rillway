@@ -100,7 +100,9 @@ use crate::{
     clipboard::{self, ClipboardEvent, Content, Copies},
     color_picker::{self, ColorEvent, Picture as ScreenPicture},
     config::{self, Colors, Config, Element, Settings},
-    controls, dashboard, file_dialog,
+    controls, dashboard,
+    displays::{self, DisplayEditor, DisplayEvent},
+    displays_ui, file_dialog,
     focus::FocusView,
     fonts::{self, Fonts},
     grid::GridKey,
@@ -173,6 +175,7 @@ enum TrayClick {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum UiEvent {
+    Display(DisplayEvent),
     /// Contains the bar that was clicked and the title.
     ToggleOverlay(BarId, &'static str),
     SelectMenuRow(usize),
@@ -812,6 +815,10 @@ impl Ui {
         // An index that does not exist is ignored later.
         let index = |index: i32| usize::try_from(index).unwrap_or(usize::MAX);
         let settings = &self.settings;
+        displays_ui::connect(settings, {
+            let events = events.clone();
+            move |event| emit(&events, UiEvent::Display(event))
+        });
         settings.on_set_matugen(on(events, SettingsEvent::Matugen));
         settings.on_set_light(on(events, SettingsEvent::Light));
         settings.on_set_wallpaper_colors(on(events, SettingsEvent::WallpaperColors));
@@ -1052,6 +1059,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let (previews, preview_source) = channel::channel();
     let preview_requests =
         theme::start_previews(move |scheme, colors| previews.send((scheme, colors)).is_ok())?;
+    let (display_updates, display_source) = channel::channel();
+    let display_requests = displays::start(move |update| display_updates.send(update).is_ok())?;
     let (thumbnails, thumbnail_source) = channel::channel();
     let thumbnail_requests = thumbnails::start(move |update| thumbnails.send(update).is_ok())?;
     let (file_results, file_source) = channel::channel::<FileResult>();
@@ -1138,6 +1147,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         dashboards: Vec::new(),
         thumbnail_requests,
         settings: SettingsView::default(),
+        displays: DisplayEditor::default(),
+        display_requests,
         settings_surface: None,
         is_settings_focused: false,
         is_file_dialog_open: false,
@@ -1264,6 +1275,15 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             if let ChannelEvent::Msg(state) = event {
                 panel.center.update(state);
                 panel.show_center();
+            }
+        })
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
+        .insert_source(display_source, |event, _, panel: &mut Panel| {
+            if let ChannelEvent::Msg(update) = event {
+                panel.displays.update(update, Instant::now());
+                panel.show_displays();
             }
         })
         .map_err(|error| error.error)?;
@@ -1467,6 +1487,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             }
             panel.calendar.update_today(Local::now().date_naive());
             panel.show_calendar();
+            let request = panel.displays.tick(now);
+            panel.request_displays(request);
             next_update = now + Duration::from_secs(1);
         }
         panel.advance_popup(now);
@@ -1970,6 +1992,8 @@ struct Panel {
     file_results: channel::Sender<FileResult>,
     /// The last time a button was pressed, which allows to move a window.
     last_press: Option<(wl_seat::WlSeat, u32)>,
+    displays: DisplayEditor,
+    display_requests: Sender<displays::Request>,
     preview_requests: Sender<ThemeRequest>,
     shown_previews: Option<ThemeRequest>,
     /// Reads the wallpaper for the settings.
@@ -2439,6 +2463,7 @@ impl Panel {
                     self.copy(content);
                 }
                 UiEvent::Settings(event) => self.handle_settings(event),
+                UiEvent::Display(event) => self.change_displays(event),
                 UiEvent::MoveSettings => self.move_settings(),
                 UiEvent::RandomWallpaper => {
                     let result = self
@@ -3445,10 +3470,13 @@ impl Panel {
             is_fixed: true,
         });
         self.ui.settings.set_reset_armed(false);
+        self.request_displays(Some(displays::Request::Read));
         self.show_settings();
     }
 
     fn close_settings(&mut self) {
+        // Nobody could confirm them anymore.
+        self.change_displays(DisplayEvent::Revert);
         self.settings.end_search();
         self.settings.set_dialog_problem(String::new());
         // Lets another one be opened if the portal never answers.
@@ -3557,7 +3585,9 @@ impl Panel {
             }
             return;
         }
-        if event.keysym == Keysym::Escape {
+        if event.keysym == Keysym::Escape && self.displays.seconds_left(Instant::now()).is_some() {
+            self.change_displays(DisplayEvent::Revert);
+        } else if event.keysym == Keysym::Escape {
             if !self.settings.end_search() {
                 self.close_settings();
             }
@@ -3582,6 +3612,33 @@ impl Panel {
     fn handle_settings(&mut self, event: SettingsEvent) {
         let changes = self.settings.handle(event, self.config.settings());
         self.save_settings(&changes);
+    }
+
+    fn change_displays(&mut self, event: DisplayEvent) {
+        let request = self.displays.handle(event);
+        self.request_displays(request);
+    }
+
+    fn request_displays(&mut self, request: Option<displays::Request>) {
+        if let Some(request) = request
+            && self.display_requests.send(request).is_err()
+        {
+            eprintln!("rillway: the monitors can no longer be changed");
+        }
+        self.show_displays();
+    }
+
+    /// Reads them again after one of them was connected, removed or changed.
+    fn refresh_displays(&mut self) {
+        if self.settings_surface.is_some() {
+            self.request_displays(Some(displays::Request::Read));
+        }
+    }
+
+    fn show_displays(&self) {
+        if self.settings_surface.is_some() {
+            displays_ui::show(&self.ui.settings, &self.displays, Instant::now());
+        }
     }
 
     fn show_settings(&mut self) {
@@ -4564,8 +4621,11 @@ impl OutputHandler for Panel {
         if let Err(error) = self.add_bar(output) {
             eprintln!("rillway: could not add a bar: {error}");
         }
+        self.refresh_displays();
     }
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.refresh_displays();
+    }
     fn output_destroyed(
         &mut self,
         _: &Connection,
@@ -4573,6 +4633,7 @@ impl OutputHandler for Panel {
         output: wl_output::WlOutput,
     ) {
         self.remove_bar(|bar| bar.output == output);
+        self.refresh_displays();
     }
 }
 
@@ -5610,7 +5671,7 @@ mod tests {
             clicked(400.0, 220.0),
             event(SettingsEvent::ToggleDashboard(1))
         );
-        open(3);
+        open(4);
         assert_eq!(
             clicked(950.0, 113.0),
             event(SettingsEvent::WallpaperColors(true))
@@ -5618,7 +5679,7 @@ mod tests {
         assert_eq!(clicked(400.0, 169.0), event(SettingsEvent::Light(true)));
         assert_eq!(clicked(400.0, 320.0), event(SettingsEvent::Scheme(0)));
         assert_eq!(clicked(940.0, 412.0), event(SettingsEvent::Scheme(8)));
-        open(4);
+        open(5);
         ui.settings
             .set_fonts(ModelRc::from(["A", "B", "C", "D"].map(|name| FontTile {
                 index: 7,
@@ -5627,7 +5688,7 @@ mod tests {
             })));
         render(window, width, height);
         assert_eq!(clicked(400.0, 220.0), event(SettingsEvent::Font(7)));
-        open(5);
+        open(6);
         assert_eq!(
             clicked(460.0, 175.0),
             [UiEvent::Choose(file_dialog::Kind::LockPicture)]
@@ -5677,9 +5738,9 @@ mod tests {
             event(SettingsEvent::SoundStyle(1))
         );
         settle(window);
-        open(6);
-        assert_eq!(clicked(400.0, 113.0), event(SettingsEvent::Matugen(false)));
         open(7);
+        assert_eq!(clicked(400.0, 113.0), event(SettingsEvent::Matugen(false)));
+        open(8);
         // Only the second click counts.
         assert_eq!(clicked(970.0, 225.0), []);
         assert_eq!(clicked(970.0, 225.0), event(SettingsEvent::Reset));
@@ -5689,6 +5750,85 @@ mod tests {
         render(window, width, height);
         assert_eq!(clicked(40.0, 110.0), event(SettingsEvent::Page(0)));
         assert_eq!(clicked(75.0, 110.0), []);
+        Ok(())
+    }
+
+    #[test]
+    fn monitors_can_be_changed_and_confirmed() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
+        let (width, height) = settings_ui::SIZE;
+        let window = &ui.settings_window.window;
+        let config = Config::load("/does/not/exist".into());
+        let mut view = SettingsView::default();
+        view.handle(SettingsEvent::Page(3), config.settings());
+        view.show(&ui.settings, &config);
+        let now = Instant::now();
+        let mut editor = displays::tests::editor();
+        displays_ui::show(&ui.settings, &editor, now);
+        render(window, width, height);
+        let received = || {
+            let events = events.try_iter().map(|event| match event {
+                UiEvent::Display(event) => Ok(event),
+                other => Err(format!("{other:?}")),
+            });
+            events.collect::<Result<Vec<_>, _>>()
+        };
+        // The map: the first monitor is on the left, the small one at the top right.
+        click(window, 400.0, 190.0);
+        assert_eq!(received()?, [DisplayEvent::Select(0)]);
+        let button = PointerEventButton::Left;
+        let at = |x, y| LogicalPosition::new(x, y);
+        let position = at(400.0, 190.0);
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        let position = at(400.0, 260.0);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        let moved = received()?;
+        assert!(
+            matches!(moved[..], [DisplayEvent::Select(0), DisplayEvent::Move(0, x, y)]
+                if x.abs() < 1.0 && y > 500.0),
+            "{moved:?}"
+        );
+        click(window, 660.0, 324.0);
+        assert_eq!(received()?, [DisplayEvent::Select(1)]);
+        click(window, 400.0, 370.0);
+        assert_eq!(received()?, [DisplayEvent::Toggle]);
+        // The menu of the resolutions.
+        assert!(!ui.settings.get_menu_opened());
+        click(window, 920.0, 421.0);
+        assert!(ui.settings.get_menu_opened());
+        ui.settings.invoke_step_in_menu(1);
+        ui.settings.invoke_choose_in_menu();
+        assert_eq!(received()?, [DisplayEvent::Resolution(1)]);
+
+        // The buttons only appear when there is something to apply.
+        settle(window);
+        click(window, 970.0, 597.0);
+        assert!(!received()?.contains(&DisplayEvent::Apply));
+        editor.handle(DisplayEvent::Resolution(1));
+        displays_ui::show(&ui.settings, &editor, now);
+        render(window, width, height);
+        click(window, 970.0, 597.0);
+        assert_eq!(received()?, [DisplayEvent::Apply]);
+        editor.handle(DisplayEvent::Apply);
+        editor.confirm_trial(now);
+        displays_ui::show(&ui.settings, &editor, now);
+        // Can be confirmed on every page.
+        view.handle(SettingsEvent::Page(0), config.settings());
+        view.show(&ui.settings, &config);
+        render(window, width, height);
+        click(window, 970.0, 597.0);
+        click(window, 890.0, 597.0);
+        assert_eq!(received()?, [DisplayEvent::Keep, DisplayEvent::Revert]);
+
+        // The last page is still there on small screens.
+        let (width, height) = settings_ui::MIN_SIZE;
+        render(window, width, height);
+        click(window, 40.0, 505.0);
+        let last: Vec<_> = events.try_iter().collect();
+        assert_eq!(last, [UiEvent::Settings(SettingsEvent::Page(8))]);
         Ok(())
     }
 

@@ -29,7 +29,7 @@ struct Page {
 }
 
 /// In the order of their contents in `settings.slint`.
-const PAGES: [Page; 8] = [
+const PAGES: [Page; 9] = [
     Page {
         title: "Wallpaper",
         details: "Image, folder, animation",
@@ -58,6 +58,20 @@ const PAGES: [Page; 8] = [
         title: "Dashboard",
         details: "System monitor on a screen",
         settings: &["Full-screen system monitor"],
+    },
+    Page {
+        title: "Monitors",
+        details: "Arrangement, resolution, scale",
+        settings: &[
+            "Arrangement",
+            "Resolution",
+            "Refresh rate",
+            "Scale",
+            "Rotation",
+            "Mirror",
+            "Adaptive sync",
+            "VRR",
+        ],
     },
     Page {
         title: "Colors",
@@ -113,7 +127,7 @@ const PAGES: [Page; 8] = [
 ];
 
 /// The position of the page with the fonts, whose names can be searched, too.
-const FONTS: usize = 4;
+const FONTS: usize = 5;
 
 impl Page {
     /// Which settings contain the text, or `None` if there is nothing. It has to be in lower case.
@@ -867,24 +881,24 @@ mod tests {
         let pages = |view: &SettingsView| -> Vec<usize> {
             view.matches().iter().map(|(page, _)| *page).collect()
         };
-        assert_eq!(pages(&view), [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(pages(&view), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
         view.search(&Key::Text(" ".into()));
         assert!(!view.end_search());
         view.search(&Key::Text("MODE".into()));
-        assert_eq!(view.matches(), [(3, "Dark mode, Light mode".into())]);
-        assert_eq!(view.page, 3);
+        assert_eq!(view.matches(), [(4, "Dark mode, Light mode".into())]);
+        assert_eq!(view.page, 4);
         view.search(&Key::Text("x".into()));
         assert!(pages(&view).is_empty());
         // The page stays if there is nothing.
-        assert_eq!(view.page, 3);
-        view.search(&Key::Move(1));
-        assert_eq!(view.page, 3);
-        assert!(view.end_search());
+        assert_eq!(view.page, 4);
         view.search(&Key::Move(1));
         assert_eq!(view.page, 4);
+        assert!(view.end_search());
+        view.search(&Key::Move(1));
+        assert_eq!(view.page, 5);
         view.search(&Key::Last);
         view.search(&Key::Move(1));
-        assert_eq!(view.page, 7);
+        assert_eq!(view.page, 8);
         // The search ends, but not the page that was found.
         view.search(&Key::Text("wall".into()));
         view.search(&Key::Launch);

@@ -132,6 +132,24 @@ Rillway reads two files in `~/.config/rillway`:
 
 Both use the TOML format, can be links, and are applied as soon as they change. If one contains a mistake, Rillway prints it and uses the other one.
 
+### Monitors
+
+The page `Monitors` arranges and sets up the monitors of Hyprland. It needs the Lua configuration.
+
+- Drag a monitor on the map to move it. It snaps to the edges of the others. The lists below change the resolution, refresh rate, scale, rotation, mirroring and adaptive sync of the selected one, and the switch turns it off. One monitor always stays on
+- `APPLY` only tries the changes. They are undone unless `KEEP` is clicked within 15 seconds, and also with Escape or when the window closes
+- What was kept is in `~/.config/hypr/rillway/monitors.lua`. Monitors are recognized by their description, so they can change their connector, and those that are not connected keep their line
+
+`hyprland.lua` has to load that file, below all other `hl.monitor` calls:
+
+```lua
+if package.searchpath("rillway.monitors", package.path) then
+    require("rillway.monitors")
+end
+```
+
+The file only belongs to one computer, so exclude `.config/hypr/rillway` if you keep your configuration in a repository, for example in `.gitignore` and `.stow-local-ignore`.
+
 ## Calendar
 
 Click the clock or run `rillway calendar`. The window shows the selected day with its week number, and a month whose weeks start on Monday. Turn the pages with the buttons, the mouse wheel, or Page Up and Page Down. Select a day with a click or the arrow keys; `TODAY` or Home returns to the current one.

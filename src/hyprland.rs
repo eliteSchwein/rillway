@@ -394,9 +394,34 @@ fn query<T: DeserializeOwned>(directory: &Path, subject: &str) -> io::Result<T> 
     )?)?)
 }
 
+/// Asks once for something in JSON.
+pub(crate) fn ask<T: DeserializeOwned>(subject: &str) -> io::Result<T> {
+    query(&running()?, subject)
+}
+
+/// Runs Lua code. What it changes in the configuration only lasts until the next `reload`.
+pub(crate) fn evaluate(code: &str) -> io::Result<()> {
+    command(&running()?, &format!("eval {code}"))
+}
+
+pub(crate) fn reload() -> io::Result<()> {
+    command(&running()?, "reload")
+}
+
+fn running() -> io::Result<PathBuf> {
+    socket_directory()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Hyprland is not running"))
+}
+
 fn switch_to(directory: &Path, workspace: i32) -> io::Result<()> {
-    let command = format!("dispatch hl.dsp.focus({{ workspace = \"{workspace}\" }})");
-    let reply = request(directory, &command)?;
+    command(
+        directory,
+        &format!("dispatch hl.dsp.focus({{ workspace = \"{workspace}\" }})"),
+    )
+}
+
+fn command(directory: &Path, command: &str) -> io::Result<()> {
+    let reply = request(directory, command)?;
     match String::from_utf8_lossy(&reply).trim() {
         "ok" => Ok(()),
         error => Err(io::Error::other(error.to_owned())),

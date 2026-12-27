@@ -1,0 +1,119 @@
+import { BarText, ClickArea, Theme } from "common.slint";
+import { SelectOption } from "controls.slint";
+
+// A monitor on the map.
+export struct MonitorTile {
+    // The position among all monitors.
+    index: int,
+    name: string,
+    details: string,
+    // In logical pixels of the desktop.
+    left: float,
+    top: float,
+    wide: float,
+    high: float,
+    active: bool,
+}
+
+// Something to choose for a monitor.
+export struct MonitorChoice {
+    title: string,
+    details: string,
+    options: [SelectOption],
+    current: int,
+}
+
+// Shows where the monitors are, and lets the pointer move them.
+export component MonitorMap inherits Rectangle {
+    in property <[MonitorTile]> tiles;
+    // The size of all of them together.
+    in property <float> total-width;
+    in property <float> total-height;
+    in property <bool> enabled: true;
+    callback selected(int);
+    // Contains the new place in logical pixels of the desktop.
+    callback moved(int, float, float);
+
+    // Leaves room around them to drag something there.
+    private property <float> factor: min((root.width / 1px - 64) / max(1, root.total-width), (root.height / 1px - 56) / max(1, root.total-height));
+    private property <length> start-x: (root.width - root.total-width * root.factor * 1px) / 2;
+    private property <length> start-y: (root.height - root.total-height * root.factor * 1px) / 2;
+
+    background: Theme.ink;
+    clip: true;
+
+    for tile[i] in root.tiles: Rectangle {
+        private property <length> shift-x;
+        private property <length> shift-y;
+        private property <float> w: self.width / 1px - 1;
+        private property <float> h: self.height / 1px - 1;
+        private property <float> cut: min(12, self.h / 3);
+        private property <bool> lit: touch.has-hover || touch.pressed;
+
+        x: root.start-x + tile.left * root.factor * 1px + self.shift-x;
+        y: root.start-y + tile.top * root.factor * 1px + self.shift-y;
+        // The gap tells neighbors apart.
+        width: max(12px, tile.wide * root.factor * 1px - 3px);
+        height: max(12px, tile.high * root.factor * 1px - 3px);
+        z: touch.pressed ? 2 : tile.active ? 1 : 0;
+
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: parent.w;
+            viewbox-height: parent.h;
+            commands: "M 0 0 L " + parent.w + " 0 L " + parent.w + " " + (parent.h - parent.cut) + " L " + (parent.w - parent.cut) + " " + parent.h + " L 0 " + parent.h + " Z";
+            fill: tile.active ? Theme.cyan.mix(Theme.ink, 18%) : parent.lit ? Theme.red-faint : Theme.surface;
+            stroke: tile.active ? Theme.cyan : parent.lit ? Theme.red : Theme.red-muted;
+            stroke-width: 1px;
+            animate fill { duration: Theme.hover-time; }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            BarText {
+                min-width: 0px;
+                horizontal-alignment: center;
+                text: tile.name;
+                overflow: elide;
+                color: tile.active ? Theme.cyan : Theme.text;
+                font-size: root.width > 0px && tile.wide * root.factor < 80 ? 11px : 16px;
+            }
+
+            if tile.wide * root.factor >= 120 && tile.high * root.factor >= 50: BarText {
+                min-width: 0px;
+                horizontal-alignment: center;
+                text: tile.details;
+                overflow: elide;
+                color: Theme.text-muted;
+                font-size: 13px;
+            }
+        }
+
+        touch := ClickArea {
+            accessible-label: tile.name;
+            accessible-item-selected: tile.active;
+            enabled: root.enabled;
+            mouse-cursor: self.pressed ? grabbing : grab;
+            pressed-with => { root.selected(tile.index); }
+            moved => {
+                parent.shift-x += self.mouse-x - self.pressed-x;
+                parent.shift-y += self.mouse-y - self.pressed-y;
+            }
+            clicked => {
+                // Small movements are part of a click.
+                if abs(parent.shift-x / 1px) + abs(parent.shift-y / 1px) > 4 {
+                    root.moved(tile.index, tile.left + parent.shift-x / 1px / root.factor, tile.top + parent.shift-y / 1px / root.factor);
+                }
+            }
+            // Also when the pointer was released elsewhere.
+            changed pressed => {
+                if !self.pressed {
+                    parent.shift-x = 0px;
+                    parent.shift-y = 0px;
+                }
+            }
+        }
+    }
+}
