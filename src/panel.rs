@@ -5823,6 +5823,16 @@ mod tests {
         click(window, 890.0, 597.0);
         assert_eq!(received()?, [DisplayEvent::Keep, DisplayEvent::Revert]);
 
+        // Hyprland does not load the file.
+        view.handle(SettingsEvent::Page(3), config.settings());
+        view.show(&ui.settings, &config);
+        displays_ui::show(&ui.settings, &DisplayEditor::default(), now);
+        ui.settings
+            .set_monitor_names(ModelRc::from(["DP-1".into()]));
+        render(window, width, height);
+        click(window, 970.0, 113.0);
+        assert_eq!(received()?, [DisplayEvent::Link]);
+
         // The last page is still there on small screens.
         let (width, height) = settings_ui::MIN_SIZE;
         render(window, width, height);

@@ -5,7 +5,7 @@
 
 use std::{
     fs, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender},
     thread,
     time::{Duration, Instant},
@@ -32,6 +32,14 @@ const MODULE: &str = "rillway.monitors";
 const HEADER: &str = "\
 -- Written by the settings of Rillway, which replace this file. Monitors that are not connected
 -- keep their line.
+";
+/// Works before there is a file, too.
+const LOADER: &str = "\
+-- Added by the settings of Rillway: loads the monitors that were set up there. Has to stay below
+-- all other monitors.
+if package.searchpath(\"rillway.monitors\", package.path) then
+    require(\"rillway.monitors\")
+end
 ";
 const LINE_START: &str = "hl.monitor({ output = ";
 
@@ -470,6 +478,8 @@ pub(crate) enum DisplayEvent {
     Keep,
     /// Returns to what was before.
     Revert,
+    /// Makes `hyprland.lua` load the file.
+    Link,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -579,6 +589,7 @@ impl DisplayEditor {
                 self.stage = Stage::Waiting;
                 Some(Request::Try(self.draft.clone()))
             }
+            (DisplayEvent::Link, Stage::Editing) if !self.is_loaded => Some(Request::Link),
             (DisplayEvent::Discard, Stage::Editing) => {
                 self.problem.clear();
                 self.draft.clone_from(&self.current);
@@ -728,6 +739,8 @@ pub(crate) enum Request {
     Keep(Vec<Display>),
     /// Loads the configuration again.
     Restore,
+    /// Makes `hyprland.lua` load the file.
+    Link,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -777,6 +790,8 @@ fn run(requests: &Receiver<Request>, publish: impl Fn(Update) -> bool) {
                 (Outcome::Settled, hyprland::reload().and(result))
             }
             Request::Restore => (Outcome::Settled, hyprland::reload()),
+            // Changes that were not applied yet stay.
+            Request::Link => (Outcome::Read, link()),
         };
         if outcome != Outcome::Read {
             thread::sleep(SETTLING);
@@ -831,10 +846,54 @@ fn saved() -> io::Result<String> {
 
 fn is_loaded() -> bool {
     let main = directory().and_then(|directory| fs::read_to_string(directory.join("hyprland.lua")));
-    main.is_ok_and(|main| {
-        main.lines()
-            .any(|line| !line.trim_start().starts_with("--") && line.contains(MODULE))
-    })
+    main.is_ok_and(|main| loads_file(&main))
+}
+
+fn loads_file(main: &str) -> bool {
+    main.lines()
+        .any(|line| !line.trim_start().starts_with("--") && line.contains(MODULE))
+}
+
+/// Adds the loader to `hyprland.lua`, and takes it out again if Hyprland then finds new mistakes.
+fn link() -> io::Result<()> {
+    // The file can be a link into a repository, which has to stay one.
+    let main = fs::canonicalize(directory()?.join("hyprland.lua")).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            io::Error::new(error.kind(), "There is no hyprland.lua")
+        } else {
+            error
+        }
+    })?;
+    let old = fs::read_to_string(&main)?;
+    if loads_file(&old) {
+        return Ok(());
+    }
+    let mistakes = hyprland::config_errors()?;
+    replace(&main, &with_loader(&old))?;
+    let found = hyprland::reload().and_then(|()| hyprland::config_errors());
+    if found.as_ref().is_ok_and(|found| *found == mistakes) {
+        return Ok(());
+    }
+    replace(&main, &old)?;
+    hyprland::reload()?;
+    found?;
+    Err(io::Error::other(
+        "hyprland.lua has to load rillway.monitors, but not at its end",
+    ))
+}
+
+fn with_loader(main: &str) -> String {
+    let main = main.trim_end();
+    let gap = if main.is_empty() { "" } else { "\n\n" };
+    format!("{main}{gap}{LOADER}")
+}
+
+/// Hyprland never sees half of the new contents.
+fn replace(file: &Path, contents: &str) -> io::Result<()> {
+    let new = file.with_extension("lua.new");
+    fs::write(&new, contents)?;
+    fs::set_permissions(&new, fs::metadata(file)?.permissions())?;
+    fs::rename(new, file)
 }
 
 fn save(displays: &[Display]) -> io::Result<()> {
@@ -1099,6 +1158,24 @@ pub(crate) mod tests {
         let last = new.lines().last().unwrap();
         assert!(last.contains("AOC Middle") && last.contains("disabled = true"));
         assert_eq!(compose(&new, &displays), new);
+    }
+
+    #[test]
+    fn the_configuration_is_only_extended_once() {
+        let old = "hl.monitor({ output = \"\" })\n-- require(\"rillway.monitors\")\n\n";
+        assert!(!loads_file(old));
+        let new = with_loader(old);
+        assert!(loads_file(&new) && new.starts_with(old.trim_end()) && new.ends_with("\nend\n"));
+        assert_eq!(with_loader(""), LOADER);
+
+        let mut editor = editor();
+        assert_eq!(editor.handle(DisplayEvent::Link), None);
+        editor.is_loaded = false;
+        editor.handle(DisplayEvent::Transform(1));
+        assert_eq!(editor.handle(DisplayEvent::Apply), None);
+        assert_eq!(editor.handle(DisplayEvent::Link), Some(Request::Link));
+        editor.update(update(Outcome::Read, displays()), Instant::now());
+        assert!(editor.has_changes() && editor.is_loaded());
     }
 
     #[test]

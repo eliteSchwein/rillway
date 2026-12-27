@@ -558,6 +558,8 @@ export component SettingsWindow inherits Window {
     callback discard-monitors;
     callback keep-monitors;
     callback revert-monitors;
+    // Makes the configuration of Hyprland load what is saved here.
+    callback link-monitors;
     callback reset;
     callback wallpapers;
     callback random-wallpaper;
@@ -932,9 +934,14 @@ export component SettingsWindow inherits Window {
                 }
 
                 if root.page == 3 && root.monitor-names.length > 0 && !root.monitors-loaded: SettingRow {
-                    text: "hyprland.lua does not load the monitors yet";
-                    details: "Add this line below your own monitors: require(\"rillway.monitors\"). The README explains more";
+                    text: "Not connected to Hyprland yet";
+                    details: "Changes cannot be saved";
                     details-color: Theme.yellow;
+
+                    SlantedButton {
+                        text: "FIX IT";
+                        clicked => { root.link-monitors(); }
+                    }
                 }
 
                 if root.page == 3 && root.monitor-names.length > 0: MonitorMap {

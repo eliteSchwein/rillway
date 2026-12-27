@@ -51,6 +51,7 @@ pub(crate) fn connect(window: &SettingsWindow, emit: impl Fn(DisplayEvent) + Clo
     window.on_discard_monitors(on(DisplayEvent::Discard));
     window.on_keep_monitors(on(DisplayEvent::Keep));
     window.on_revert_monitors(on(DisplayEvent::Revert));
+    window.on_link_monitors(on(DisplayEvent::Link));
     window.on_select_monitor({
         let emit = emit.clone();
         move |index| {

@@ -140,7 +140,7 @@ The page `Monitors` arranges and sets up the monitors of Hyprland. It needs the 
 - `APPLY` only tries the changes. They are undone unless `KEEP` is clicked within 15 seconds, and also with Escape or when the window closes
 - What was kept is in `~/.config/hypr/rillway/monitors.lua`. Monitors are recognized by their description, so they can change their connector, and those that are not connected keep their line
 
-`hyprland.lua` has to load that file, below all other `hl.monitor` calls:
+`hyprland.lua` has to load that file, below all other `hl.monitor` calls. If it does not, the page shows `FIX IT`, which adds these lines at the end:
 
 ```lua
 if package.searchpath("rillway.monitors", package.path) then

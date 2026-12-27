@@ -408,6 +408,11 @@ pub(crate) fn reload() -> io::Result<()> {
     command(&running()?, "reload")
 }
 
+/// The mistakes in the configuration, as of the last time it was loaded.
+pub(crate) fn config_errors() -> io::Result<Vec<String>> {
+    ask("configerrors")
+}
+
 fn running() -> io::Result<PathBuf> {
     socket_directory()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Hyprland is not running"))
