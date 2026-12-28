@@ -1012,14 +1012,13 @@ export component TopBar inherits Window {
         spacing: 8px;
         alignment: start;
 
-        // Lit while a cable is connected.
-        Rectangle {
+        if root.awake: Rectangle {
             width: 14px;
 
             Icon {
                 y: 10px;
-                commands: Icons.ethernet;
-                stroke: root.wired ? Theme.cyan : Theme.text-muted.with-alpha(45%);
+                commands: Icons.cup;
+                stroke: Theme.cyan;
             }
         }
 
@@ -1033,13 +1032,14 @@ export component TopBar inherits Window {
             }
         }
 
-        if root.awake: Rectangle {
+        // Lit while a cable is connected.
+        Rectangle {
             width: 14px;
 
             Icon {
                 y: 10px;
-                commands: Icons.cup;
-                stroke: Theme.cyan;
+                commands: Icons.ethernet;
+                stroke: root.wired ? Theme.cyan : Theme.text-muted.with-alpha(45%);
             }
         }
 
