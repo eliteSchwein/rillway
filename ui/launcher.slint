@@ -147,6 +147,8 @@ export component AppLauncher inherits Window {
     // How many match, and which of them is the first visible one.
     in property <int> found;
     in property <int> first-visible;
+    // How many rows fit into the window.
+    in property <int> visible-rows: 8;
     in property <bool> loading;
     in property <float> reveal: 1;
     // Receive the position among the visible rows.
@@ -265,7 +267,7 @@ export component AppLauncher inherits Window {
                 x: 16px;
                 y: 96px;
                 width: root.width - 32px;
-                height: 8 * 46px;
+                height: root.visible-rows * 46px;
                 scroll-event(event) => {
                     self.scrolled += event.delta-y;
                     if abs(self.scrolled / 1px) >= 10 {
@@ -322,11 +324,11 @@ export component AppLauncher inherits Window {
             }
 
             // Shows the position while there is more than fits.
-            if root.found > 8: Rectangle {
+            if root.found > root.visible-rows: Rectangle {
                 x: root.width - 9px;
                 y: list.y + list.height * root.first-visible / root.found;
                 width: 3px;
-                height: list.height * 8 / root.found;
+                height: list.height * root.visible-rows / root.found;
                 background: Theme.red;
             }
         }

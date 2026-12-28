@@ -155,6 +155,8 @@ const NOTIFICATIONS_SIZE: (u32, u32) = (460, 600);
 /// The part of an output that popups leave free, for bars and the gap below them.
 const RESERVED_HEIGHT: u32 = 100;
 const POPUP_GAP: i32 = 6;
+/// Keeps the launcher from opening right under the pointer.
+const POINTER_GAP: i32 = 10;
 /// The distance of notifications to the edge of the screen, or to a window there.
 const TOAST_MARGIN: i32 = 8;
 const OPEN_TIME: Duration = Duration::from_millis(220);
@@ -233,12 +235,26 @@ enum Placement {
     Center,
     /// Contains the distance to the right edge.
     Right(i32),
+    /// Contains the distances to the left and the top edge of the screen.
+    At(i32, i32),
 }
 
 impl Placement {
     /// Windows on the left have their cut corner on the other side.
     fn is_left(&self) -> bool {
-        matches!(self, Self::Left(_))
+        matches!(self, Self::Left(_) | Self::At(..))
+    }
+
+    /// Below and to the right of the pointer, or as close to that as the screen allows.
+    fn next_to(pointer: (f32, f32), size: (u32, u32), screen: (f32, f32)) -> Self {
+        let place = |pointer: f32, size: u32, screen: f32, first: i32| {
+            let last = screen as i32 - size as i32 - POPUP_GAP;
+            (pointer as i32 + POINTER_GAP).min(last).max(first)
+        };
+        Self::At(
+            place(pointer.0, size.0, screen.0, POPUP_GAP),
+            place(pointer.1, size.1, screen.1, BAR_HEIGHT as i32 + POPUP_GAP),
+        )
     }
 }
 
@@ -2623,6 +2639,9 @@ impl Panel {
                     return Ok(String::new());
                 }
                 self.close_popup();
+                if window == ipc::Window::Launcher && !is_open && self.open_launcher_at_pointer() {
+                    return Ok(String::new());
+                }
                 if !is_open {
                     let bar = self.focused_bar().ok_or("there is no bar")?.id;
                     self.open_window(bar, title);
@@ -2687,17 +2706,56 @@ impl Panel {
         Ok(String::new())
     }
 
+    /// Below the menu icon.
     fn open_launcher(&mut self, id: BarId) {
+        let layout = launcher::Layout::FULL;
         let Some(bar) = self.bar(id) else {
             return;
         };
-        let (width, height) = launcher::SIZE;
-        let height = self.limit_height(bar, height);
-        let placement = bar.placement(Element::Apps, width);
+        let placement = bar.placement(Element::Apps, layout.size.0);
         bar.ui.set_open_overlay(APPS.into());
+        self.show_launcher_window(id, layout, placement);
+    }
+
+    /// Opens a small launcher next to the pointer. Returns whether its position is known.
+    fn open_launcher_at_pointer(&mut self) -> bool {
+        if !hyprland::is_running() {
+            return false;
+        }
+        let position = match hyprland::pointer_position() {
+            Ok(position) => position,
+            Err(error) => {
+                eprintln!("rillway: could not find the pointer: {error}");
+                return false;
+            }
+        };
+        let Some((monitor, pointer)) = self.desktops.locate(position) else {
+            return false;
+        };
+        let Some(screen) = self.desktops.monitor_size(monitor) else {
+            return false;
+        };
+        let Some(bar) = self.bars.iter().find(|bar| bar.output_name == monitor) else {
+            return false;
+        };
+        let layout = launcher::Layout::COMPACT;
+        let size = (layout.size.0, self.limit_height(bar, layout.size.1));
+        let placement = Placement::next_to(pointer, size, screen);
+        let id = bar.id;
+        // It would cover the window.
+        self.color_picker = None;
+        self.show_launcher_window(id, layout, placement);
+        true
+    }
+
+    fn show_launcher_window(&mut self, id: BarId, layout: launcher::Layout, placement: Placement) {
+        let Some(bar) = self.bar(id) else {
+            return;
+        };
+        let size = (layout.size.0, self.limit_height(bar, layout.size.1));
         self.overlay = Some(APPS);
         self.ui.launcher.set_mirrored(placement.is_left());
-        self.launcher.reset();
+        self.launcher.open(layout);
         // Finds what was installed in the meantime. Until then, the known ones are shown.
         if self.catalog_requests.send(()).is_err() {
             eprintln!("rillway: the list of applications is no longer updated");
@@ -2705,7 +2763,7 @@ impl Panel {
         self.open_popup(
             id,
             self.ui.launcher_window.clone(),
-            (width, height),
+            size,
             placement,
             "rillway-launcher",
         );
@@ -2716,7 +2774,7 @@ impl Panel {
         let Some(bar) = self.bar(id) else {
             return;
         };
-        let (width, height) = launcher::SIZE;
+        let (width, height) = launcher::Layout::FULL.size;
         let height = self.limit_height(bar, height);
         self.overlay = Some(CLIPBOARD);
         self.copied.reset();
@@ -4452,15 +4510,20 @@ impl Panel {
             Some(namespace),
             Some(&output),
         );
-        let (anchor, right, left) = match placement {
-            Placement::Left(margin) => (Anchor::TOP | Anchor::LEFT, 0, margin),
+        let (anchor, top, right, left) = match placement {
+            Placement::Left(margin) => (Anchor::TOP | Anchor::LEFT, POPUP_GAP, 0, margin),
             // The compositor centers surfaces along edges they are not anchored to.
-            Placement::Center => (Anchor::TOP, 0, 0),
-            Placement::Right(margin) => (Anchor::TOP | Anchor::RIGHT, margin, 0),
+            Placement::Center => (Anchor::TOP, POPUP_GAP, 0, 0),
+            Placement::Right(margin) => (Anchor::TOP | Anchor::RIGHT, POPUP_GAP, margin, 0),
+            Placement::At(left, top) => {
+                // Counts from the edges of the screen instead of from the bar.
+                layer.set_exclusive_zone(-1);
+                (Anchor::TOP | Anchor::LEFT, top, 0, left)
+            }
         };
         layer.set_anchor(anchor);
         layer.set_size(size.0, size.1);
-        layer.set_margin(POPUP_GAP, right, 0, left);
+        layer.set_margin(top, right, 0, left);
         // Needed so that Escape closes it.
         layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer.commit();
@@ -4470,7 +4533,8 @@ impl Panel {
         self.popup_bar = Some(id);
         self.occupied = match placement {
             Placement::Left(margin) => (margin + size.0 as i32, 0),
-            Placement::Center => (0, 0),
+            // Notifications only make room for windows that belong to the bar.
+            Placement::Center | Placement::At(..) => (0, 0),
             Placement::Right(margin) => (0, margin + size.0 as i32),
         };
         self.place_toasts();
@@ -6212,7 +6276,7 @@ mod tests {
             launcher::tests::launcher(&names.iter().map(String::as_str).collect::<Vec<_>>());
         launcher.show(&ui.launcher, 1);
         let window = &ui.launcher_window.window;
-        let (width, height) = launcher::SIZE;
+        let (width, height) = launcher::Layout::FULL.size;
         render(window, width, height);
         assert_eq!(ui.launcher.get_rows().row_count(), 8);
 
@@ -6257,7 +6321,7 @@ mod tests {
         history.handle(ClipboardEvent::Point(1));
         history.show(&ui.clipboard);
         let window = &ui.clipboard_window.window;
-        let (width, height) = launcher::SIZE;
+        let (width, height) = launcher::Layout::FULL.size;
         render(window, width, height);
 
         let clicked = |x, y| {
@@ -6470,6 +6534,24 @@ mod tests {
         ui.apply_look(&Look::from_scheme(&scheme).ok_or("the colors are valid")?);
         assert!(frame().iter().any(is_red));
         Ok(())
+    }
+
+    #[test]
+    fn launcher_opens_next_to_the_pointer_and_stays_on_the_screen() {
+        let size = launcher::Layout::COMPACT.size;
+        let at = |x, y| match Placement::next_to((x, y), size, (1920.0, 1080.0)) {
+            Placement::At(left, top) => (left, top),
+            _ => (-1, -1),
+        };
+        assert_eq!(at(500.0, 300.0), (510, 310));
+        // Below the bar, and not beyond the other edges.
+        assert_eq!(at(0.0, 0.0), (10, 40));
+        assert_eq!(at(1919.0, 1079.0), (1920 - 360 - 6, 1080 - 364 - 6));
+        // A screen that is too small shows at least the beginning.
+        assert!(matches!(
+            Placement::next_to((90.0, 90.0), size, (100.0, 100.0)),
+            Placement::At(6, 40)
+        ));
     }
 
     #[test]

@@ -23,8 +23,26 @@ use crate::{
     tray::Icon,
 };
 
-pub(crate) const SIZE: (u32, u32) = (460, 502);
-/// Matches the space in `launcher.slint`.
+/// How large the window is, and how many rows fit into it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Layout {
+    pub(crate) size: (u32, u32),
+    rows: usize,
+}
+
+impl Layout {
+    /// Below the bar.
+    pub(crate) const FULL: Self = Self {
+        size: (460, 502),
+        rows: VISIBLE_ROWS,
+    };
+    /// Next to the pointer. Lower by the height of the missing rows in `launcher.slint`.
+    pub(crate) const COMPACT: Self = Self {
+        size: (360, 364),
+        rows: 5,
+    };
+}
+
 const VISIBLE_ROWS: usize = 8;
 /// Matches the icon size in `launcher.slint`.
 const ICON_SIZE: u32 = 28;
@@ -412,18 +430,31 @@ pub(crate) struct Launcher {
 }
 
 /// Which row of a list is selected, and which ones are visible.
-#[derive(Default)]
 pub(crate) struct Selection {
     count: usize,
+    /// How many are visible at once.
+    rows: usize,
     selected: usize,
     first_visible: usize,
 }
 
+impl Default for Selection {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
 impl Selection {
     pub(crate) fn new(count: usize) -> Self {
+        Self::with_rows(count, VISIBLE_ROWS)
+    }
+
+    fn with_rows(count: usize, rows: usize) -> Self {
         Self {
             count,
-            ..Self::default()
+            rows,
+            selected: 0,
+            first_visible: 0,
         }
     }
 
@@ -436,7 +467,7 @@ impl Selection {
     }
 
     pub(crate) fn visible(&self) -> Range<usize> {
-        self.first_visible..self.count.min(self.first_visible + VISIBLE_ROWS)
+        self.first_visible..self.count.min(self.first_visible + self.rows)
     }
 
     pub(crate) fn select(&mut self, position: usize) {
@@ -444,12 +475,12 @@ impl Selection {
         self.first_visible = self
             .first_visible
             .min(self.selected)
-            .max((self.selected + 1).saturating_sub(VISIBLE_ROWS));
+            .max((self.selected + 1).saturating_sub(self.rows));
     }
 
     /// Goes back to where it was, as far as the list still reaches.
     pub(crate) fn restore(&mut self, position: usize, first_visible: usize) {
-        self.first_visible = first_visible.min(self.count.saturating_sub(VISIBLE_ROWS));
+        self.first_visible = first_visible.min(self.count.saturating_sub(self.rows));
         self.select(position);
     }
 
@@ -460,18 +491,23 @@ impl Selection {
 
     /// Moves the list without the selection leaving the visible part.
     pub(crate) fn scroll(&mut self, rows: isize) {
-        let last = self.count.saturating_sub(VISIBLE_ROWS);
+        let last = self.count.saturating_sub(self.rows);
         self.first_visible = self.first_visible.saturating_add_signed(rows).min(last);
         self.selected = self
             .selected
-            .clamp(self.first_visible, self.first_visible + VISIBLE_ROWS - 1)
+            .clamp(self.first_visible, self.first_visible + self.rows - 1)
             .min(self.count.saturating_sub(1));
     }
 
     /// Other keys than those that move it do nothing.
     pub(crate) fn handle(&mut self, key: &Key) {
         match key {
-            Key::Move(rows) => self.select(self.selected.saturating_add_signed(*rows)),
+            Key::Move(rows) => {
+                // A page must not skip rows where fewer of them are visible.
+                let page = self.rows as isize;
+                let rows = (*rows).clamp(-page, page);
+                self.select(self.selected.saturating_add_signed(rows));
+            }
             Key::First => self.select(0),
             Key::Last => self.select(usize::MAX),
             Key::Text(_)
@@ -483,6 +519,7 @@ impl Selection {
     }
 
     pub(crate) fn show(&self, window: &AppLauncher) {
+        window.set_visible_rows(i32::try_from(self.rows).unwrap_or(i32::MAX));
         window.set_found(i32::try_from(self.count).unwrap_or(i32::MAX));
         window.set_first_visible(i32::try_from(self.first_visible).unwrap_or(i32::MAX));
     }
@@ -510,7 +547,13 @@ impl Launcher {
         self.selection.select(position.unwrap_or(0));
     }
 
-    pub(crate) fn reset(&mut self) {
+    /// Starts over in a window with this layout.
+    pub(crate) fn open(&mut self, layout: Layout) {
+        self.selection.rows = layout.rows;
+        self.reset();
+    }
+
+    fn reset(&mut self) {
         self.query.clear();
         self.search();
     }
@@ -529,7 +572,7 @@ impl Launcher {
             (rank, u32::MAX - launches, app.name.to_lowercase())
         });
         self.results = results.into_iter().map(|(_, index)| index).collect();
-        self.selection = Selection::new(self.results.len());
+        self.selection = Selection::with_rows(self.results.len(), self.selection.rows);
     }
 
     fn selected_app(&self) -> Option<&App> {
@@ -875,6 +918,26 @@ pub(crate) mod tests {
             (0, None)
         );
         assert!(!launcher.launch());
+    }
+
+    #[test]
+    fn compact_layout_shows_fewer_rows() {
+        let all: Vec<String> = (10..30).map(|number| format!("App {number}")).collect();
+        let mut launcher = launcher(&all.iter().map(String::as_str).collect::<Vec<_>>());
+        launcher.open(Layout::COMPACT);
+        assert_eq!(launcher.selection.visible(), 0..5);
+
+        // A page is shorter, too, and searching keeps the layout.
+        launcher.handle(Key::Move(VISIBLE_ROWS as isize));
+        assert_eq!(launcher.selection.selected, 5);
+        assert_eq!(launcher.selection.visible(), 1..6);
+        launcher.handle(Key::Text("app".into()));
+        assert_eq!(launcher.selection.visible(), 0..5);
+        launcher.scroll(100);
+        assert_eq!(launcher.selection.visible(), 15..20);
+
+        launcher.open(Layout::FULL);
+        assert_eq!(launcher.selection.visible(), 0..8);
     }
 
     #[test]

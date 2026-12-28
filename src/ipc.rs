@@ -24,7 +24,8 @@ Without a command, Rillway starts the bar. The commands control the running one:
 
   launcher | notifications | radio | calendar | system | control-center | desktops
   | activity | clipboard | wallpapers | games | tray | settings
-                      [toggle | open | close]   a window on the focused monitor
+                      [toggle | open | close]   a window on the focused monitor;
+                                              the launcher opens next to the pointer
   close               close whichever window is open
   dnd                 [toggle | on | off | status]
   bars                [toggle | on | off | status]   on all monitors

@@ -100,6 +100,13 @@ enum ActiveWindow {
     None {},
 }
 
+/// Where the pointer is, in logical pixels across all monitors.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub(crate) struct PointerPosition {
+    x: f32,
+    y: f32,
+}
+
 /// A window and its place on the monitor in logical pixels.
 #[derive(Debug, PartialEq)]
 pub(crate) struct PlacedWindow<'a> {
@@ -209,6 +216,16 @@ impl State {
             (height, width)
         };
         (size.0 > 0.0 && size.1 > 0.0).then_some(size)
+    }
+
+    /// The monitor at a position, and the position on it.
+    pub(crate) fn locate(&self, position: PointerPosition) -> Option<(&str, (f32, f32))> {
+        self.monitors.iter().find_map(|monitor| {
+            let (width, height) = self.monitor_size(&monitor.name)?;
+            let (x, y) = (position.x - monitor.x, position.y - monitor.y);
+            ((0.0..width).contains(&x) && (0.0..height).contains(&y))
+                .then_some((monitor.name.as_str(), (x, y)))
+        })
     }
 
     /// The windows of a workspace, the last used one at the end.
@@ -399,6 +416,11 @@ pub(crate) fn ask<T: DeserializeOwned>(subject: &str) -> io::Result<T> {
     query(&running()?, subject)
 }
 
+/// Asked every time because no event reports that the pointer has moved.
+pub(crate) fn pointer_position() -> io::Result<PointerPosition> {
+    ask("cursorpos")
+}
+
 /// Runs Lua code. What it changes in the configuration only lasts until the next `reload`.
 pub(crate) fn evaluate(code: &str) -> io::Result<()> {
     command(&running()?, &format!("eval {code}"))
@@ -411,6 +433,10 @@ pub(crate) fn reload() -> io::Result<()> {
 /// The mistakes in the configuration, as of the last time it was loaded.
 pub(crate) fn config_errors() -> io::Result<Vec<String>> {
     ask("configerrors")
+}
+
+pub(crate) fn is_running() -> bool {
+    socket_directory().is_some()
 }
 
 fn running() -> io::Result<PathBuf> {
@@ -547,6 +573,20 @@ pub(crate) mod tests {
         assert_eq!(state.monitor_size("DP-5"), Some((3840.0, 2160.0)));
         // Scaled and rotated.
         assert_eq!(state.monitor_size("HDMI-A-3"), Some((1080.0, 1920.0)));
+    }
+
+    #[test]
+    fn pointer_is_located_on_its_monitor() -> serde_json::Result<()> {
+        let state = state();
+        let position: PointerPosition = serde_json::from_str(r#"{"x": 4477, "y": 479}"#)?;
+        assert_eq!(state.locate(position), Some(("DP-5", (637.0, 479.0))));
+        let locate = |x, y| state.locate(PointerPosition { x, y });
+        assert_eq!(locate(3839.0, 0.0), Some(("DP-3", (3839.0, 0.0))));
+        // Scaled and rotated.
+        assert_eq!(locate(7700.0, 1900.0), Some(("HDMI-A-3", (20.0, 1900.0))));
+        assert_eq!(locate(8800.0, 100.0), None);
+        assert_eq!(locate(-1.0, 100.0), None);
+        Ok(())
     }
 
     #[test]

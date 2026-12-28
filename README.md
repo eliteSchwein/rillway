@@ -201,6 +201,8 @@ Click the menu icon or run `rillway launcher`, then type to search names, descri
 - Enter or a click: start
 - Ctrl+Backspace deletes a word, Ctrl+U everything
 
+With Hyprland, `rillway launcher` opens a smaller window next to the pointer, on the monitor where the pointer is. The menu icon, and the command on other compositors, open the large one below the bar.
+
 Applications come from the desktop entries, including newly installed ones. With systemd, each runs in its own scope and is not affected when Rillway stops.
 
 ## Games
@@ -248,7 +250,7 @@ Without a running bar, the picker of the portal opens instead.
 
 | Command | Effect |
 |---|---|
-| `launcher`, `notifications`, `radio`, `calendar`, `system`, `control-center`, `desktops`, `activity`, `clipboard`, `wallpapers`, `games`, `tray`, `settings` | toggle the window on the focused monitor; `open` or `close` can follow |
+| `launcher`, `notifications`, `radio`, `calendar`, `system`, `control-center`, `desktops`, `activity`, `clipboard`, `wallpapers`, `games`, `tray`, `settings` | toggle the window on the focused monitor, or the launcher next to the pointer; `open` or `close` can follow |
 | `close` | close whichever window is open |
 | `dnd [toggle\|on\|off\|status]` | "do not disturb"; prints the new state |
 | `bars [toggle\|on\|off\|status]` | the bars of all monitors; prints the new state |
