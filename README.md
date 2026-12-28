@@ -16,8 +16,8 @@ On outputs at least 700 pixels wide, the status section on the right shows:
 
 - Ethernet: the icon is lit when a wired connection is up
 - VPN: a lock while a VPN is connected, whichever program started it. Recognizes WireGuard and TUN interfaces, as used by OpenVPN and Tailscale
-- Wi-Fi: signal strength when connected, `ON` when disconnected, or `OFF`
-- Bluetooth: number of open connections, `ON` when there are none, or `OFF`
+- Wi-Fi: signal strength when connected; the symbol is crossed out when it is turned off
+- Bluetooth: number of open connections, if there are any; the symbol is crossed out when it is turned off
 - Audio: default output volume, or `MUTE`. Scroll over it to change the volume
 
 While there is something to tell, one more section appears to the right of it. It is left out if there is not enough room:

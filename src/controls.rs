@@ -22,9 +22,9 @@ pub(crate) fn connect(bar: &TopBar, actions: Sender<Action>) {
 pub(crate) fn show(bar: &TopBar, snapshot: &Snapshot) {
     let (reading, active) = match &snapshot.wifi {
         None => ("—".into(), false),
-        Some(Wifi::Off) => ("OFF".into(), false),
-        Some(Wifi::Disconnected) => ("ON".into(), false),
-        Some(Wifi::Connected { signal: None }) => ("ON".into(), true),
+        // The symbol tells these apart.
+        Some(Wifi::Off | Wifi::Disconnected) => (SharedString::default(), false),
+        Some(Wifi::Connected { signal: None }) => (SharedString::default(), true),
         Some(Wifi::Connected {
             signal: Some(signal),
         }) => (percent(*signal), true),
@@ -33,15 +33,16 @@ pub(crate) fn show(bar: &TopBar, snapshot: &Snapshot) {
     bar.set_vpn(snapshot.vpn);
     bar.set_wifi_reading(reading);
     bar.set_wifi_active(active);
+    bar.set_wifi_off(snapshot.wifi == Some(Wifi::Off));
 
     let (reading, active) = match &snapshot.bluetooth {
         None => ("—".into(), false),
-        Some(Bluetooth::Off) => ("OFF".into(), false),
-        Some(Bluetooth::On { connections: 0 }) => ("ON".into(), false),
+        Some(Bluetooth::Off | Bluetooth::On { connections: 0 }) => (SharedString::default(), false),
         Some(Bluetooth::On { connections }) => (connections.to_string().into(), true),
     };
     bar.set_bluetooth_reading(reading);
     bar.set_bluetooth_active(active);
+    bar.set_bluetooth_off(snapshot.bluetooth == Some(Bluetooth::Off));
 
     let (reading, active) = match &snapshot.output {
         None => ("—".into(), false),

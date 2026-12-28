@@ -7237,7 +7237,8 @@ mod tests {
         for wired in [true, false] {
             for (wifi, reading, active) in [
                 (None, "—", false),
-                (Some(Wifi::Disconnected), "ON", false),
+                (Some(Wifi::Off), "", false),
+                (Some(Wifi::Disconnected), "", false),
                 (Some(Wifi::Connected { signal: Some(72) }), "72%", true),
             ] {
                 let snapshot = Snapshot {
@@ -7280,6 +7281,40 @@ mod tests {
         }
         render(&overlay_window.window, OVERLAY_SIZE.0, OVERLAY_SIZE.1);
         assert!(!over_clickable(&overlay_window, 50.0, 10.0));
+        Ok(())
+    }
+
+    #[test]
+    fn symbols_are_crossed_out_and_the_volume_fits() -> Result<(), Box<dyn Error>> {
+        use crate::system::{Audio, Bluetooth};
+
+        let ui = Ui::new()?;
+        let bar = ui.new_bar()?;
+        let show = |wifi, bluetooth, percent| {
+            let snapshot = Snapshot {
+                wifi: Some(wifi),
+                bluetooth: Some(bluetooth),
+                output: Some(Audio {
+                    percent,
+                    muted: false,
+                }),
+                ..Snapshot::default()
+            };
+            controls::show(&bar.bar, &snapshot);
+            render(&bar.window.window, 1600, BAR_HEIGHT);
+            let is_off = (bar.bar.get_wifi_off(), bar.bar.get_bluetooth_off());
+            (is_off, bar.bar.get_geometry().status.width)
+        };
+        let on = || Bluetooth::On { connections: 0 };
+        let (is_off, width) = show(Wifi::Off, Bluetooth::Off, 100);
+        assert_eq!(is_off, (true, true));
+        assert_eq!(bar.bar.get_bluetooth_reading(), "");
+        // Neither turning them on nor another volume moves anything.
+        assert_eq!(show(Wifi::Disconnected, on(), 5), ((false, false), width));
+        assert_eq!(bar.bar.get_bluetooth_reading(), "");
+        let (_, connected) = show(Wifi::Disconnected, Bluetooth::On { connections: 2 }, 5);
+        assert_eq!(bar.bar.get_bluetooth_reading(), "2");
+        assert!(connected > width);
         Ok(())
     }
 
