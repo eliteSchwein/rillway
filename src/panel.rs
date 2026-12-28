@@ -155,7 +155,7 @@ const NOTIFICATIONS_SIZE: (u32, u32) = (460, 600);
 /// The part of an output that popups leave free, for bars and the gap below them.
 const RESERVED_HEIGHT: u32 = 100;
 const POPUP_GAP: i32 = 6;
-/// Keeps the launcher from opening right under the pointer.
+/// Keeps windows from opening right under the pointer.
 const POINTER_GAP: i32 = 10;
 /// The distance of notifications to the edge of the screen, or to a window there.
 const TOAST_MARGIN: i32 = 8;
@@ -256,6 +256,14 @@ impl Placement {
             place(pointer.1, size.1, screen.1, BAR_HEIGHT as i32 + POPUP_GAP),
         )
     }
+}
+
+/// Where to open a window next to the pointer.
+struct PointerSpot {
+    bar: BarId,
+    /// In logical pixels on the monitor of the bar.
+    pointer: (f32, f32),
+    screen: (f32, f32),
 }
 
 /// How far the popup has unfolded.
@@ -2639,7 +2647,12 @@ impl Panel {
                     return Ok(String::new());
                 }
                 self.close_popup();
-                if window == ipc::Window::Launcher && !is_open && self.open_launcher_at_pointer() {
+                let at_pointer = match window {
+                    ipc::Window::Launcher => Self::open_launcher_at_pointer,
+                    ipc::Window::Games => Self::open_games_at_pointer,
+                    _ => |_: &mut Self| false,
+                };
+                if !is_open && at_pointer(self) {
                     return Ok(String::new());
                 }
                 if !is_open {
@@ -2717,34 +2730,37 @@ impl Panel {
         self.show_launcher_window(id, layout, placement);
     }
 
+    /// Returns `None` if the position of the pointer is unknown, as without Hyprland.
+    fn pointer_spot(&self) -> Option<PointerSpot> {
+        if !hyprland::is_running() {
+            return None;
+        }
+        let position = hyprland::pointer_position()
+            .inspect_err(|error| eprintln!("rillway: could not find the pointer: {error}"))
+            .ok()?;
+        let (monitor, pointer) = self.desktops.locate(position)?;
+        let bar = self.bars.iter().find(|bar| bar.output_name == monitor)?;
+        Some(PointerSpot {
+            bar: bar.id,
+            pointer,
+            screen: self.desktops.monitor_size(monitor)?,
+        })
+    }
+
     /// Opens a small launcher next to the pointer. Returns whether its position is known.
     fn open_launcher_at_pointer(&mut self) -> bool {
-        if !hyprland::is_running() {
-            return false;
-        }
-        let position = match hyprland::pointer_position() {
-            Ok(position) => position,
-            Err(error) => {
-                eprintln!("rillway: could not find the pointer: {error}");
-                return false;
-            }
-        };
-        let Some((monitor, pointer)) = self.desktops.locate(position) else {
+        let Some(spot) = self.pointer_spot() else {
             return false;
         };
-        let Some(screen) = self.desktops.monitor_size(monitor) else {
-            return false;
-        };
-        let Some(bar) = self.bars.iter().find(|bar| bar.output_name == monitor) else {
+        let Some(bar) = self.bar(spot.bar) else {
             return false;
         };
         let layout = launcher::Layout::COMPACT;
         let size = (layout.size.0, self.limit_height(bar, layout.size.1));
-        let placement = Placement::next_to(pointer, size, screen);
-        let id = bar.id;
+        let placement = Placement::next_to(spot.pointer, size, spot.screen);
         // It would cover the window.
         self.color_picker = None;
-        self.show_launcher_window(id, layout, placement);
+        self.show_launcher_window(spot.bar, layout, placement);
         true
     }
 
@@ -3068,11 +3084,34 @@ impl Panel {
     }
 
     fn open_games(&mut self, id: BarId) {
+        self.show_games_window(id, games_ui::Layout::Full, None);
+    }
+
+    /// Opens a small library next to the pointer. Returns whether its position is known.
+    fn open_games_at_pointer(&mut self) -> bool {
+        let Some(spot) = self.pointer_spot() else {
+            return false;
+        };
+        // It would cover the window.
+        self.color_picker = None;
+        self.show_games_window(spot.bar, games_ui::Layout::Compact, Some(&spot));
+        true
+    }
+
+    fn show_games_window(
+        &mut self,
+        id: BarId,
+        layout: games_ui::Layout,
+        spot: Option<&PointerSpot>,
+    ) {
         let Some(bar) = self.bar(id) else {
             return;
         };
         let (height, scale) = (self.limit_height(bar, u32::MAX), bar.surface.scale);
-        let size = self.games.open(height, scale);
+        let size = self.games.open(layout, height, scale);
+        let placement = spot.map_or(Placement::Center, |spot| {
+            Placement::next_to(spot.pointer, size, spot.screen)
+        });
         // Finds what was installed in the meantime. Until then, the known ones are shown.
         if self.game_requests.send(self.games.cover_size()).is_err() {
             eprintln!("rillway: the list of games is no longer updated");
@@ -3084,7 +3123,7 @@ impl Panel {
             id,
             self.ui.games_window.clone(),
             size,
-            Placement::Center,
+            placement,
             "rillway-games",
         );
     }
@@ -5758,7 +5797,7 @@ mod tests {
         ui.connect(&sender);
         let window = &ui.games_window.window;
         let mut library = games_ui::tests::library();
-        let (width, height) = library.open(1000, 1);
+        let (width, height) = library.open(games_ui::Layout::Full, 1000, 1);
         library.show(&ui.games);
         render(window, width, height);
         let events = || events.try_iter().collect::<Vec<_>>();
@@ -5781,11 +5820,21 @@ mod tests {
         assert_eq!(events(), [UiEvent::Game(GameEvent::Store(2))]);
 
         // Small screens show the covers further up.
-        let (width, height) = library.open(500, 1);
+        let (width, height) = library.open(games_ui::Layout::Full, 500, 1);
         library.show(&ui.games);
         render(window, width, height);
         click(window, 60.0, 42.0 + 44.0 + 90.0);
         assert_eq!(events().last(), Some(&UiEvent::Game(GameEvent::Start(0))));
+
+        // Next to the pointer, the second row starts with the fifth cover.
+        let (width, height) = library.open(games_ui::Layout::Compact, 1000, 1);
+        library.show(&ui.games);
+        render(window, width, height);
+        click(window, 60.0, 42.0 + 44.0 + 204.0 + 90.0);
+        assert_eq!(events().last(), Some(&UiEvent::Game(GameEvent::Start(4))));
+        // The tabs are narrower.
+        click(window, 16.0 + 2.5 * 80.0, 42.0 + 18.0);
+        assert_eq!(events().last(), Some(&UiEvent::Game(GameEvent::Store(2))));
         Ok(())
     }
 
@@ -6546,7 +6595,7 @@ mod tests {
         assert_eq!(at(500.0, 300.0), (510, 310));
         // Below the bar, and not beyond the other edges.
         assert_eq!(at(0.0, 0.0), (10, 40));
-        assert_eq!(at(1919.0, 1079.0), (1920 - 360 - 6, 1080 - 364 - 6));
+        assert_eq!(at(1919.0, 1079.0), (1920 - 420 - 6, 1080 - 456 - 6));
         // A screen that is too small shows at least the beginning.
         assert!(matches!(
             Placement::next_to((90.0, 90.0), size, (100.0, 100.0)),
@@ -7193,11 +7242,12 @@ mod tests {
             ] {
                 let snapshot = Snapshot {
                     wired,
+                    vpn: wired,
                     wifi,
                     ..Snapshot::default()
                 };
                 controls::show(&bar.bar, &snapshot);
-                assert_eq!(bar.bar.get_wired(), wired);
+                assert_eq!((bar.bar.get_wired(), bar.bar.get_vpn()), (wired, wired));
                 assert_eq!(bar.bar.get_wifi_reading(), reading);
                 assert_eq!(bar.bar.get_wifi_active(), active);
             }

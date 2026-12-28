@@ -21,6 +21,8 @@ const MICROPHONE: &str = "@DEFAULT_AUDIO_SOURCE@";
 pub(crate) struct Snapshot {
     /// Whether a wired connection is up.
     pub(crate) wired: bool,
+    /// Whether a tunnel of a VPN is up.
+    pub(crate) vpn: bool,
     pub(crate) wifi: Option<Wifi>,
     pub(crate) bluetooth: Option<Bluetooth>,
     pub(crate) output: Option<Audio>,
@@ -88,6 +90,7 @@ pub(crate) fn start(
 fn sample(gpus: &mut gpu::Sampler, batteries: &mut battery::Sampler) -> Snapshot {
     Snapshot {
         wired: wired(),
+        vpn: vpn(Path::new("/sys/class/net")),
         wifi: wifi(),
         bluetooth: bluetooth(),
         output: output(),
@@ -124,6 +127,37 @@ fn wired() -> bool {
             && fs::read_to_string(interface.join("type")).is_ok_and(|kind| kind.trim() == "1")
             && is_up(name)
     })
+}
+
+/// Looks at the interfaces, because not every VPN uses NetworkManager.
+fn vpn(interfaces: &Path) -> bool {
+    let read = |interface: &Path, attribute: &str| {
+        fs::read_to_string(interface.join(attribute)).unwrap_or_default()
+    };
+    fs::read_dir(interfaces)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .any(|interface| {
+            is_tunnel(
+                &read(&interface, "uevent"),
+                &read(&interface, "tun_flags"),
+                &read(&interface, "flags"),
+            )
+        })
+}
+
+/// Tunnels report no state of their own, only whether they were turned on.
+fn is_tunnel(properties: &str, tunnel_flags: &str, flags: &str) -> bool {
+    const UP: u32 = 0x1;
+    // The other kind, TAP, mostly belongs to virtual machines.
+    const TUN: u32 = 0x1;
+    let has = |flags: &str, flag| {
+        u32::from_str_radix(flags.trim().trim_start_matches("0x"), 16)
+            .is_ok_and(|flags| flags & flag != 0)
+    };
+    let is_wireguard = properties.lines().any(|line| line == "DEVTYPE=wireguard");
+    has(flags, UP) && (is_wireguard || has(tunnel_flags, TUN))
 }
 
 fn is_up(interface: &str) -> bool {
@@ -269,6 +303,19 @@ mod tests {
         assert_eq!(parse_signal(table, "wlan0"), Some(50));
         assert_eq!(parse_signal(table, "wlan01"), Some(100));
         assert_eq!(parse_signal(table, "wlan1"), None);
+    }
+
+    #[test]
+    fn tunnels_are_recognized() {
+        let wireguard = "DEVTYPE=wireguard\nINTERFACE=proton0\n";
+        assert!(is_tunnel(wireguard, "", "0x91\n"));
+        assert!(!is_tunnel(wireguard, "", "0x90\n"));
+        assert!(is_tunnel("INTERFACE=tun0\n", "0x1001\n", "0x1091\n"));
+        // A virtual machine, a container and the kill switch of a VPN.
+        assert!(!is_tunnel("INTERFACE=vnet0\n", "0x1002\n", "0x1003\n"));
+        assert!(!is_tunnel("DEVTYPE=bridge\n", "", "0x1003\n"));
+        assert!(!is_tunnel("INTERFACE=pvpnksintrf0\n", "", "0x83\n"));
+        assert!(!vpn(Path::new("/does/not/exist")));
     }
 
     #[test]

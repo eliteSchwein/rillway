@@ -30,6 +30,7 @@ pub(crate) fn show(bar: &TopBar, snapshot: &Snapshot) {
         }) => (percent(*signal), true),
     };
     bar.set_wired(snapshot.wired);
+    bar.set_vpn(snapshot.vpn);
     bar.set_wifi_reading(reading);
     bar.set_wifi_active(active);
 

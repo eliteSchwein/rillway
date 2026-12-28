@@ -59,6 +59,10 @@ impl Grid {
         }
     }
 
+    pub(crate) fn set_columns(&mut self, columns: usize) {
+        self.columns = columns;
+    }
+
     pub(crate) fn set_visible_rows(&mut self, rows: usize) {
         self.visible_rows = rows;
     }
@@ -118,6 +122,10 @@ impl Grid {
     pub(crate) fn visible(&self) -> Range<usize> {
         let start = (self.first_row * self.columns).min(self.count);
         start..(start + self.visible_rows * self.columns).min(self.count)
+    }
+
+    pub(crate) fn columns(&self) -> usize {
+        self.columns
     }
 
     pub(crate) fn first_row(&self) -> usize {

@@ -16,14 +16,41 @@ use crate::{
     tray::Icon,
 };
 
-pub(crate) const WIDTH: u32 = 1000;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Layout {
+    /// In the middle of the screen, with the banner of the selected game.
+    Full,
+    /// Next to the pointer, with fewer covers.
+    Compact,
+}
+
+impl Layout {
+    fn columns(self) -> usize {
+        match self {
+            Self::Full => 7,
+            Self::Compact => 4,
+        }
+    }
+
+    fn max_rows(self) -> u32 {
+        match self {
+            Self::Full => 4,
+            Self::Compact => 2,
+        }
+    }
+
+    fn width(self) -> u32 {
+        // The margins, and the covers without the space after the last one.
+        32 + self.columns() as u32 * COLUMN_WIDTH - (COLUMN_WIDTH - COVER.0)
+    }
+}
+
 /// What the tiles are surrounded by, without the banner.
 const FRAME_HEIGHT: u32 = 128;
 const BANNER_HEIGHT: u32 = 222;
 const ROW_HEIGHT: u32 = 204;
-const MAX_ROWS: u32 = 4;
 /// These sizes match `games.slint`.
-const COLUMNS: usize = 7;
+const COLUMN_WIDTH: u32 = 140;
 const COVER: (u32, u32) = (128, 192);
 const BANNER_SIZE: (u32, u32) = (968, 210);
 const ICON: u32 = 64;
@@ -90,7 +117,7 @@ impl Default for GameLibrary {
             store: None,
             query: String::new(),
             results: Vec::new(),
-            grid: Grid::new(COLUMNS),
+            grid: Grid::new(Layout::Full.columns()),
             scale: 1,
             has_room: true,
         }
@@ -99,10 +126,12 @@ impl Default for GameLibrary {
 
 impl GameLibrary {
     /// Returns the size that fits into the given height.
-    pub(crate) fn open(&mut self, height: u32, scale: u32) -> (u32, u32) {
-        self.has_room = height >= FRAME_HEIGHT + BANNER_HEIGHT + ROW_HEIGHT;
+    pub(crate) fn open(&mut self, layout: Layout, height: u32, scale: u32) -> (u32, u32) {
+        self.has_room =
+            layout == Layout::Full && height >= FRAME_HEIGHT + BANNER_HEIGHT + ROW_HEIGHT;
         let frame = FRAME_HEIGHT + if self.has_room { BANNER_HEIGHT } else { 0 };
-        let rows = (height.saturating_sub(frame) / ROW_HEIGHT).clamp(1, MAX_ROWS);
+        let rows = (height.saturating_sub(frame) / ROW_HEIGHT).clamp(1, layout.max_rows());
+        self.grid.set_columns(layout.columns());
         self.grid.set_visible_rows(rows as usize);
         if self.scale != scale {
             self.scale = scale;
@@ -112,7 +141,7 @@ impl GameLibrary {
         self.store = None;
         self.query.clear();
         self.search();
-        (WIDTH, frame + rows * ROW_HEIGHT)
+        (layout.width(), frame + rows * ROW_HEIGHT)
     }
 
     /// The size of the covers in pixels of the screen.
@@ -293,6 +322,7 @@ impl GameLibrary {
         window.set_query(self.query.as_str().into());
         window.set_position(self.grid.position("").into());
         window.set_loading(self.is_loading);
+        window.set_columns(self.grid.columns() as i32);
         window.set_first_row(self.grid.first_row() as i32);
         window.set_visible_rows(self.grid.visible_rows() as i32);
         window.set_all_rows(self.grid.rows() as i32);
@@ -390,7 +420,7 @@ pub(crate) mod tests {
 
     pub(crate) fn library() -> GameLibrary {
         let mut library = GameLibrary::default();
-        library.open(1000, 1);
+        library.open(Layout::Full, 1000, 1);
         let mut games = vec![
             game("Elite", Store::Epic, 9),
             game("R.E.P.O.", Store::Steam, 8),
@@ -416,13 +446,17 @@ pub(crate) mod tests {
     #[test]
     fn size_fits_the_monitor() {
         let mut library = GameLibrary::default();
-        assert_eq!(library.open(2060, 1), (1000, 1166));
-        assert_eq!(library.open(980, 1), (1000, 962));
+        assert_eq!(library.open(Layout::Full, 2060, 1), (1000, 1166));
+        assert_eq!(library.open(Layout::Full, 980, 1), (1000, 962));
         assert!(library.has_room);
         // Without the banner.
-        assert_eq!(library.open(500, 2), (1000, 332));
+        assert_eq!(library.open(Layout::Full, 500, 2), (1000, 332));
         assert!(!library.has_room && library.wanted_banner().is_none());
         assert_eq!(library.cover_size(), (256, 384));
+        // Next to the pointer, however much room there is.
+        assert_eq!(library.open(Layout::Compact, 2060, 1), (580, 536));
+        assert!(library.wanted_banner().is_none());
+        assert_eq!(library.grid.columns(), 4);
     }
 
     #[test]

@@ -15,6 +15,7 @@ Laptops also get a line for the battery, with a bolt while it charges. It turns 
 On outputs at least 700 pixels wide, the status section on the right shows:
 
 - Ethernet: the icon is lit when a wired connection is up
+- VPN: a lock while a VPN is connected, whichever program started it. Recognizes WireGuard and TUN interfaces, as used by OpenVPN and Tailscale
 - Wi-Fi: signal strength when connected, `ON` when disconnected, or `OFF`
 - Bluetooth: number of open connections, `ON` when there are none, or `OFF`
 - Audio: default output volume, or `MUTE`. Scroll over it to change the volume
@@ -209,6 +210,8 @@ Applications come from the desktop entries, including newly installed ones. With
 
 `rillway games` opens the game center, which shows the installed games of all stores in one library, those played last first. Type to search, use the arrow keys or the mouse to select and Enter or a click to start. Tab switches between the stores. The selected game shows when and how long it was played, and its size, as far as the store knows; screens with less than about 600 free pixels in height only show the covers.
 
+With Hyprland, it opens as a smaller window next to the pointer, which only shows the covers. On other compositors, the large one opens in the middle of the screen.
+
 - Steam: all libraries, including the Flatpak version, and games from elsewhere that were added to Steam. Proton and the runtimes are left out. Covers that were chosen in Steam are used
 - Epic: the games of the Epic Games Launcher for Linux. It only knows the addresses of the covers, so these are downloaded once with `curl`
 - Other: desktop entries of the category `Game` that have a genre such as `ActionGame`, or that only exist in `~/.local/share/applications`, as for games that Lutris, Heroic or Bottles added there. Mod managers and other tools that were installed for all users are left out
@@ -250,7 +253,7 @@ Without a running bar, the picker of the portal opens instead.
 
 | Command | Effect |
 |---|---|
-| `launcher`, `notifications`, `radio`, `calendar`, `system`, `control-center`, `desktops`, `activity`, `clipboard`, `wallpapers`, `games`, `tray`, `settings` | toggle the window on the focused monitor, or the launcher next to the pointer; `open` or `close` can follow |
+| `launcher`, `notifications`, `radio`, `calendar`, `system`, `control-center`, `desktops`, `activity`, `clipboard`, `wallpapers`, `games`, `tray`, `settings` | toggle the window on the focused monitor, or the launcher and the games next to the pointer; `open` or `close` can follow |
 | `close` | close whichever window is open |
 | `dnd [toggle\|on\|off\|status]` | "do not disturb"; prints the new state |
 | `bars [toggle\|on\|off\|status]` | the bars of all monitors; prints the new state |

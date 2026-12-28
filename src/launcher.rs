@@ -38,8 +38,8 @@ impl Layout {
     };
     /// Next to the pointer. Lower by the height of the missing rows in `launcher.slint`.
     pub(crate) const COMPACT: Self = Self {
-        size: (360, 364),
-        rows: 5,
+        size: (420, 456),
+        rows: 7,
     };
 }
 
@@ -925,16 +925,16 @@ pub(crate) mod tests {
         let all: Vec<String> = (10..30).map(|number| format!("App {number}")).collect();
         let mut launcher = launcher(&all.iter().map(String::as_str).collect::<Vec<_>>());
         launcher.open(Layout::COMPACT);
-        assert_eq!(launcher.selection.visible(), 0..5);
+        assert_eq!(launcher.selection.visible(), 0..7);
 
         // A page is shorter, too, and searching keeps the layout.
         launcher.handle(Key::Move(VISIBLE_ROWS as isize));
-        assert_eq!(launcher.selection.selected, 5);
-        assert_eq!(launcher.selection.visible(), 1..6);
+        assert_eq!(launcher.selection.selected, 7);
+        assert_eq!(launcher.selection.visible(), 1..8);
         launcher.handle(Key::Text("app".into()));
-        assert_eq!(launcher.selection.visible(), 0..5);
+        assert_eq!(launcher.selection.visible(), 0..7);
         launcher.scroll(100);
-        assert_eq!(launcher.selection.visible(), 15..20);
+        assert_eq!(launcher.selection.visible(), 13..20);
 
         launcher.open(Layout::FULL);
         assert_eq!(launcher.selection.visible(), 0..8);

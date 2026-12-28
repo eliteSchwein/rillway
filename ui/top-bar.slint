@@ -83,6 +83,8 @@ export struct BarContents {
     tray: int,
     meters: int,
     activity-width: length,
+    // Of its icon, with the space after it.
+    vpn-width: length,
 }
 
 component Meter inherits Rectangle {
@@ -357,6 +359,8 @@ export component TopBar inherits Window {
     in property <bool> battery-charging;
     in property <bool> battery-low;
     in property <bool> wired;
+    // Whether a VPN is connected.
+    in property <bool> vpn;
     in property <string> wifi-reading: "—";
     in property <bool> wifi-active;
     in property <string> bluetooth-reading: "—";
@@ -419,6 +423,7 @@ export component TopBar inherits Window {
         tray: root.tray.length + (root.has-hidden-tray ? 1 : 0),
         meters: root.first-gpu + root.gpus.length,
         activity-width: root.recordings * 24px + (root.update-count > 0 ? 20px + ceil(update-label.preferred-width / 1px) * 1px : -10px),
+        vpn-width: root.vpn-width,
     });
     callback toggle-apps;
     callback toggle-control-center;
@@ -488,6 +493,7 @@ export component TopBar inherits Window {
 
     animate activity-reveal { duration: Theme.hover-time; easing: ease-out; }
 
+    private property <length> vpn-width: root.vpn ? 22px : 0px;
     private property <int> meters: root.system-section.count;
     private property <int> first-gpu: root.has-battery ? 3 : 2;
     // The battery takes the place of another meter if there is no room for all, or -1.
@@ -969,7 +975,7 @@ export component TopBar inherits Window {
     if root.status-section.shown: HorizontalLayout {
         x: root.status-section.x;
         y: 0px;
-        width: 196px;
+        width: 196px + root.vpn-width;
         height: 34px;
         spacing: 8px;
         alignment: start;
@@ -982,6 +988,16 @@ export component TopBar inherits Window {
                 y: 10px;
                 commands: Icons.ethernet;
                 stroke: root.wired ? Theme.cyan : Theme.text-muted.with-alpha(45%);
+            }
+        }
+
+        if root.vpn: Rectangle {
+            width: 14px;
+
+            Icon {
+                y: 10px;
+                commands: Icons.lock;
+                stroke: Theme.cyan;
             }
         }
 
@@ -1018,7 +1034,7 @@ export component TopBar inherits Window {
         // Touchpads send many small steps, so collect them into whole ones.
         private property <length> scrolled;
 
-        x: root.status-section.x + 137px;
+        x: root.status-section.x + root.vpn-width + 137px;
         width: root.status-section.touch-right - self.x;
         height: 100%;
         enabled: root.status-section.shown;

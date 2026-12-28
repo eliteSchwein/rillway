@@ -188,7 +188,7 @@ component Fact inherits VerticalLayout {
 
 // Shows the games of all stores. The panel handles the keyboard.
 export component GameCenter inherits Window {
-    // Only the visible ones, seven in a row.
+    // Only the visible ones.
     in property <[GameTile]> tiles;
     in property <[string]> stores;
     in property <int> store;
@@ -205,6 +205,7 @@ export component GameCenter inherits Window {
     in property <string> size;
     in property <bool> has-banner;
     in property <image> banner;
+    in property <int> columns: 7;
     in property <int> first-row;
     in property <int> visible-rows;
     in property <int> all-rows;
@@ -222,6 +223,8 @@ export component GameCenter inherits Window {
     private property <length> pointer-x;
     private property <length> pointer-y;
     private property <length> top: root.roomy ? 264px : 42px;
+
+    private property <length> tab-width: root.columns < 7 ? 80px : 116px;
 
     title: "Rillway games";
     background: transparent;
@@ -348,7 +351,7 @@ export component GameCenter inherits Window {
             if root.stores.length > 2: SlantedTabs {
                 x: 16px;
                 y: root.top + 4px;
-                width: root.stores.length * 116px;
+                width: root.stores.length * root.tab-width;
                 tabs: root.stores;
                 current: root.store;
                 selected(i) => { root.select-store(i); }
@@ -357,7 +360,7 @@ export component GameCenter inherits Window {
             Search {
                 x: root.width - self.width - 16px;
                 y: root.top;
-                width: 300px;
+                width: min(300px, root.width - 48px - (root.stores.length > 2 ? root.stores.length * root.tab-width : 0px));
                 text: root.query;
             }
 
@@ -379,8 +382,8 @@ export component GameCenter inherits Window {
                 }
 
                 for tile[i] in root.tiles: Tile {
-                    x: mod(i, 7) * 140px;
-                    y: floor(i / 7) * 204px;
+                    x: mod(i, root.columns) * 140px;
+                    y: floor(i / root.columns) * 204px;
                     tile: tile;
                     clicked => { root.started(i); }
                     pointed(x, y) => {

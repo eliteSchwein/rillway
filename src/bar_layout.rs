@@ -193,7 +193,7 @@ fn measure(element: Element, room: f32, reserve: f32, contents: &BarContents) ->
         Element::Clock => Some(section(TIME_WIDTH)),
         Element::Apps => Some(section(18.0)),
         // The last text usually does not need all of its room.
-        Element::ControlCenter => is_wide.then(|| section(194.0)),
+        Element::ControlCenter => is_wide.then(|| section(194.0 + contents.vpn_width)),
         Element::Activity => (is_wide && contents.activity_reveal > 0.0).then(|| Section {
             reveal: contents.activity_reveal,
             ..section(contents.activity_width.max(0.0))
@@ -478,6 +478,16 @@ mod tests {
         assert_eq!((geometry.left.left, geometry.right.right), (0.0, 3840.0));
         assert_eq!((geometry.desktops.count, geometry.tray.count), (5, 6));
         assert_eq!(geometry.system.count, 4);
+    }
+
+    #[test]
+    fn vpn_makes_the_status_wider() {
+        let mut contents = contents(1600.0);
+        let without = Layout::default().arrange(&contents);
+        contents.vpn_width = 22.0;
+        let with = Layout::default().arrange(&contents);
+        assert_eq!(with.status.width, without.status.width + 22.0);
+        assert_eq!(with.right.right, without.right.right);
     }
 
     #[test]
