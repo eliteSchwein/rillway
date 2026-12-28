@@ -257,6 +257,7 @@ export component GameCenter inherits Window {
                 Image {
                     width: 100%;
                     height: 100%;
+                    image-fit: cover;
                     source: root.banner;
                     opacity: root.has-banner ? 1 : 0;
                     animate opacity { duration: root.has-banner ? 200ms : 0ms; }

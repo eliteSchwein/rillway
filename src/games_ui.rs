@@ -18,30 +18,34 @@ use crate::{
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Layout {
-    /// In the middle of the screen, with the banner of the selected game.
+    /// In the middle of the screen.
     Full,
     /// Next to the pointer, with fewer covers.
-    Compact,
+    AtPointer,
 }
 
 impl Layout {
     fn columns(self) -> usize {
         match self {
             Self::Full => 7,
-            Self::Compact => 4,
+            Self::AtPointer => 4,
         }
     }
 
     fn max_rows(self) -> u32 {
         match self {
             Self::Full => 4,
-            Self::Compact => 2,
+            Self::AtPointer => 2,
         }
     }
 
     fn width(self) -> u32 {
         // The margins, and the covers without the space after the last one.
-        32 + self.columns() as u32 * COLUMN_WIDTH - (COLUMN_WIDTH - COVER.0)
+        MARGINS + self.columns() as u32 * COLUMN_WIDTH - (COLUMN_WIDTH - COVER.0)
+    }
+
+    fn banner_size(self) -> (u32, u32) {
+        (self.width() - MARGINS, BANNER_IMAGE_HEIGHT)
     }
 }
 
@@ -51,8 +55,10 @@ const BANNER_HEIGHT: u32 = 222;
 const ROW_HEIGHT: u32 = 204;
 /// These sizes match `games.slint`.
 const COLUMN_WIDTH: u32 = 140;
+/// To the left and the right together.
+const MARGINS: u32 = 32;
 const COVER: (u32, u32) = (128, 192);
-const BANNER_SIZE: (u32, u32) = (968, 210);
+const BANNER_IMAGE_HEIGHT: u32 = 210;
 const ICON: u32 = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,6 +108,7 @@ pub(crate) struct GameLibrary {
     /// The positions of the games that match.
     results: Vec<usize>,
     grid: Grid,
+    layout: Layout,
     scale: u32,
     has_room: bool,
 }
@@ -118,6 +125,7 @@ impl Default for GameLibrary {
             query: String::new(),
             results: Vec::new(),
             grid: Grid::new(Layout::Full.columns()),
+            layout: Layout::Full,
             scale: 1,
             has_room: true,
         }
@@ -127,8 +135,7 @@ impl Default for GameLibrary {
 impl GameLibrary {
     /// Returns the size that fits into the given height.
     pub(crate) fn open(&mut self, layout: Layout, height: u32, scale: u32) -> (u32, u32) {
-        self.has_room =
-            layout == Layout::Full && height >= FRAME_HEIGHT + BANNER_HEIGHT + ROW_HEIGHT;
+        self.has_room = height >= FRAME_HEIGHT + BANNER_HEIGHT + ROW_HEIGHT;
         let frame = FRAME_HEIGHT + if self.has_room { BANNER_HEIGHT } else { 0 };
         let rows = (height.saturating_sub(frame) / ROW_HEIGHT).clamp(1, layout.max_rows());
         self.grid.set_columns(layout.columns());
@@ -136,6 +143,11 @@ impl GameLibrary {
         if self.scale != scale {
             self.scale = scale;
             self.icons.clear();
+            self.banner = None;
+        }
+        if self.layout != layout {
+            self.layout = layout;
+            // It was cut for the other width.
             self.banner = None;
         }
         self.store = None;
@@ -190,7 +202,8 @@ impl GameLibrary {
     pub(crate) fn wanted_banner(&self) -> Option<Banner> {
         let game = self.selected().filter(|_| self.has_room)?;
         let is_shown = self.banner.as_ref().is_some_and(|(id, _)| *id == game.id);
-        let size = (BANNER_SIZE.0 * self.scale, BANNER_SIZE.1 * self.scale);
+        let (width, height) = self.layout.banner_size();
+        let size = (width * self.scale, height * self.scale);
         let art = game.banner.clone()?;
         (!is_shown).then(|| Banner {
             id: game.id.clone(),
@@ -453,9 +466,11 @@ pub(crate) mod tests {
         assert_eq!(library.open(Layout::Full, 500, 2), (1000, 332));
         assert!(!library.has_room && library.wanted_banner().is_none());
         assert_eq!(library.cover_size(), (256, 384));
-        // Next to the pointer, however much room there is.
-        assert_eq!(library.open(Layout::Compact, 2060, 1), (580, 536));
-        assert!(library.wanted_banner().is_none());
+        // Two rows next to the pointer, however much room there is.
+        assert_eq!(library.open(Layout::AtPointer, 2060, 1), (580, 758));
+        assert!(library.has_room);
+        assert_eq!(Layout::Full.banner_size(), (968, 210));
+        assert_eq!(library.layout.banner_size(), (548, 210));
         assert_eq!(library.grid.columns(), 4);
     }
 

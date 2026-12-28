@@ -2747,7 +2747,7 @@ impl Panel {
         })
     }
 
-    /// Opens a small launcher next to the pointer. Returns whether its position is known.
+    /// Opens a larger launcher next to the pointer. Returns whether its position is known.
     fn open_launcher_at_pointer(&mut self) -> bool {
         let Some(spot) = self.pointer_spot() else {
             return false;
@@ -2755,7 +2755,7 @@ impl Panel {
         let Some(bar) = self.bar(spot.bar) else {
             return false;
         };
-        let layout = launcher::Layout::COMPACT;
+        let layout = launcher::Layout::AT_POINTER;
         let size = (layout.size.0, self.limit_height(bar, layout.size.1));
         let placement = Placement::next_to(spot.pointer, size, spot.screen);
         // It would cover the window.
@@ -3094,7 +3094,7 @@ impl Panel {
         };
         // It would cover the window.
         self.color_picker = None;
-        self.show_games_window(spot.bar, games_ui::Layout::Compact, Some(&spot));
+        self.show_games_window(spot.bar, games_ui::Layout::AtPointer, Some(&spot));
         true
     }
 
@@ -5827,13 +5827,13 @@ mod tests {
         assert_eq!(events().last(), Some(&UiEvent::Game(GameEvent::Start(0))));
 
         // Next to the pointer, the second row starts with the fifth cover.
-        let (width, height) = library.open(games_ui::Layout::Compact, 1000, 1);
+        let (width, height) = library.open(games_ui::Layout::AtPointer, 1000, 1);
         library.show(&ui.games);
         render(window, width, height);
-        click(window, 60.0, 42.0 + 44.0 + 204.0 + 90.0);
+        click(window, 60.0, 264.0 + 44.0 + 204.0 + 90.0);
         assert_eq!(events().last(), Some(&UiEvent::Game(GameEvent::Start(4))));
         // The tabs are narrower.
-        click(window, 16.0 + 2.5 * 80.0, 42.0 + 18.0);
+        click(window, 16.0 + 2.5 * 80.0, 264.0 + 18.0);
         assert_eq!(events().last(), Some(&UiEvent::Game(GameEvent::Store(2))));
         Ok(())
     }
@@ -6587,7 +6587,7 @@ mod tests {
 
     #[test]
     fn launcher_opens_next_to_the_pointer_and_stays_on_the_screen() {
-        let size = launcher::Layout::COMPACT.size;
+        let size = launcher::Layout::AT_POINTER.size;
         let at = |x, y| match Placement::next_to((x, y), size, (1920.0, 1080.0)) {
             Placement::At(left, top) => (left, top),
             _ => (-1, -1),
@@ -6595,7 +6595,7 @@ mod tests {
         assert_eq!(at(500.0, 300.0), (510, 310));
         // Below the bar, and not beyond the other edges.
         assert_eq!(at(0.0, 0.0), (10, 40));
-        assert_eq!(at(1919.0, 1079.0), (1920 - 420 - 6, 1080 - 456 - 6));
+        assert_eq!(at(1919.0, 1079.0), (1920 - 540 - 6, 1080 - 640 - 6));
         // A screen that is too small shows at least the beginning.
         assert!(matches!(
             Placement::next_to((90.0, 90.0), size, (100.0, 100.0)),

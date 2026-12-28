@@ -202,7 +202,7 @@ Click the menu icon or run `rillway launcher`, then type to search names, descri
 - Enter or a click: start
 - Ctrl+Backspace deletes a word, Ctrl+U everything
 
-With Hyprland, `rillway launcher` opens a smaller window next to the pointer, on the monitor where the pointer is. The menu icon, and the command on other compositors, open the large one below the bar.
+With Hyprland, `rillway launcher` opens a larger window next to the pointer, on the monitor where the pointer is. The menu icon, and the command on other compositors, open the smaller one below the bar.
 
 Applications come from the desktop entries, including newly installed ones. With systemd, each runs in its own scope and is not affected when Rillway stops.
 
@@ -210,7 +210,7 @@ Applications come from the desktop entries, including newly installed ones. With
 
 `rillway games` opens the game center, which shows the installed games of all stores in one library, those played last first. Type to search, use the arrow keys or the mouse to select and Enter or a click to start. Tab switches between the stores. The selected game shows when and how long it was played, and its size, as far as the store knows; screens with less than about 600 free pixels in height only show the covers.
 
-With Hyprland, it opens as a smaller window next to the pointer, which only shows the covers. On other compositors, the large one opens in the middle of the screen.
+With Hyprland, it opens as a narrower window next to the pointer. On other compositors, the large one opens in the middle of the screen.
 
 - Steam: all libraries, including the Flatpak version, and games from elsewhere that were added to Steam. Proton and the runtimes are left out. Covers that were chosen in Steam are used
 - Epic: the games of the Epic Games Launcher for Linux. It only knows the addresses of the covers, so these are downloaded once with `curl`
