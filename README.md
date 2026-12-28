@@ -16,6 +16,7 @@ On outputs at least 700 pixels wide, the status section on the right shows:
 
 - Ethernet: the icon is lit when a wired connection is up
 - VPN: a lock while a VPN is connected, whichever program started it. Recognizes WireGuard and TUN interfaces, as used by OpenVPN and Tailscale
+- Idle inhibitor: a cup while Rillway keeps the computer awake
 - Wi-Fi: signal strength when connected; the symbol is crossed out when it is turned off
 - Bluetooth: number of open connections, if there are any; the symbol is crossed out when it is turned off
 - Audio: default output volume, or `MUTE`. Scroll over it to change the volume

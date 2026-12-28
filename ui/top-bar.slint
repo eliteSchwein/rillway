@@ -361,6 +361,8 @@ export component TopBar inherits Window {
     in property <bool> wired;
     // Whether a VPN is connected.
     in property <bool> vpn;
+    // Whether the computer is kept awake.
+    in property <bool> awake;
     in property <string> wifi-reading: "—";
     in property <bool> wifi-active;
     in property <bool> wifi-off;
@@ -501,6 +503,7 @@ export component TopBar inherits Window {
     private property <length> audio-room: 20px + root.percent-width;
     // The symbols are 14px wide, with 8px in between and 6px in front of a text.
     private property <length> status-width: (root.vpn ? 44px : 22px)
+        + (root.awake ? 22px : 0px)
         + (root.wifi-reading == "" ? 22px : 28px + root.percent-width)
         + (root.bluetooth-reading == "" ? 22px : 28px + root.bluetooth-width)
         + root.audio-room;
@@ -1026,6 +1029,16 @@ export component TopBar inherits Window {
             Icon {
                 y: 10px;
                 commands: Icons.lock;
+                stroke: Theme.cyan;
+            }
+        }
+
+        if root.awake: Rectangle {
+            width: 14px;
+
+            Icon {
+                y: 10px;
+                commands: Icons.cup;
                 stroke: Theme.cyan;
             }
         }

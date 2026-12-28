@@ -3502,6 +3502,11 @@ impl Panel {
             let inhibitor = manager.create_inhibitor(surface, &self.qh, ());
             self.idle_inhibitor = Some((bar.id, inhibitor));
         }
+        for bar in &self.bars {
+            bar.ui.set_awake(self.idle_inhibitor.is_some());
+            // Its symbol makes the section wider.
+            bar.update_input_region(&self.compositor);
+        }
     }
 
     fn show_picker(&self) {
@@ -7315,6 +7320,12 @@ mod tests {
         let (_, connected) = show(Wifi::Disconnected, Bluetooth::On { connections: 2 }, 5);
         assert_eq!(bar.bar.get_bluetooth_reading(), "2");
         assert!(connected > width);
+
+        // The symbol for staying awake only takes room while it is shown.
+        bar.bar.set_awake(true);
+        assert_eq!(show(Wifi::Off, Bluetooth::Off, 100).1, width + 22.0);
+        bar.bar.set_awake(false);
+        assert_eq!(show(Wifi::Off, Bluetooth::Off, 100).1, width);
         Ok(())
     }
 
