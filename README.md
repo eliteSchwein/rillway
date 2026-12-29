@@ -298,16 +298,20 @@ Every output gets its own 34-pixel bar at the top, which reserves that space. Ba
 
 ## Install
 
+On Arch Linux, install [rillway-git](https://aur.archlinux.org/packages/rillway-git) from the AUR, for example with `paru -S rillway-git`. Everywhere else, or to try your own changes:
+
 ```sh
 scripts/install.sh
 systemctl --user enable --now rillway
 ```
 
-The script builds the release version and asks for `sudo` to install `/usr/local/bin/rillway` and the user service `/usr/local/lib/systemd/user/rillway.service`. It neither enables nor starts the service. `PREFIX=/usr` installs below `/usr` instead, and `DESTDIR` is supported for packages. Run it again to update, followed by `systemctl --user restart rillway`.
+The script builds the release version and asks for `sudo` to install `/usr/bin/rillway`, the link `/usr/bin/rillway-share-picker` and the user service `/usr/lib/systemd/user/rillway.service`. It neither enables nor starts the service. `PREFIX=/usr/local` installs below `/usr/local` instead, and `DESTDIR` is supported for packages. Run it again to update, followed by `systemctl --user restart rillway`.
+
+These are the paths of the AUR package. If it is installed, the script replaces its files until the next update or reinstallation of the package. If it is not, delete the three files before installing the package, because pacman does not overwrite them. Files that earlier versions of the script left in `/usr/local` are removed, because they would take precedence.
 
 The service starts with `graphical-session.target`, so the compositor has to be started through a session manager such as `uwsm`, and `WAYLAND_DISPLAY` has to be known to systemd. Stop other shells first, because only one can show notifications. `journalctl --user -u rillway` shows its messages.
 
-To remove it, run `systemctl --user disable --now rillway` and delete both files.
+To remove it, run `systemctl --user disable --now rillway` and delete the three files, or remove the package.
 
 ## Windowed preview
 

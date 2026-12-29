@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Builds Rillway for daily use, and installs it with a service for systemd's user manager.
 #
-#   PREFIX    where it belongs: /usr/local (default) or /usr
+# It uses the same paths as the package rillway-git from the AUR, so each can update the other.
+#
+#   PREFIX    where it belongs: /usr (default) or /usr/local
 #   DESTDIR   is put in front of all paths, to build packages
 set -euo pipefail
 
-prefix="${PREFIX:-/usr/local}"
+prefix="${PREFIX:-/usr}"
 destination="${DESTDIR:-}"
 
 fail() {
@@ -49,7 +51,28 @@ echo "Installed $share_picker"
 echo "Installed $unit"
 
 if [[ -z "$destination" ]]; then
+  was_enabled=false
+  # Earlier versions of this script installed there. The shell and systemd would prefer those files.
+  if [[ "$prefix" == /usr ]]; then
+    outdated=()
+    for file in /usr/local/{bin/rillway,bin/rillway-share-picker,lib/systemd/user/rillway.service}; do
+      if [[ -e "$file" || -L "$file" ]]; then
+        outdated+=("$file")
+      fi
+    done
+    if (( ${#outdated[@]} > 0 )); then
+      if systemctl --user is-enabled --quiet rillway 2> /dev/null; then
+        was_enabled=true
+      fi
+      sudo rm -f -- "${outdated[@]}"
+      printf 'Removed %s\n' "${outdated[@]}"
+    fi
+  fi
   systemctl --user daemon-reload
+  if [[ "$was_enabled" == true ]]; then
+    # The link that starts it with the session may still lead to the removed service.
+    systemctl --user reenable rillway
+  fi
   echo
   echo "Start it now and with every session:  systemctl --user enable --now rillway"
   echo "After an update:                      systemctl --user restart rillway"
