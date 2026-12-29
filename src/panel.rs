@@ -7537,6 +7537,52 @@ mod tests {
     }
 
     #[test]
+    fn kde_connect_looks_like_the_other_meters() -> Result<(), Box<dyn Error>> {
+        use crate::battery::{State, tests::battery};
+
+        let ui = Ui::new()?;
+        let bar = ui.new_bar()?;
+        let mut settings = config::Bar::default().completed();
+        settings.toggle(Element::KdeConnect, None);
+        bar.arrangement.set(&bar.bar, BarLayout::new(&settings, ""));
+        bar.bar.set_kde_connect_available(true);
+        kde_connect::Status::Devices(vec![kde_connect::tests::phone()]).show_on_bar(&bar.bar);
+        for (state, charging) in [(State::Charging, true), (State::Discharging, false)] {
+            let snapshot = Snapshot {
+                batteries: vec![battery("BAT0", state, 42, 100, 0)],
+                ..Snapshot::default()
+            };
+            controls::show(&bar.bar, &snapshot);
+            bar.bar.set_kde_connect_charging(charging);
+            let pixels = render(&bar.window.window, 1920, BAR_HEIGHT);
+            let geometry = bar.bar.get_geometry();
+            assert_eq!(
+                bar.bar.get_battery_reading(),
+                bar.bar.get_kde_connect_reading()
+            );
+            // Everything after the label, which is a symbol here.
+            let meter = |x: f32| -> Vec<_> {
+                let start = x as usize + 25;
+                pixels
+                    .chunks(1920)
+                    .take(30)
+                    .flat_map(|row| row[start..start + 45].iter().copied().map(argb8888))
+                    .collect()
+            };
+            let battery_x = geometry.system.x + bar.bar.get_battery_slot() as f32 * 88.0;
+            assert!(
+                meter(battery_x) == meter(geometry.kde_connect.x),
+                "charging={charging}"
+            );
+        }
+        // Without a battery only the symbol is left.
+        kde_connect::Status::Devices(Vec::new()).show_on_bar(&bar.bar);
+        render(&bar.window.window, 1920, BAR_HEIGHT);
+        assert_eq!(bar.bar.get_geometry().kde_connect.width, 18.0);
+        Ok(())
+    }
+
+    #[test]
     fn kde_connect_displays_the_phone_and_opens_its_popup() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         let bar = ui.new_bar()?;

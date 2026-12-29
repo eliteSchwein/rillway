@@ -91,6 +91,8 @@ export struct BarContents {
 
 component Meter inherits Rectangle {
     in property <string> label;
+    // Takes the place of the label.
+    in property <string> icon;
     in property <string> reading;
     in property <int> percent;
     in property <bool> warns: root.percent >= 85;
@@ -117,6 +119,14 @@ component Meter inherits Rectangle {
         horizontal-alignment: right;
         color: root.accent;
         font-size: 15px;
+    }
+
+    if root.icon != "": Icon {
+        // The symbols have some space around them, unlike the labels.
+        x: -2px;
+        y: 10px;
+        commands: root.icon;
+        stroke: Theme.text-muted;
     }
 
     if root.charging: Icon {
@@ -442,8 +452,7 @@ export component TopBar inherits Window {
         activity-width: root.recordings * 24px + (root.update-count > 0 ? 20px + ceil(update-label.preferred-width / 1px) * 1px : -10px),
         status-width: root.status-width,
         kde-connect-available: root.kde-connect-available,
-        kde-connect-width: 18px + (root.kde-connect-reading == "" ? 0px : 6px + root.percent-width)
-            + (root.kde-connect-charging ? 12px : 0px),
+        kde-connect-width: root.kde-connect-charge < 0 ? 18px : 70px,
     });
     callback toggle-apps;
     callback toggle-control-center;
@@ -1173,44 +1182,21 @@ export component TopBar inherits Window {
         pointer-x: kde-connect-touch.x + kde-connect-touch.mouse-x;
     }
 
-    if root.kde-connect-section.shown: Icon {
+    if root.kde-connect-section.shown && root.kde-connect-charge < 0: Icon {
         x: root.kde-connect-section.x + 2px;
-        y: root.kde-connect-charge < 0 ? 10px : 6px;
+        y: 10px;
         commands: Icons.phone;
-        stroke: !root.kde-connect-connected ? Theme.text-muted : root.kde-connect-low ? Theme.yellow : Theme.cyan;
+        stroke: root.kde-connect-connected ? Theme.cyan : Theme.text-muted;
     }
 
-    if root.kde-connect-section.shown && root.kde-connect-reading != "": BarText {
-        x: root.kde-connect-section.x + 24px;
+    if root.kde-connect-section.shown && root.kde-connect-charge >= 0: Meter {
+        x: root.kde-connect-section.x;
         y: 0px;
-        width: root.percent-width;
-        height: 25px;
-        text: root.kde-connect-reading;
-        color: root.kde-connect-low ? Theme.yellow : Theme.text;
-        font-size: 15px;
-        horizontal-alignment: right;
-    }
-
-    if root.kde-connect-section.shown && root.kde-connect-charging: Icon {
-        x: root.kde-connect-section.x + root.kde-connect-section.width - 10px;
-        y: 8px;
-        width: 10px;
-        commands: Icons.bolt;
-        fill: Theme.cyan;
-        stroke-width: 0px;
-    }
-
-    for cell in root.kde-connect-section.shown && root.kde-connect-charge >= 0 ? 5 : 0: Path {
-        private property <length> pitch: root.kde-connect-section.width / 5;
-        x: root.kde-connect-section.x + cell * self.pitch;
-        y: 25px;
-        width: self.pitch;
-        height: 4px;
-        viewbox-width: self.width / 1px;
-        viewbox-height: 4;
-        commands: "M 2.4 0 L " + self.width / 1px + " 0 L " + (self.width / 1px - 2.4) + " 4 L 0 4 Z";
-        fill: root.kde-connect-charge > cell * 20
-            ? (root.kde-connect-low ? Theme.yellow : Theme.cyan) : Theme.text.with-alpha(20%);
+        icon: Icons.phone;
+        reading: root.kde-connect-reading;
+        percent: root.kde-connect-charge;
+        warns: root.kde-connect-low;
+        charging: root.kde-connect-charging;
     }
 
     kde-connect-touch := ClickArea {
