@@ -5515,11 +5515,19 @@ mod tests {
         let mut report = Report::default();
         monitor_ui::show_status(&state, &Status::default());
         let empty = shown(&report);
-        let one = battery("BAT0", State::Idle, 20, 24, 0);
-        let two = battery("BAT1", State::Discharging, 10, 48, 12);
+        let mut one = battery("BAT0", State::Discharging, 20, 24, 12);
+        let mut two = battery("BAT1", State::Idle, 10, 48, 0);
+        one.history = vec![83; 61];
+        two.history = vec![21; 61];
         let with_one = shown_with(&report, std::slice::from_ref(&one));
         assert!(with_one > empty);
-        assert_eq!(shown_with(&report, &[one, two]) - with_one, 24);
+        assert_eq!(shown_with(&report, &[one.clone(), two.clone()]), with_one);
+        one.state = State::Idle;
+        assert_eq!(shown_with(&report, std::slice::from_ref(&one)), with_one);
+        two.state = State::Discharging;
+        assert_eq!(shown_with(&report, &[one.clone(), two.clone()]), with_one);
+        one.state = State::Discharging;
+        assert_eq!(shown_with(&report, &[one, two]) - with_one, 56);
         assert!(empty > 100 && empty < height / 2, "{empty}");
         report.gpus = vec![
             Details {
@@ -7330,14 +7338,19 @@ mod tests {
     }
 
     #[test]
-    fn battery_stays_visible_in_narrow_bars() -> Result<(), Box<dyn Error>> {
+    fn battery_is_rightmost_even_in_narrow_bars() -> Result<(), Box<dyn Error>> {
         use crate::battery::{State, tests::battery};
+        use crate::gpu::{Reading, Usage};
 
         let ui = Ui::new()?;
         let bar = ui.new_bar()?;
         let left_edge = |batteries, width| {
             let snapshot = Snapshot {
                 batteries,
+                gpus: vec![Reading {
+                    usage: Usage::Percent(35),
+                    power: None,
+                }],
                 ..Snapshot::default()
             };
             controls::show(&bar.bar, &snapshot);
@@ -7356,10 +7369,12 @@ mod tests {
         assert_eq!(bar.bar.get_battery_reading(), "20%");
         assert!(bar.bar.get_battery_low());
         // The others make room for it.
-        for (width, slot) in [(3840, 2), (1366, 2), (1050, 1)] {
+        assert_eq!(bar.bar.get_battery_slot(), 3);
+        for width in [1366, 1050] {
             left_edge(two(), width);
-            let shown = bar.bar.get_battery_slot();
-            assert!((0..=slot).contains(&shown), "{width}: {shown}");
+            let count = bar.bar.get_geometry().system.count;
+            assert!(count > 0, "{width}");
+            assert_eq!(bar.bar.get_battery_slot(), count - 1, "{width}");
         }
         left_edge(Vec::new(), 3840);
         assert_eq!(bar.bar.get_battery_slot(), -1);

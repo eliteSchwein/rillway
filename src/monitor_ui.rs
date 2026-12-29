@@ -2,7 +2,7 @@
 
 use std::{sync::mpsc::Sender, time::Duration};
 
-use slint::SharedString;
+use slint::{Model, SharedString};
 
 use crate::{
     PowerProfile, SystemBattery, SystemConnection, SystemDrive, SystemGpu, SystemProgram,
@@ -89,17 +89,25 @@ pub(crate) fn show(state: &SystemState, report: &Report, snapshot: &Snapshot) {
             .unwrap_or_default()
             .into(),
     );
-    let batteries = snapshot
-        .batteries
-        .iter()
-        .map(|battery| SystemBattery {
-            name: battery.name.as_str().into(),
-            percent: battery.percent,
-            detail: battery_detail(battery).into(),
-            low: battery.is_low(),
+    let current_batteries = state.get_batteries();
+    let batteries = battery::visible(&snapshot.batteries)
+        .enumerate()
+        .map(|(index, battery)| {
+            let current_history = current_batteries
+                .row_data(index)
+                .filter(|row| row.name.as_str() == battery.name)
+                .map(|row| row.history)
+                .unwrap_or_default();
+            SystemBattery {
+                name: battery.name.as_str().into(),
+                percent: battery.percent,
+                detail: battery_detail(battery).into(),
+                low: battery.is_low(),
+                history: models::update(current_history, battery.history.clone()),
+            }
         })
         .collect();
-    state.set_batteries(models::update(state.get_batteries(), batteries));
+    state.set_batteries(models::update(current_batteries, batteries));
 
     state.set_processor(report.processor.to_uppercase().into());
     let temperature = report.temperature.map(|degrees| format!("{degrees} °C"));

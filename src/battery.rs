@@ -1,7 +1,7 @@
 //! Reads the batteries of laptops. Some have more than one.
 
 use std::{
-    fs,
+    fs, mem,
     path::Path,
     time::{Duration, Instant},
 };
@@ -9,6 +9,9 @@ use std::{
 const SUPPLIES: &str = "/sys/class/power_supply";
 /// Every reading asks the firmware, which can be slow.
 const INTERVAL: Duration = Duration::from_secs(5);
+/// One point per minute, including the current minute.
+const HISTORY_POINTS: usize = 61;
+const NO_READING: i32 = -1;
 /// In percent.
 const LOW: i32 = 20;
 
@@ -36,6 +39,8 @@ pub(crate) struct Battery {
     pub(crate) energy: Option<Energy>,
     /// How fast it is charged or discharged, in microwatts.
     pub(crate) power: Option<u64>,
+    /// Oldest first, in percent. Missing minutes have no reading.
+    pub(crate) history: Vec<i32>,
 }
 
 /// All batteries together.
@@ -85,6 +90,7 @@ impl Battery {
             },
             energy,
             power: either("power_now", "current_now"),
+            history: Vec::new(),
         })
     }
 
@@ -95,6 +101,16 @@ impl Battery {
 
 fn is_low(percent: i32, state: State) -> bool {
     percent <= LOW && state != State::Charging
+}
+
+/// When a battery is active, only list batteries that are charging or discharging.
+/// Otherwise, show the charge of every present battery while on external power.
+pub(crate) fn visible(batteries: &[Battery]) -> impl Iterator<Item = &Battery> {
+    let active = |battery: &Battery| matches!(battery.state, State::Charging | State::Discharging);
+    let has_active = batteries.iter().any(active);
+    batteries
+        .iter()
+        .filter(move |battery| !has_active || active(battery))
 }
 
 /// Returns `None` without batteries.
@@ -161,16 +177,41 @@ impl std::iter::Sum for Energy {
 #[derive(Default)]
 pub(crate) struct Sampler {
     read: Option<Instant>,
+    started: Option<Instant>,
+    last_minute: u64,
     batteries: Vec<Battery>,
 }
 
 impl Sampler {
     pub(crate) fn sample(&mut self) -> Vec<Battery> {
         if self.read.is_none_or(|read| read.elapsed() >= INTERVAL) {
-            self.batteries = read_all(Path::new(SUPPLIES));
-            self.read = Some(Instant::now());
+            let batteries = read_all(Path::new(SUPPLIES));
+            let now = Instant::now();
+            let started = *self.started.get_or_insert(now);
+            self.record(batteries, now.duration_since(started).as_secs() / 60);
+            self.read = Some(now);
         }
         self.batteries.clone()
+    }
+
+    fn record(&mut self, mut batteries: Vec<Battery>, minute: u64) {
+        let shift = (minute - self.last_minute).min(HISTORY_POINTS as u64) as usize;
+        for battery in &mut batteries {
+            if let Some(previous) = self
+                .batteries
+                .iter_mut()
+                .find(|old| old.name == battery.name)
+            {
+                battery.history = mem::take(&mut previous.history);
+                battery.history.rotate_left(shift);
+                battery.history[HISTORY_POINTS - shift..].fill(NO_READING);
+            } else {
+                battery.history = vec![NO_READING; HISTORY_POINTS];
+            }
+            battery.history[HISTORY_POINTS - 1] = battery.percent;
+        }
+        self.batteries = batteries;
+        self.last_minute = minute;
     }
 }
 
@@ -212,6 +253,7 @@ pub(crate) mod tests {
                 full: full * 1_000_000,
             }),
             power: Some(power * 1_000_000),
+            history: Vec::new(),
         }
     }
 
@@ -277,6 +319,33 @@ pub(crate) mod tests {
         assert_eq!(charging.state, State::Charging);
         assert_eq!(charging.remaining, Some(Duration::from_secs(1800)));
         assert_eq!(summarize(&[]), None);
+    }
+
+    #[test]
+    fn charge_history_follows_each_battery_and_leaves_missing_minutes_blank() {
+        let mut sampler = Sampler::default();
+        let first = |now| battery("BAT0", State::Discharging, now, 20, 5);
+        let second = battery("BAT1", State::Idle, 40, 50, 0);
+        sampler.record(vec![first(12), second.clone()], 0);
+        sampler.record(vec![second.clone(), first(11)], 0);
+        sampler.record(vec![first(10), second.clone()], 2);
+        let recent = |battery: &Battery| battery.history[HISTORY_POINTS - 3..].to_vec();
+        assert_eq!(recent(&sampler.batteries[0]), [55, NO_READING, 50]);
+        assert_eq!(recent(&sampler.batteries[1]), [80, NO_READING, 80]);
+
+        sampler.record(vec![first(9)], 3);
+        sampler.record(vec![first(8), second], 4);
+        assert_eq!(recent(&sampler.batteries[0]), [50, 45, 40]);
+        assert_eq!(recent(&sampler.batteries[1]), [NO_READING, NO_READING, 80]);
+
+        sampler.record(vec![first(7)], 64);
+        let history = &sampler.batteries[0].history;
+        assert_eq!(history[0], 40);
+        assert_eq!(
+            history[1..HISTORY_POINTS - 1],
+            [NO_READING; HISTORY_POINTS - 2]
+        );
+        assert_eq!(history.last(), Some(&35));
     }
 
     #[test]

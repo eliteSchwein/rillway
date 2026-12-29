@@ -10,7 +10,7 @@ Each part of a usage line is a fifth. Lines turn yellow at 85%. Every graphics c
 
 A sleeping card shows `OFF` and is not woken up. Lines that do not fit next to the tray and the clock are left out.
 
-Laptops also get a line for the battery, with a bolt while it charges. It turns yellow at 20% and has priority over the other lines. Several batteries, as in some ThinkPads, are added up by their size.
+Laptops also get a battery line at the right edge of the System element, with a bolt while it charges. It turns yellow at 20% and has priority over the other lines. Several batteries, as in some ThinkPads, are added up by their size when their capacities are available.
 
 On outputs at least 700 pixels wide, the status section on the right shows:
 
@@ -163,7 +163,7 @@ If [khal](https://github.com/pimutils/khal) is set up, days with events are mark
 Click the usage lines or run `rillway system` to see how busy the computer is:
 
 - Power profile: shows and switches the profile of `power-profiles-daemon`, and tells if the computer slows itself down. Hidden without that service
-- Battery: the charge and the power of each battery, and how long all together last or need to be full. Hidden without batteries
+- Battery: the charge, power and charge history of each battery, and how long all together last or need to be full. While any battery is charging or discharging, only active batteries are listed. Hidden without batteries
 - Processor: the usage in each of the last 61 seconds, the temperature and the clock of the fastest core
 - Memory: RAM and swap
 - Graphics: the usage of each card, and its temperature, power and memory as far as the driver reports them
@@ -171,7 +171,7 @@ Click the usage lines or run `rillway system` to see how busy the computer is:
 - Network: the current speed of each physical connection, and the history of all together
 - The five programs that use the processor the most. All processes of a program count together, and 100% are all cores
 
-The histories cover the last 61 seconds and are always recorded. Everything else is only measured while the window is open or a dashboard is shown.
+Processor and network histories cover the last 61 seconds. Battery history shows one charge reading per minute for the last hour, starting when Rillway launches. These histories are recorded even when the window and dashboards are closed.
 
 ## Font
 

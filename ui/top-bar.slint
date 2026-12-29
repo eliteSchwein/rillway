@@ -425,7 +425,7 @@ export component TopBar inherits Window {
         media-width: ceil(media-label.preferred-width / 1px) * 1px,
         // The arrow comes after the icons.
         tray: root.tray.length + (root.has-hidden-tray ? 1 : 0),
-        meters: root.first-gpu + root.gpus.length,
+        meters: 2 + root.gpus.length + (root.has-battery ? 1 : 0),
         activity-width: root.recordings * 24px + (root.update-count > 0 ? 20px + ceil(update-label.preferred-width / 1px) * 1px : -10px),
         status-width: root.status-width,
     });
@@ -508,9 +508,9 @@ export component TopBar inherits Window {
         + (root.bluetooth-reading == "" ? 22px : 28px + root.bluetooth-width)
         + root.audio-room;
     private property <int> meters: root.system-section.count;
-    private property <int> first-gpu: root.has-battery ? 3 : 2;
-    // The battery takes the place of another meter if there is no room for all, or -1.
-    out property <int> battery-slot: root.has-battery ? min(2, root.meters - 1) : -1;
+    private property <int> usage-meters: root.meters - (root.battery-slot >= 0 ? 1 : 0);
+    // Reserve the rightmost slot for the battery, even when some usage meters do not fit.
+    out property <int> battery-slot: root.has-battery ? root.meters - 1 : -1;
     // Leads to the icons that are hidden or do not fit, and takes the last slot.
     out property <bool> has-tray-arrow: root.tray-section.shown && (root.has-hidden-tray || root.tray.length > root.tray-section.count);
     // How many are in the bar.
@@ -940,7 +940,7 @@ export component TopBar inherits Window {
         }
     }
 
-    if root.meters > 0 && root.battery-slot != 0: Meter {
+    if root.usage-meters > 0: Meter {
         x: root.system-section.x;
         y: 0px;
         label: "CPU";
@@ -948,7 +948,7 @@ export component TopBar inherits Window {
         percent: root.cpu-percent;
     }
 
-    if root.meters > 1 && root.battery-slot != 1: Meter {
+    if root.usage-meters > 1: Meter {
         x: root.system-section.x + 88px;
         y: 0px;
         label: "RAM";
@@ -967,9 +967,9 @@ export component TopBar inherits Window {
     }
 
     for gpu[i] in root.gpus: Meter {
-        x: root.system-section.x + (i + root.first-gpu) * 88px;
+        x: root.system-section.x + (i + 2) * 88px;
         y: 0px;
-        visible: i + root.first-gpu < root.meters;
+        visible: i + 2 < root.usage-meters;
         label: gpu.label;
         reading: gpu.reading;
         percent: gpu.percent;

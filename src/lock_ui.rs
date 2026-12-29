@@ -21,7 +21,7 @@ use crate::{
     LockFinger, LockIcon, LockLabel, LockPanel, LockPlate, LockTile, Theme,
     auth::User,
     avatar,
-    battery::State as BatteryState,
+    battery::{self, State as BatteryState},
     config::{Colors as ColorSource, Settings},
     fingerprint::Finger,
     fonts::{self, Fonts},
@@ -393,7 +393,7 @@ pub(crate) fn tiles(snapshot: &Snapshot) -> Vec<LockTile> {
             tile(LockIcon::Speaker, format!("{}%", output.percent), false)
         });
     }
-    tiles.extend(snapshot.batteries.iter().map(|battery| {
+    tiles.extend(battery::visible(&snapshot.batteries).map(|battery| {
         let icon = match battery.state {
             BatteryState::Charging => LockIcon::BatteryCharging,
             _ => LockIcon::Battery,
@@ -707,7 +707,7 @@ mod tests {
             tiles.map(|tile| tile.text.to_string()).collect()
         };
         assert_eq!(texts(&Snapshot::default()), ["OFFLINE"]);
-        let snapshot = Snapshot {
+        let mut snapshot = Snapshot {
             wifi: Some(Wifi::Connected { signal: Some(70) }),
             batteries: vec![
                 crate::battery::tests::battery("BAT0", BatteryState::Charging, 5, 10, 1),
@@ -719,6 +719,9 @@ mod tests {
         let tiles = tiles(&snapshot);
         assert_eq!(tiles[1].icon, LockIcon::BatteryCharging);
         assert_eq!((tiles[1].warns, tiles[2].warns), (false, true));
+
+        snapshot.batteries[1].state = BatteryState::Idle;
+        assert_eq!(texts(&snapshot), ["70%", "50%"]);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { BarText, ClockText, Theme } from "common.slint";
-import { Levels, Speed, SystemProgram, SystemState } from "system.slint";
+import { BatteryReadings, Levels, Speed, SystemProgram, SystemState } from "system.slint";
 
 // Slanted cells that light up from the left.
 component CellBar inherits Rectangle {
@@ -702,12 +702,7 @@ export component DashboardWindow inherits Window {
                 title: "BATTERY";
                 note: SystemState.battery-note;
 
-                for battery in SystemState.batteries: Meter {
-                    name: battery.name;
-                    percent: battery.percent;
-                    detail: battery.detail;
-                    warns: battery.low;
-                }
+                BatteryReadings { }
             }
 
             if SystemState.drives.length > 0: Section {

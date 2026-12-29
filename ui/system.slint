@@ -13,6 +13,7 @@ export struct SystemBattery {
     percent: int,
     detail: string,
     low: bool,
+    history: [int],
 }
 
 export struct SystemGpu {
@@ -86,7 +87,7 @@ component Heading inherits HorizontalLayout {
     }
 }
 
-// One bar for each of the last seconds, the latest on the right.
+// One bar for each sample, the latest on the right.
 component Graph inherits Rectangle {
     // In percent of the height.
     in property <[int]> values;
@@ -98,12 +99,69 @@ component Graph inherits Rectangle {
 
     private property <length> pitch: (self.width + 2px) / max(1, root.values.length);
 
-    for percent[second] in root.values: Rectangle {
-        x: round(second * root.pitch / 1px) * 1px;
+    for percent[index] in root.values: Rectangle {
+        visible: percent >= 0;
+        x: round(index * root.pitch / 1px) * 1px;
         y: root.hanging ? 0px : parent.height - self.height;
         width: max(1px, floor(root.pitch / 1px) * 1px - 2px);
         height: max(1px, percent / 100 * parent.height);
         background: (root.warns ? Levels.tint(percent) : root.tint).with-alpha(70%);
+    }
+}
+
+export component BatteryReadings inherits VerticalLayout {
+    spacing: 4px;
+
+    if SystemState.batteries.length > 0 && SystemState.batteries[0].history.length > 0: BarText {
+        height: 16px;
+        text: "CHARGE OVER THE LAST HOUR";
+        color: Theme.text-muted;
+        font-size: 13px;
+    }
+
+    for battery in SystemState.batteries: VerticalLayout {
+        HorizontalLayout {
+            height: 24px;
+            spacing: 10px;
+
+            BarText {
+                text: battery.name;
+                color: Theme.text;
+                font-size: 15px;
+            }
+
+            BarText {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: battery.detail;
+                overflow: elide;
+                color: Theme.text-muted;
+                font-size: 13px;
+            }
+
+            BarText {
+                width: 40px;
+                horizontal-alignment: right;
+                text: battery.percent + "%";
+                color: battery.low ? Theme.yellow : Theme.cyan;
+                font-size: 15px;
+            }
+
+            VerticalLayout {
+                width: 94px;
+                alignment: center;
+
+                SlantedBar {
+                    value: battery.percent / 100;
+                    tint: battery.low ? Theme.yellow : Theme.cyan;
+                }
+            }
+        }
+
+        if battery.history.length > 0: Graph {
+            height: 28px;
+            values: battery.history;
+        }
     }
 }
 
@@ -288,12 +346,7 @@ export component SystemWindow inherits Window {
                             note: SystemState.battery-note;
                         }
 
-                        for battery in SystemState.batteries: Usage {
-                            name: battery.name;
-                            percent: battery.percent;
-                            detail: battery.detail;
-                            warns: battery.low;
-                        }
+                        BatteryReadings { }
                     }
 
                     VerticalLayout {
