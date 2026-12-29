@@ -361,6 +361,8 @@ export component TopBar inherits Window {
     in property <string> battery-reading;
     in property <bool> battery-charging;
     in property <bool> battery-low;
+    // Whether there is a port for a cable.
+    in property <bool> has-ethernet;
     in property <bool> wired;
     // Whether a VPN is connected.
     in property <bool> vpn;
@@ -518,7 +520,8 @@ export component TopBar inherits Window {
     private property <length> bluetooth-width: ceil(bluetooth-sample.preferred-width / 1px) * 1px;
     private property <length> audio-room: 20px + root.percent-width;
     // The symbols are 14px wide, with 8px in between and 6px in front of a text.
-    private property <length> status-width: 22px + (root.vpn ? 44px : 22px)
+    private property <length> status-width: 22px + (root.vpn ? 22px : 0px)
+        + (root.has-ethernet ? 22px : 0px)
         + (root.awake ? 22px : 0px)
         + (root.wifi-reading == "" ? 22px : 28px + root.percent-width)
         + (root.bluetooth-reading == "" ? 22px : 28px + root.bluetooth-width)
@@ -1029,6 +1032,17 @@ export component TopBar inherits Window {
         spacing: 8px;
         alignment: start;
 
+        // Lit while the filter is on.
+        Rectangle {
+            width: 14px;
+
+            Icon {
+                y: 10px;
+                commands: root.screen-share-privacy ? Icons.eye-off : Icons.eye;
+                stroke: root.screen-share-privacy ? Theme.cyan : Theme.text-muted.with-alpha(45%);
+            }
+        }
+
         if root.awake: Rectangle {
             width: 14px;
 
@@ -1049,19 +1063,8 @@ export component TopBar inherits Window {
             }
         }
 
-        Rectangle {
-            width: 14px;
-
-            Icon {
-                y: 10px;
-                commands: root.screen-share-privacy ? Icons.eye-off : Icons.eye;
-                stroke: root.screen-share-privacy ? Theme.cyan
-                    : root.has-screen-share-privacy ? Theme.text-muted : Theme.text-muted.with-alpha(45%);
-            }
-        }
-
         // Lit while a cable is connected.
-        Rectangle {
+        if root.has-ethernet: Rectangle {
             width: 14px;
 
             Icon {

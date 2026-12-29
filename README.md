@@ -14,10 +14,10 @@ Laptops also get a battery line at the right edge of the System element, with a 
 
 On outputs at least 700 pixels wide, the status section on the right shows:
 
+- Privacy filter: a lit, crossed-out eye while screen-share privacy is on, and a dim eye while it is off or the rule is unavailable
 - Idle inhibitor: a cup while Rillway keeps the computer awake
-- Privacy filter: a crossed-out eye while screen-share privacy is on, a muted eye while it is off, and a dimmer eye when the rule is unavailable
 - VPN: a lock while a VPN is connected, whichever program started it. Recognizes WireGuard and TUN interfaces, as used by OpenVPN and Tailscale
-- Ethernet: the icon is lit when a wired connection is up
+- Ethernet: lit when a wired connection is up. Only shown while there is a port, including plugged-in USB adapters
 - Wi-Fi: signal strength when connected; the symbol is crossed out when it is turned off
 - Bluetooth: number of open connections, if there are any; the symbol is crossed out when it is turned off
 - Audio: default output volume, or `MUTE`. Scroll over it to change the volume

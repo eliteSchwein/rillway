@@ -14,13 +14,14 @@ use crate::{
     gpu, hyprland, kde_connect,
 };
 
+const NETWORK_INTERFACES: &str = "/sys/class/net";
 const OUTPUT: &str = "@DEFAULT_AUDIO_SINK@";
 const MICROPHONE: &str = "@DEFAULT_AUDIO_SOURCE@";
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Snapshot {
-    /// Whether a wired connection is up.
-    pub(crate) wired: bool,
+    /// Whether a wired connection is up, or `None` without a port for one.
+    pub(crate) wired: Option<bool>,
     /// Whether a tunnel of a VPN is up.
     pub(crate) vpn: bool,
     pub(crate) wifi: Option<Wifi>,
@@ -107,8 +108,8 @@ fn sample(
     kde_connect: &mut kde_connect::Sampler,
 ) -> Snapshot {
     Snapshot {
-        wired: wired(),
-        vpn: vpn(Path::new("/sys/class/net")),
+        wired: wired(Path::new(NETWORK_INTERFACES)),
+        vpn: vpn(Path::new(NETWORK_INTERFACES)),
         wifi: wifi(),
         bluetooth: bluetooth(),
         output: output(),
@@ -141,15 +142,20 @@ pub(crate) fn perform(action: Action) -> io::Result<()> {
     }
 }
 
-fn wired() -> bool {
-    entry_names("/sys/class/net").iter().any(|name| {
-        let interface = Path::new("/sys/class/net").join(name);
+/// USB adapters only have an interface while they are plugged in.
+fn wired(interfaces: &Path) -> Option<bool> {
+    fs::read_dir(interfaces)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.path()))
         // Bridges and tunnels have no backing device; type 1 is Ethernet.
-        interface.join("device").exists()
-            && !interface.join("wireless").exists()
-            && fs::read_to_string(interface.join("type")).is_ok_and(|kind| kind.trim() == "1")
-            && is_up(name)
-    })
+        .filter(|interface| {
+            interface.join("device").exists()
+                && !interface.join("wireless").exists()
+                && fs::read_to_string(interface.join("type")).is_ok_and(|kind| kind.trim() == "1")
+        })
+        .map(|interface| is_up(&interface))
+        .reduce(|one, other| one || other)
 }
 
 /// Looks at the interfaces, because not every VPN uses NetworkManager.
@@ -183,23 +189,24 @@ fn is_tunnel(properties: &str, tunnel_flags: &str, flags: &str) -> bool {
     has(flags, UP) && (is_wireguard || has(tunnel_flags, TUN))
 }
 
-fn is_up(interface: &str) -> bool {
-    fs::read_to_string(format!("/sys/class/net/{interface}/operstate"))
-        .is_ok_and(|state| state.trim() == "up")
+fn is_up(interface: &Path) -> bool {
+    fs::read_to_string(interface.join("operstate")).is_ok_and(|state| state.trim() == "up")
 }
 
 fn wifi() -> Option<Wifi> {
-    let mut interfaces: Vec<String> = entry_names("/sys/class/net")
+    let mut interfaces: Vec<String> = entry_names(NETWORK_INTERFACES)
         .into_iter()
         .filter(|name| {
-            Path::new("/sys/class/net")
+            Path::new(NETWORK_INTERFACES)
                 .join(name)
                 .join("wireless")
                 .is_dir()
         })
         .collect();
     interfaces.sort();
-    let connected = interfaces.iter().find(|name| is_up(name));
+    let connected = interfaces
+        .iter()
+        .find(|name| is_up(&Path::new(NETWORK_INTERFACES).join(name)));
     if let Some(interface) = connected {
         let signal = fs::read_to_string("/proc/net/wireless")
             .ok()
@@ -326,6 +333,29 @@ mod tests {
         assert_eq!(parse_signal(table, "wlan0"), Some(50));
         assert_eq!(parse_signal(table, "wlan01"), Some(100));
         assert_eq!(parse_signal(table, "wlan1"), None);
+    }
+
+    #[test]
+    fn wired_needs_a_physical_port() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("rillway-wired-{}", std::process::id()));
+        let add = |name: &str, state: &str, directories: &[&str]| -> io::Result<()> {
+            let interface = root.join(name);
+            fs::create_dir_all(&interface)?;
+            for directory in directories {
+                fs::create_dir_all(interface.join(directory))?;
+            }
+            fs::write(interface.join("type"), "1\n")?;
+            fs::write(interface.join("operstate"), state)
+        };
+        assert_eq!(wired(&root), None);
+        add("docker0", "up\n", &[])?;
+        add("wlan0", "up\n", &["device", "wireless"])?;
+        assert_eq!(wired(&root), None);
+        add("usb0", "down\n", &["device"])?;
+        assert_eq!(wired(&root), Some(false));
+        add("eth0", "up\n", &["device"])?;
+        assert_eq!(wired(&root), Some(true));
+        fs::remove_dir_all(root)
     }
 
     #[test]

@@ -379,7 +379,7 @@ pub(crate) fn tiles(snapshot: &Snapshot) -> Vec<LockTile> {
         warns,
     };
     let mut tiles = vec![match (&snapshot.wifi, snapshot.wired) {
-        (_, true) => tile(LockIcon::Ethernet, "ONLINE".into(), false),
+        (_, Some(true)) => tile(LockIcon::Ethernet, "ONLINE".into(), false),
         (Some(Wifi::Connected { signal }), _) => {
             let signal = signal.map_or("ONLINE".into(), |signal| format!("{signal}%"));
             tile(LockIcon::Wifi, signal, false)

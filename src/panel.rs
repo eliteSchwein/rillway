@@ -6307,6 +6307,8 @@ mod tests {
         let bar = ui.new_bar()?;
         let (sender, actions) = mpsc::channel();
         center_ui::connect_display_effects(&ui.center, &sender);
+        // The symbol stays in front of the others.
+        bar.bar.set_awake(true);
         let show = |privacy, blur| {
             let display_effects = hyprland::DisplayEffects {
                 screen_share_privacy: privacy,
@@ -6317,6 +6319,7 @@ mod tests {
                 &bar.bar,
                 &Snapshot {
                     display_effects,
+                    vpn: true,
                     ..Snapshot::default()
                 },
             );
@@ -6342,7 +6345,7 @@ mod tests {
         assert!(actions.try_recv().is_err());
         let (off_width, off) = show(Some(false), Some(true));
         assert_eq!(off_width, width);
-        assert_ne!(off, unavailable);
+        assert_eq!(off, unavailable, "both have the disabled color");
         assert!(ui.center.get_blur());
         assert!(!bar.bar.get_screen_share_privacy());
 
@@ -7428,7 +7431,7 @@ mod tests {
     fn cable_and_wifi_are_shown_independently() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         let bar = ui.new_bar()?;
-        for wired in [true, false] {
+        for wired in [Some(true), Some(false), None] {
             for (wifi, reading, active) in [
                 (None, "—", false),
                 (Some(Wifi::Off), "", false),
@@ -7437,12 +7440,14 @@ mod tests {
             ] {
                 let snapshot = Snapshot {
                     wired,
-                    vpn: wired,
+                    vpn: wired == Some(true),
                     wifi,
                     ..Snapshot::default()
                 };
                 controls::show(&bar.bar, &snapshot);
-                assert_eq!((bar.bar.get_wired(), bar.bar.get_vpn()), (wired, wired));
+                let is_up = wired == Some(true);
+                assert_eq!((bar.bar.get_wired(), bar.bar.get_vpn()), (is_up, is_up));
+                assert_eq!(bar.bar.get_has_ethernet(), wired.is_some());
                 assert_eq!(bar.bar.get_wifi_reading(), reading);
                 assert_eq!(bar.bar.get_wifi_active(), active);
             }
@@ -7515,6 +7520,19 @@ mod tests {
         assert_eq!(show(Wifi::Off, Bluetooth::Off, 100).1, width + 22.0);
         bar.bar.set_awake(false);
         assert_eq!(show(Wifi::Off, Bluetooth::Off, 100).1, width);
+
+        // The one for Ethernet needs a port.
+        let snapshot = |wired| Snapshot {
+            wired,
+            ..Snapshot::default()
+        };
+        let width = |wired| {
+            controls::show(&bar.bar, &snapshot(wired));
+            render(&bar.window.window, 1600, BAR_HEIGHT);
+            bar.bar.get_geometry().status.width
+        };
+        assert_eq!(width(Some(false)), width(None) + 22.0);
+        assert_eq!(width(Some(true)), width(Some(false)));
         Ok(())
     }
 
