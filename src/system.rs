@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     battery::{self, Battery},
-    gpu, kde_connect,
+    gpu, hyprland, kde_connect,
 };
 
 const OUTPUT: &str = "@DEFAULT_AUDIO_SINK@";
@@ -28,6 +28,7 @@ pub(crate) struct Snapshot {
     pub(crate) output: Option<Audio>,
     pub(crate) gpus: Vec<gpu::Reading>,
     pub(crate) batteries: Vec<Battery>,
+    pub(crate) display_effects: hyprland::DisplayEffects,
     pub(crate) kde_connect: kde_connect::Status,
     pub(crate) kde_connect_completed: u64,
 }
@@ -57,6 +58,8 @@ pub(crate) enum Action {
     NudgeVolume(i32),
     ToggleMute,
     ToggleMicrophone,
+    ToggleScreenSharePrivacy,
+    ToggleBlur,
     NudgeBrightness(i32),
     /// Reads everything again.
     Refresh,
@@ -111,6 +114,7 @@ fn sample(
         output: output(),
         gpus: gpus.sample(),
         batteries: batteries.sample(),
+        display_effects: hyprland::display_effects(),
         kde_connect: kde_connect.sample(),
         kde_connect_completed: kde_connect.completed,
     }
@@ -126,6 +130,8 @@ pub(crate) fn perform(action: Action) -> io::Result<()> {
         ),
         Action::ToggleMute => run("wpctl", &["set-mute", OUTPUT, "toggle"]),
         Action::ToggleMicrophone => run("wpctl", &["set-mute", MICROPHONE, "toggle"]),
+        Action::ToggleScreenSharePrivacy => hyprland::toggle_screen_share_privacy(),
+        Action::ToggleBlur => hyprland::toggle_blur(),
         // The class keeps it from changing the lights of a keyboard.
         Action::NudgeBrightness(change) => run(
             "brightnessctl",

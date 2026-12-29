@@ -1,16 +1,38 @@
 //! Shows the control center and translates clicks into requests.
 
+use std::sync::mpsc::Sender;
+
 use crate::{
     CenterMenu, CenterRow, ControlCenter, RowKind,
     bluetooth::{self, Bluetooth},
     center::{AudioDevice, Direction, PowerAction, Request, State},
+    hyprland::DisplayEffects,
     launcher::Key,
     models,
     network::{Link, Network, Secret, Security, Tunnel, Wireless},
+    system::Action,
 };
 
 /// Has room for a long menu. The frame is only as high as needed.
 pub(crate) const SIZE: (u32, u32) = (460, 728);
+
+pub(crate) fn connect_display_effects(center: &ControlCenter, actions: &Sender<Action>) {
+    let requests = actions.clone();
+    center.on_toggle_screen_share_privacy(move || {
+        let _ = requests.send(Action::ToggleScreenSharePrivacy);
+    });
+    let requests = actions.clone();
+    center.on_toggle_blur(move || {
+        let _ = requests.send(Action::ToggleBlur);
+    });
+}
+
+pub(crate) fn show_display_effects(center: &ControlCenter, effects: DisplayEffects) {
+    center.set_has_screen_share_privacy(effects.screen_share_privacy.is_some());
+    center.set_screen_share_privacy(effects.screen_share_privacy == Some(true));
+    center.set_has_blur(effects.blur.is_some());
+    center.set_blur(effects.blur == Some(true));
+}
 /// The range that WPA allows.
 const PASSWORD_LENGTH: std::ops::RangeInclusive<usize> = 8..=63;
 

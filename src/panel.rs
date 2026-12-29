@@ -1067,6 +1067,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let mut event_loop = EventLoop::try_new()?;
     let (snapshots, snapshot_source) = channel::channel();
     let actions = system::start(move |snapshot| snapshots.send(snapshot).is_ok())?;
+    center_ui::connect_display_effects(&ui.center, &actions);
     let (ui_event_sender, ui_events) = mpsc::channel();
     kde_connect::connect(&ui.kde_connect, &actions, {
         let sender = ui_event_sender.clone();
@@ -1274,6 +1275,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         .handle()
         .insert_source(snapshot_source, |event, _, panel: &mut Panel| {
             if let ChannelEvent::Msg(snapshot) = event {
+                center_ui::show_display_effects(&panel.ui.center, snapshot.display_effects);
                 for bar in &panel.bars {
                     controls::show(&bar.ui, &snapshot);
                     snapshot.kde_connect.show_on_bar(&bar.ui);
@@ -6299,6 +6301,65 @@ mod tests {
     }
 
     #[test]
+    fn display_effects_have_quick_actions_and_privacy_keeps_its_bar_slot()
+    -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let bar = ui.new_bar()?;
+        let (sender, actions) = mpsc::channel();
+        center_ui::connect_display_effects(&ui.center, &sender);
+        let show = |privacy, blur| {
+            let display_effects = hyprland::DisplayEffects {
+                screen_share_privacy: privacy,
+                blur,
+            };
+            center_ui::show_display_effects(&ui.center, display_effects);
+            controls::show(
+                &bar.bar,
+                &Snapshot {
+                    display_effects,
+                    ..Snapshot::default()
+                },
+            );
+            let pixels = render(&bar.window.window, 1920, BAR_HEIGHT);
+            render(
+                &ui.center_window.window,
+                center_ui::SIZE.0,
+                center_ui::SIZE.1,
+            );
+            let status = bar.bar.get_geometry().status;
+            let start = status.x as usize;
+            let icon: Vec<_> = pixels
+                .chunks(1920)
+                .skip(10)
+                .take(14)
+                .flat_map(|row| row[start..start + 14].iter().copied().map(argb8888))
+                .collect();
+            (status.width, icon)
+        };
+        let popup = &ui.center_window.window;
+        let (width, unavailable) = show(None, None);
+        click(popup, 35.0, 282.0);
+        assert!(actions.try_recv().is_err());
+        let (off_width, off) = show(Some(false), Some(true));
+        assert_eq!(off_width, width);
+        assert_ne!(off, unavailable);
+        assert!(ui.center.get_blur());
+        assert!(!bar.bar.get_screen_share_privacy());
+
+        let (on_width, on) = show(Some(true), Some(false));
+        assert_eq!(on_width, width);
+        assert_ne!(on, off);
+        assert!(bar.bar.get_screen_share_privacy());
+        click(popup, 35.0, 282.0);
+        click(popup, 253.0, 282.0);
+        assert_eq!(
+            actions.try_iter().collect::<Vec<_>>(),
+            [Action::ToggleScreenSharePrivacy, Action::ToggleBlur]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn control_center_reports_clicks_and_confirms_power_actions() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         let (sender, events) = mpsc::channel();
@@ -6860,9 +6921,11 @@ mod tests {
             render(&bar.window.window, 1600, BAR_HEIGHT)[start..start + 1600].to_vec()
         };
         let closed = row();
+        // Sample the plate in the gap between the CPU and RAM meters.
+        let system_gap = bar.bar.get_geometry().system.x.round() as usize + 76;
         // No outline along the screen edge: the plates look the same there as further down.
         let top = &render(&bar.window.window, 1600, BAR_HEIGHT)[..1600];
-        for x in [720, 1284, 1500] {
+        for x in [720, system_gap, 1500] {
             assert_eq!(argb8888(top[x]), argb8888(closed[x]), "x={x}");
         }
         // The wallpaper shines through the plates.
@@ -6877,7 +6940,11 @@ mod tests {
             assert_eq!(closed[x].alpha, 0, "gap at x={x}");
         }
 
-        for (title, x) in [(CALENDAR, 720), (SYSTEM, 1290), (CONTROL_CENTER, 1590)] {
+        for (title, x) in [
+            (CALENDAR, 720),
+            (SYSTEM, system_gap),
+            (CONTROL_CENTER, 1590),
+        ] {
             bar.bar.set_open_overlay(title.into());
             row();
             settle(&bar.window.window);

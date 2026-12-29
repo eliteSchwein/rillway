@@ -19,6 +19,8 @@ pub(crate) fn connect(bar: &TopBar, actions: Sender<Action>) {
 }
 
 pub(crate) fn show(bar: &TopBar, snapshot: &Snapshot) {
+    bar.set_has_screen_share_privacy(snapshot.display_effects.screen_share_privacy.is_some());
+    bar.set_screen_share_privacy(snapshot.display_effects.screen_share_privacy == Some(true));
     let (reading, active) = match &snapshot.wifi {
         None => ("—".into(), false),
         // The symbol tells these apart.

@@ -497,6 +497,10 @@ export component ControlCenter inherits Window {
     in property <string> vpn-status;
     // Whether the computer stays awake.
     in property <bool> awake;
+    in property <bool> has-screen-share-privacy;
+    in property <bool> screen-share-privacy;
+    in property <bool> has-blur;
+    in property <bool> blur;
     // The last color that was picked, or empty.
     in property <string> picked-text;
     in property <color> picked-color;
@@ -528,6 +532,8 @@ export component ControlCenter inherits Window {
     callback toggle-night;
     callback toggle-vpn;
     callback toggle-awake;
+    callback toggle-screen-share-privacy;
+    callback toggle-blur;
     callback pick-color;
     callback set-output(float);
     callback set-input(float);
@@ -549,7 +555,8 @@ export component ControlCenter inherits Window {
     private property <length> tile-width: (root.width - 40px) / 2;
 
     // Everything except for the menu, whose place depends on its button.
-    private property <length> frame-height: 408px;
+    private property <length> display-actions-height: root.has-screen-share-privacy || root.has-blur ? 54px : 0px;
+    private property <length> frame-height: 408px + root.display-actions-height;
     // The menu opens below this row of buttons.
     private property <int> menu-row: root.menu == CenterMenu.vpn ? 2
         : root.menu == CenterMenu.output || root.menu == CenterMenu.microphone ? 1
@@ -732,9 +739,35 @@ export component ControlCenter inherits Window {
                 toggled => { root.pick-color(); }
             }
 
+            if root.has-screen-share-privacy: SplitButton {
+                x: 16px;
+                y: 258px + root.gaps;
+                width: root.tile-width;
+                has-menu: false;
+                commands: root.screen-share-privacy ? Icons.eye-off : Icons.eye;
+                text: "PRIVACY FILTER";
+                status: root.screen-share-privacy ? "ON" : "OFF";
+                switch-label: "Screen-share privacy";
+                checked: root.screen-share-privacy;
+                toggled => { root.toggle-screen-share-privacy(); }
+            }
+
+            if root.has-blur: SplitButton {
+                x: root.has-screen-share-privacy ? 24px + root.tile-width : 16px;
+                y: 258px + root.gaps;
+                width: root.tile-width;
+                has-menu: false;
+                commands: Icons.blur;
+                text: "BACKGROUND BLUR";
+                status: root.blur ? "ON" : "OFF";
+                switch-label: self.text;
+                checked: root.blur;
+                toggled => { root.toggle-blur(); }
+            }
+
             VolumeRow {
                 x: 16px;
-                y: 260px + root.gaps;
+                y: 260px + root.gaps + root.display-actions-height;
                 width: root.width - 32px;
                 commands: Icons.speaker;
                 muted-commands: Icons.speaker-muted;
@@ -748,7 +781,7 @@ export component ControlCenter inherits Window {
 
             VolumeRow {
                 x: 16px;
-                y: 292px + root.gaps;
+                y: 292px + root.gaps + root.display-actions-height;
                 width: root.width - 32px;
                 commands: Icons.microphone;
                 muted-commands: Icons.microphone-muted;

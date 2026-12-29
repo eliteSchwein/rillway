@@ -20,6 +20,62 @@ const DESKTOPS_PER_MONITOR: i32 = 10;
 const PERMANENT_DESKTOPS: i32 = 5;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 
+// Read the rule already loaded by the config. Requiring the module here could register its rules.
+const PRIVACY_RULE: &str = r#"
+    local rules = package.loaded["configs.rules"]
+    local privacy = type(rules) == "table" and rules.screensharePrivacy or nil
+"#;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct DisplayEffects {
+    pub(crate) screen_share_privacy: Option<bool>,
+    pub(crate) blur: Option<bool>,
+}
+
+pub(crate) fn display_effects() -> DisplayEffects {
+    let Ok(directory) = running() else {
+        return DisplayEffects::default();
+    };
+    let expression = format!(
+        r#"repl (function()
+            {PRIVACY_RULE}
+            local blur = hl.get_config("decoration.blur.enabled")
+            return tostring(privacy and privacy:is_enabled()) .. " " .. tostring(blur)
+        end)()"#,
+    );
+    request(&directory, &expression).map_or_else(
+        |_| DisplayEffects::default(),
+        |reply| parse_display_effects(&String::from_utf8_lossy(&reply)),
+    )
+}
+
+fn parse_display_effects(reply: &str) -> DisplayEffects {
+    let mut values = reply.split_whitespace();
+    let (Some(privacy), Some(blur), None) = (values.next(), values.next(), values.next()) else {
+        return DisplayEffects::default();
+    };
+    DisplayEffects {
+        screen_share_privacy: privacy.parse().ok(),
+        blur: blur.parse().ok(),
+    }
+}
+
+pub(crate) fn toggle_screen_share_privacy() -> io::Result<()> {
+    evaluate(&format!(
+        r#"{PRIVACY_RULE}
+        assert(privacy, "the screen-share privacy rule is unavailable")
+        privacy:set_enabled(not privacy:is_enabled())"#
+    ))
+}
+
+pub(crate) fn toggle_blur() -> io::Result<()> {
+    evaluate(
+        r#"local blur = hl.get_config("decoration.blur.enabled")
+        assert(type(blur) == "boolean", "the background blur setting is unavailable")
+        hl.config({ decoration = { blur = { enabled = not blur } } })"#,
+    )
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct State {
     monitors: Vec<Monitor>,
@@ -474,6 +530,28 @@ pub(crate) mod tests {
     use std::{fs, os::unix::net::UnixListener};
 
     use super::*;
+
+    #[test]
+    fn display_effects_distinguish_off_from_unavailable() {
+        assert_eq!(
+            parse_display_effects("true false\n"),
+            DisplayEffects {
+                screen_share_privacy: Some(true),
+                blur: Some(false)
+            }
+        );
+        assert_eq!(
+            parse_display_effects("nil true"),
+            DisplayEffects {
+                screen_share_privacy: None,
+                blur: Some(true)
+            }
+        );
+        assert_eq!(
+            parse_display_effects("Lua error: unavailable"),
+            DisplayEffects::default()
+        );
+    }
 
     const MONITORS: &str = r#"[
         {"id": 0, "x": 0, "y": 0, "width": 3840, "height": 2160, "scale": 1.0, "transform": 0, "name": "DP-3", "activeWorkspace": {"id": 1, "name": "1"}},

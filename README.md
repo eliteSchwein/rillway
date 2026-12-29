@@ -15,6 +15,7 @@ Laptops also get a battery line at the right edge of the System element, with a 
 On outputs at least 700 pixels wide, the status section on the right shows:
 
 - Idle inhibitor: a cup while Rillway keeps the computer awake
+- Privacy filter: a crossed-out eye while screen-share privacy is on, a muted eye while it is off, and a dimmer eye when the rule is unavailable
 - VPN: a lock while a VPN is connected, whichever program started it. Recognizes WireGuard and TUN interfaces, as used by OpenVPN and Tailscale
 - Ethernet: the icon is lit when a wired connection is up
 - Wi-Fi: signal strength when connected; the symbol is crossed out when it is turned off
@@ -82,6 +83,8 @@ Click the status section or run `rillway control-center`:
   - VPN: connect or disconnect the VPNs that are set up in NetworkManager
 - Night light: warm colors at 3500 K, needs a running `hyprsunset`
 - Idle inhibitor: keeps programs such as `hypridle` from locking the screen or suspending, until it is turned off or Rillway ends
+- Privacy filter: toggles the Hyprland screen-share rule exposed as `screensharePrivacy` by `configs.rules`
+- Background blur: toggles Hyprland's window blur from the Control Center
 - Color picker: freezes all monitors and enlarges what is under the pointer. A click copies the color as `#RRGGBB`, a right click or Escape cancels. The last color stays visible in the button
 - The volume of the audio output and the microphone
 - Lock, log out, suspend, restart and shut down. Logging out, restarting and shutting down need a second click within three seconds

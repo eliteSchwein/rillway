@@ -366,6 +366,8 @@ export component TopBar inherits Window {
     in property <bool> vpn;
     // Whether the computer is kept awake.
     in property <bool> awake;
+    in property <bool> has-screen-share-privacy;
+    in property <bool> screen-share-privacy;
     in property <string> wifi-reading: "—";
     in property <bool> wifi-active;
     in property <bool> wifi-off;
@@ -516,7 +518,7 @@ export component TopBar inherits Window {
     private property <length> bluetooth-width: ceil(bluetooth-sample.preferred-width / 1px) * 1px;
     private property <length> audio-room: 20px + root.percent-width;
     // The symbols are 14px wide, with 8px in between and 6px in front of a text.
-    private property <length> status-width: (root.vpn ? 44px : 22px)
+    private property <length> status-width: 22px + (root.vpn ? 44px : 22px)
         + (root.awake ? 22px : 0px)
         + (root.wifi-reading == "" ? 22px : 28px + root.percent-width)
         + (root.bluetooth-reading == "" ? 22px : 28px + root.bluetooth-width)
@@ -1047,6 +1049,17 @@ export component TopBar inherits Window {
             }
         }
 
+        Rectangle {
+            width: 14px;
+
+            Icon {
+                y: 10px;
+                commands: root.screen-share-privacy ? Icons.eye-off : Icons.eye;
+                stroke: root.screen-share-privacy ? Theme.cyan
+                    : root.has-screen-share-privacy ? Theme.text-muted : Theme.text-muted.with-alpha(45%);
+            }
+        }
+
         // Lit while a cable is connected.
         Rectangle {
             width: 14px;
@@ -1086,7 +1099,8 @@ export component TopBar inherits Window {
         height: 100%;
         enabled: root.status-section.shown;
         visible: root.status-section.shown;
-        accessible-label: "Control center";
+        accessible-label: "Control center, screen-share privacy "
+            + (!root.has-screen-share-privacy ? "unavailable" : root.screen-share-privacy ? "on" : "off");
         clicked => { root.toggle-control-center(); }
     }
 
