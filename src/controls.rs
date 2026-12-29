@@ -12,9 +12,8 @@ use crate::{
 
 pub(crate) fn connect(bar: &TopBar, actions: Sender<Action>) {
     bar.on_nudge_volume(move |change| {
-        let action = Action::NudgeVolume(change);
-        if actions.send(action).is_err() {
-            eprintln!("rillway: {action:?} failed: the system thread has stopped");
+        if actions.send(Action::NudgeVolume(change)).is_err() {
+            eprintln!("rillway: could not change the volume: the system thread has stopped");
         }
     });
 }

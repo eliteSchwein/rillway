@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     battery::{self, Battery},
-    gpu,
+    gpu, kde_connect,
 };
 
 const OUTPUT: &str = "@DEFAULT_AUDIO_SINK@";
@@ -28,6 +28,8 @@ pub(crate) struct Snapshot {
     pub(crate) output: Option<Audio>,
     pub(crate) gpus: Vec<gpu::Reading>,
     pub(crate) batteries: Vec<Battery>,
+    pub(crate) kde_connect: kde_connect::Status,
+    pub(crate) kde_connect_completed: u64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -49,7 +51,7 @@ pub(crate) struct Audio {
     pub(crate) muted: bool,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) enum Action {
     /// Contains the change in percent, as for the brightness.
     NudgeVolume(i32),
@@ -58,6 +60,8 @@ pub(crate) enum Action {
     NudgeBrightness(i32),
     /// Reads everything again.
     Refresh,
+    WatchKdeConnect(bool),
+    KdeConnect(kde_connect::Command),
 }
 
 /// Samples and runs actions on its own thread because system services may respond slowly.
@@ -71,15 +75,22 @@ pub(crate) fn start(
         .spawn(move || {
             let mut gpus = gpu::Sampler::default();
             let mut batteries = battery::Sampler::default();
-            while publish(sample(&mut gpus, &mut batteries)) {
+            let mut kde_connect = kde_connect::Sampler::default();
+            while publish(sample(&mut gpus, &mut batteries, &mut kde_connect)) {
                 let first = match receiver.recv_timeout(Duration::from_secs(1)) {
                     Ok(action) => action,
                     Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => break,
                 };
                 for action in std::iter::once(first).chain(receiver.try_iter()) {
-                    if let Err(error) = perform(action) {
-                        eprintln!("rillway: {action:?} failed: {error}");
+                    match action {
+                        Action::WatchKdeConnect(watch) => kde_connect.watch(watch),
+                        Action::KdeConnect(command) => kde_connect.perform(command),
+                        action => {
+                            if let Err(error) = perform(action) {
+                                eprintln!("rillway: system action failed: {error}");
+                            }
+                        }
                     }
                 }
             }
@@ -87,7 +98,11 @@ pub(crate) fn start(
     Ok(sender)
 }
 
-fn sample(gpus: &mut gpu::Sampler, batteries: &mut battery::Sampler) -> Snapshot {
+fn sample(
+    gpus: &mut gpu::Sampler,
+    batteries: &mut battery::Sampler,
+    kde_connect: &mut kde_connect::Sampler,
+) -> Snapshot {
     Snapshot {
         wired: wired(),
         vpn: vpn(Path::new("/sys/class/net")),
@@ -96,6 +111,8 @@ fn sample(gpus: &mut gpu::Sampler, batteries: &mut battery::Sampler) -> Snapshot
         output: output(),
         gpus: gpus.sample(),
         batteries: batteries.sample(),
+        kde_connect: kde_connect.sample(),
+        kde_connect_completed: kde_connect.completed,
     }
 }
 
@@ -114,7 +131,7 @@ pub(crate) fn perform(action: Action) -> io::Result<()> {
             "brightnessctl",
             &["--class=backlight", "--quiet", "set", &step(change)],
         ),
-        Action::Refresh => Ok(()),
+        Action::Refresh | Action::WatchKdeConnect(_) | Action::KdeConnect(_) => Ok(()),
     }
 }
 

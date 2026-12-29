@@ -5,7 +5,7 @@ use std::{
     ffi::OsString,
     io,
     os::unix::ffi::{OsStrExt, OsStringExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
     thread,
 };
 
@@ -22,6 +22,7 @@ pub(crate) enum Kind {
     Image,
     /// For the lock screen.
     LockPicture,
+    ShareFile,
 }
 
 pub(crate) struct Request {
@@ -68,6 +69,7 @@ fn choose(request: &Request) -> zbus::Result<Option<PathBuf>> {
         Kind::Folder => ("Choose the folder with your wallpapers", true),
         Kind::Image => ("Choose a wallpaper", false),
         Kind::LockPicture => ("Choose a picture for the lock screen", false),
+        Kind::ShareFile => ("Choose a file to send with KDE Connect", false),
     };
     // The portal expects a zero at the end, because names do not have to be valid text.
     let mut folder = request.folder.as_os_str().as_bytes().to_vec();
@@ -78,7 +80,7 @@ fn choose(request: &Request) -> zbus::Result<Option<PathBuf>> {
         ("directory", Variant::from(is_folder)),
         ("current_folder", Variant::from(folder)),
     ]);
-    if !is_folder {
+    if matches!(request.kind, Kind::Image | Kind::LockPicture) {
         let types: Vec<(u32, &str)> = ["image/png", "image/jpeg", "image/webp"]
             .map(|kind| (1, kind))
             .into();
@@ -135,6 +137,20 @@ pub(crate) fn read_uri(uri: &str) -> Option<PathBuf> {
         .then(|| PathBuf::from(OsString::from_vec(path)))
 }
 
+pub(crate) fn file_uri(path: &Path) -> String {
+    use std::fmt::Write;
+
+    let mut uri = String::from("file://");
+    for &byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            let _ = write!(uri, "%{byte:02X}");
+        }
+    }
+    uri
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,5 +179,13 @@ mod tests {
         ] {
             assert_eq!(read(wrong), None);
         }
+    }
+
+    #[test]
+    fn paths_are_encoded_as_local_file_uris() {
+        let path = Path::new("/My Files/ä #?.txt");
+        let uri = file_uri(path);
+        assert_eq!(uri, "file:///My%20Files/%C3%A4%20%23%3F.txt");
+        assert_eq!(read_uri(&uri).as_deref(), Some(path));
     }
 }

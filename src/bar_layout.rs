@@ -28,7 +28,7 @@ const TIME_WIDTH: f32 = 86.0;
 const DATE_GAP: f32 = 34.0;
 
 /// Who gets room first.
-const PRIORITIES: [Element; 10] = [
+const PRIORITIES: [Element; Element::ALL.len()] = [
     Element::Clock,
     Element::Apps,
     Element::ControlCenter,
@@ -37,6 +37,7 @@ const PRIORITIES: [Element; 10] = [
     Element::Desktops,
     Element::System,
     Element::Tray,
+    Element::KdeConnect,
     Element::Media,
     Element::Window,
 ];
@@ -193,6 +194,9 @@ fn measure(element: Element, room: f32, reserve: f32, contents: &BarContents) ->
         Element::Clock => Some(section(TIME_WIDTH)),
         Element::Apps => Some(section(18.0)),
         Element::ControlCenter => is_wide.then(|| section(contents.status_width)),
+        Element::KdeConnect => {
+            (is_wide && contents.kde_connect_available).then(|| section(contents.kde_connect_width))
+        }
         Element::Activity => (is_wide && contents.activity_reveal > 0.0).then(|| Section {
             reveal: contents.activity_reveal,
             ..section(contents.activity_width.max(0.0))
@@ -349,6 +353,7 @@ fn section_of(geometry: &mut BarGeometry, element: Element) -> &mut BarSection {
         Element::System => &mut geometry.system,
         Element::ControlCenter => &mut geometry.status,
         Element::Activity => &mut geometry.activity,
+        Element::KdeConnect => &mut geometry.kde_connect,
     }
 }
 
@@ -411,6 +416,8 @@ mod tests {
             activity_reveal: 1.0,
             activity_width: 40.0,
             status_width: 194.0,
+            kde_connect_available: true,
+            kde_connect_width: 60.0,
             ..BarContents::default()
         }
     }
@@ -428,7 +435,7 @@ mod tests {
     #[test]
     fn nothing_overlaps_in_any_order_and_width() {
         let mut orders = vec![Layout::default()];
-        for shift in 0..10 {
+        for shift in 0..Element::ALL.len() {
             for (left, center) in [(0, 0), (0, 1), (3, 3), (4, 5), (10, 10), (0, 10), (5, 9)] {
                 let mut all = Element::ALL.to_vec();
                 all.rotate_left(shift);
@@ -478,6 +485,26 @@ mod tests {
         assert_eq!((geometry.left.left, geometry.right.right), (0.0, 3840.0));
         assert_eq!((geometry.desktops.count, geometry.tray.count), (5, 6));
         assert_eq!(geometry.system.count, 4);
+    }
+
+    #[test]
+    fn kde_connect_fits_between_system_and_status_when_enabled_and_available() {
+        let mut settings = config::Bar::default().completed();
+        let mut contents = contents(3840.0);
+        let arrange = |settings: &config::Bar, contents: &BarContents| {
+            Layout::new(settings, "").arrange(contents)
+        };
+        assert!(!arrange(&settings, &contents).kde_connect.shown);
+
+        settings.toggle(Element::KdeConnect, None);
+        let geometry = arrange(&settings, &contents);
+        assert!(geometry.kde_connect.shown);
+        assert!(geometry.kde_connect.x > geometry.system.x);
+        assert!(geometry.kde_connect.x < geometry.status.x);
+        assert_eq!(geometry.kde_connect.width, contents.kde_connect_width);
+
+        contents.kde_connect_available = false;
+        assert!(!arrange(&settings, &contents).kde_connect.shown);
     }
 
     #[test]

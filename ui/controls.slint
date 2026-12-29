@@ -7,14 +7,15 @@ export component Sweep inherits Rectangle {
     // The shape to fill, drawn on a grid of one pixel less than the size.
     in property <string> outline;
     out property <length> shift: root.lit ? 5px : 0px;
+    private property <float> reveal: root.lit ? 1 : 0;
 
     animate shift { duration: Theme.hover-time; easing: ease-out; }
+    animate reveal { duration: Theme.hover-time; easing: ease-out; }
 
     Rectangle {
         x: 0px;
-        width: root.lit ? root.width : 0px;
+        width: root.width * root.reveal;
         clip: true;
-        animate width { duration: Theme.hover-time; easing: ease-out; }
 
         Path {
             x: 0px;
@@ -29,19 +30,24 @@ export component Sweep inherits Rectangle {
 }
 
 export component SlantedButton inherits Rectangle {
-    // Only read out if there is an icon, which is shown instead.
+    // Also used as the accessible name of an icon button.
     in property <string> text;
     in property <string> icon;
+    in property <bool> reveal-label-on-hover;
     in property <bool> enabled: true;
+    in property <bool> loading;
     callback clicked;
 
-    private property <bool> hovered: touch.has-hover && root.enabled;
+    private property <bool> hovered: touch.has-hover && root.enabled && !root.loading;
+    private property <bool> expands: root.icon != "" && root.reveal-label-on-hover;
+    private property <length> label-room: root.expands && root.hovered ? label.preferred-width + 9px : 0px;
     private property <float> w: self.width / 1px - 1;
     private property <string> outline: "M 9 0 L " + root.w + " 0 L " + (root.w - 9) + " 21 L 0 21 Z";
 
-    width: root.icon != "" ? 42px : label.preferred-width + 28px;
+    animate label-room { duration: Theme.hover-time; easing: ease-out; }
+    width: root.icon != "" ? 42px + root.label-room : label.preferred-width + 28px;
     height: 22px;
-    opacity: root.enabled ? 1 : 0.35;
+    opacity: root.enabled || root.loading ? 1 : 0.35;
 
     Path {
         width: 100%;
@@ -60,27 +66,40 @@ export component SlantedButton inherits Rectangle {
     }
 
     label := BarText {
-        // Only matters if the button is narrower than its text.
-        width: parent.width - 20px;
-        horizontal-alignment: center;
-        overflow: elide;
-        text: root.icon != "" ? "" : root.text;
+        x: root.expands ? 36px : 10px;
+        width: root.expands ? max(0px, parent.width - self.x - 12px) : parent.width - 20px;
+        horizontal-alignment: root.expands ? left : center;
+        overflow: root.expands ? clip : elide;
+        visible: !root.loading && (!root.expands || root.label-room > 0px);
+        text: root.icon == "" || root.expands ? root.text : "";
         color: root.hovered ? Theme.ink : Theme.text;
         animate color { duration: Theme.hover-time; }
         font-size: 13px;
         letter-spacing: 1px;
     }
 
-    if root.icon != "": Icon {
-        x: (parent.width - self.width) / 2;
+    if root.icon != "" && !root.loading: Icon {
+        x: ((root.expands ? 42px : parent.width) - self.width) / 2;
         y: (parent.height - self.height) / 2;
         commands: root.icon;
         stroke: root.hovered ? Theme.ink : Theme.text;
         animate stroke { duration: Theme.hover-time; }
     }
 
+    for tick in root.loading ? 8 : 0: Rectangle {
+        private property <angle> angle: tick * 45deg;
+        private property <float> phase: mod(animation-tick() / 75ms - tick + 8, 8);
+
+        x: (root.expands ? 42px : root.width) / 2 + 6px * cos(self.angle) - 1px;
+        y: root.height / 2 + 6px * sin(self.angle) - 1px;
+        width: 2px;
+        height: 2px;
+        background: Theme.cyan;
+        opacity: 1 - self.phase / 10;
+    }
+
     touch := ClickArea {
-        enabled: root.enabled;
+        enabled: root.enabled && !root.loading;
         accessible-label: root.text;
         clicked => { root.clicked(); }
     }

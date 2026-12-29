@@ -1,0 +1,573 @@
+import { BarText, Icon, Icons, Theme } from "common.slint";
+import { SlantedButton } from "controls.slint";
+import { PopupFrame, Unfold } from "popup.slint";
+
+export enum KdeAction { ring, ping, clipboard, browse, share, pair, accept, cancel, refresh, discover }
+export enum KdePairState { available, requested, incoming, paired }
+
+export struct KdePairRow {
+    id: string,
+    name: string,
+    state: KdePairState,
+    verification: string,
+}
+
+export struct KdeConnectRow {
+    id: string,
+    name: string,
+    detail: string,
+    connection: string,
+    connected: bool,
+    charge: int,
+    charging: bool,
+    signal: int,
+    network: string,
+    notifications: int,
+    can-ring: bool,
+    can-ping: bool,
+    can-clipboard: bool,
+    can-browse: bool,
+    can-share: bool,
+}
+
+component Segments inherits Rectangle {
+    in property <int> cells;
+    in property <float> level;
+    in property <color> tint: Theme.cyan;
+
+    height: 7px;
+
+    for cell in root.cells: Path {
+        x: cell * root.width / root.cells;
+        width: root.width / root.cells - 2px;
+        height: root.height;
+        viewbox-width: self.width / 1px;
+        viewbox-height: 7;
+        commands: "M 4 0 L " + self.width / 1px + " 0 L " + (self.width / 1px - 4) + " 7 L 0 7 Z";
+        fill: cell < root.level * root.cells ? root.tint : Theme.outline;
+    }
+}
+
+component DeviceScreen inherits Rectangle {
+    in property <KdeConnectRow> device;
+    in property <color> tint;
+
+    width: 96px;
+    height: 160px;
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 14px;
+        background: Theme.ink;
+        border-color: Theme.red-muted;
+        border-width: 1px;
+    }
+
+    Rectangle {
+        x: 4px;
+        y: 4px;
+        width: root.width - 8px;
+        height: root.height - 8px;
+        border-radius: 11px;
+        border-width: 1px;
+        border-color: Theme.outline;
+        background: @linear-gradient(148deg, Theme.surface 0%, Theme.ink 42%, Theme.red-muted 100%);
+    }
+
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: 13px;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.ink;
+        border-width: 1px;
+        border-color: Theme.outline;
+    }
+
+    // The device's status area.
+    if root.device.notifications > 0: Icon {
+        x: 12px;
+        y: 13px;
+        width: 12px;
+        commands: Icons.bell;
+        stroke: Theme.text;
+    }
+
+    if root.device.charge >= 0: Rectangle {
+        x: root.width - 34px;
+        y: 14px;
+        width: 21px;
+        height: 9px;
+        border-width: 1px;
+        border-color: root.tint;
+
+        Rectangle {
+            x: 2px;
+            y: 2px;
+            width: round(17 * root.device.charge / 100) * 1px;
+            height: 5px;
+            background: root.tint;
+        }
+
+        Rectangle {
+            x: parent.width;
+            y: 3px;
+            width: 2px;
+            height: 4px;
+            background: root.tint;
+        }
+    }
+
+    if root.device.charging: Icon {
+        x: root.width - 44px;
+        y: 14px;
+        width: 9px;
+        commands: Icons.bolt;
+        fill: root.tint;
+        stroke-width: 0px;
+    }
+
+    Path {
+        x: 10px;
+        y: 45px;
+        width: 76px;
+        height: 91px;
+        viewbox-width: 76;
+        viewbox-height: 91;
+        commands: "M 0 49 L 25 25 L 49 25 L 76 0 M 0 67 L 32 35 L 55 35 L 76 14 M 9 91 L 48 52 L 64 52 L 76 40";
+        stroke: root.tint.with-alpha(26%);
+        stroke-width: 1px;
+    }
+
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: 145px;
+        width: 28px;
+        height: 2px;
+        border-radius: 1px;
+        background: Theme.text-muted;
+    }
+}
+
+component DeviceCard inherits Rectangle {
+    in property <KdeConnectRow> device;
+    in property <bool> request-active;
+    in property <bool> loading-this-device;
+    in property <KdeAction> active-action;
+    callback action(KdeAction, string, string);
+    private property <color> tint: !root.device.connected || root.device.charge < 0 ? Theme.text-muted
+        : root.device.charge <= 20 && !root.device.charging ? Theme.yellow : Theme.cyan;
+
+    private property <bool> has-actions: root.device.can-ring || root.device.can-ping
+        || root.device.can-clipboard || root.device.can-browse || root.device.can-share;
+    private property <length> action-end: 222px + (root.has-actions ? 22px : 0px);
+
+    height: root.action-end + (root.device.connection == "" ? 12px : 29px);
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: self.width / 1px;
+        viewbox-height: self.height / 1px;
+        commands: "M 0 0 L " + self.width / 1px + " 0 L " + self.width / 1px + " " + self.height / 1px
+            + " L 12 " + self.height / 1px + " L 0 " + (self.height / 1px - 12) + " Z";
+        fill: Theme.ink.with-alpha(85%);
+        stroke: Theme.red-muted;
+        stroke-width: 1px;
+    }
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 3px;
+        height: 43px;
+        background: root.device.connected ? Theme.cyan : Theme.outline;
+    }
+
+    Rectangle {
+        x: 12px;
+        y: 43px;
+        width: root.width - 24px;
+        height: 1px;
+        background: Theme.outline;
+    }
+
+    BarText {
+        x: 12px;
+        y: 4px;
+        width: status.x - self.x - 12px;
+        height: 35px;
+        text: root.device.name;
+        overflow: elide;
+        color: Theme.text;
+        font-size: 22px;
+    }
+
+    status := BarText {
+        x: root.width - self.width - 12px;
+        y: 5px;
+        width: min(self.preferred-width + 2px, root.width * 0.48);
+        height: 34px;
+        horizontal-alignment: right;
+        text: root.device.detail;
+        overflow: elide;
+        color: root.device.connected ? Theme.cyan : Theme.text-muted;
+        font-size: 13px;
+    }
+
+    DeviceScreen {
+        x: 20px;
+        y: 56px;
+        device: root.device;
+        tint: root.tint;
+    }
+
+    VerticalLayout {
+        x: 137px;
+        y: 53px;
+        width: root.width - 149px;
+        height: 166px;
+        spacing: 5px;
+
+        HorizontalLayout {
+            height: 25px;
+
+            BarText {
+                horizontal-stretch: 1;
+                text: "BATTERY";
+                color: Theme.text-muted;
+                font-size: 13px;
+            }
+
+            BarText {
+                text: root.device.charge < 0 ? "—" : root.device.charge + "%" + (root.device.charging ? " · CHARGING" : "");
+                color: root.tint;
+                font-size: 15px;
+            }
+        }
+
+        HorizontalLayout {
+            height: 24px;
+
+            BarText {
+                horizontal-stretch: 1;
+                text: "CELLULAR SIGNAL";
+                color: Theme.text-muted;
+                font-size: 13px;
+            }
+
+            BarText {
+                text: root.device.signal < 0 ? "—" : root.device.signal == 0 ? "NO SIGNAL" : root.device.signal + "/4";
+                color: Theme.text;
+                font-size: 15px;
+            }
+        }
+
+        Segments {
+            cells: 4;
+            level: max(0, root.device.signal) / 4;
+            tint: root.device.signal <= 1 ? Theme.yellow : Theme.cyan;
+        }
+
+        HorizontalLayout {
+            height: 25px;
+
+            BarText {
+                horizontal-stretch: 1;
+                text: "MOBILE NETWORK";
+                color: Theme.text-muted;
+                font-size: 13px;
+            }
+
+            BarText {
+                text: root.device.network == "" ? "—" : root.device.network;
+                min-width: 0px;
+                max-width: 100px;
+                overflow: elide;
+                color: Theme.text;
+                font-size: 15px;
+            }
+        }
+
+        HorizontalLayout {
+            height: 25px;
+
+            BarText {
+                horizontal-stretch: 1;
+                text: "NOTIFICATIONS";
+                color: Theme.text-muted;
+                font-size: 13px;
+            }
+
+            BarText {
+                text: root.device.notifications < 0 ? "—" : root.device.notifications;
+                color: Theme.text;
+                font-size: 15px;
+            }
+        }
+
+    }
+
+    if root.has-actions: HorizontalLayout {
+        x: 12px;
+        y: root.action-end - self.height;
+        width: root.width - 24px;
+        height: 22px;
+        spacing: 6px;
+        alignment: start;
+
+        if root.device.can-ring: SlantedButton {
+            text: "RING";
+            icon: Icons.bell;
+            reveal-label-on-hover: true;
+            enabled: !root.request-active;
+            loading: root.loading-this-device && root.active-action == KdeAction.ring;
+            clicked => { root.action(KdeAction.ring, root.device.id, ""); }
+        }
+
+        if root.device.can-ping: SlantedButton {
+            text: "PING";
+            icon: Icons.ping;
+            reveal-label-on-hover: true;
+            enabled: !root.request-active;
+            loading: root.loading-this-device && root.active-action == KdeAction.ping;
+            clicked => { root.action(KdeAction.ping, root.device.id, ""); }
+        }
+
+        if root.device.can-clipboard: SlantedButton {
+            text: "SEND CLIPBOARD";
+            icon: Icons.clipboard;
+            reveal-label-on-hover: true;
+            enabled: !root.request-active;
+            loading: root.loading-this-device && root.active-action == KdeAction.clipboard;
+            clicked => { root.action(KdeAction.clipboard, root.device.id, ""); }
+        }
+
+        if root.device.can-browse: SlantedButton {
+            text: "BROWSE FILES";
+            icon: Icons.folder;
+            reveal-label-on-hover: true;
+            enabled: !root.request-active;
+            loading: root.loading-this-device && root.active-action == KdeAction.browse;
+            clicked => { root.action(KdeAction.browse, root.device.id, ""); }
+        }
+
+        if root.device.can-share: SlantedButton {
+            text: "SHARE FILE";
+            icon: Icons.share;
+            reveal-label-on-hover: true;
+            enabled: !root.request-active;
+            loading: root.loading-this-device && root.active-action == KdeAction.share;
+            clicked => { root.action(KdeAction.share, root.device.id, ""); }
+        }
+    }
+
+    if root.device.connection != "": BarText {
+        x: 12px;
+        y: root.action-end + 4px;
+        width: root.width - 24px;
+        height: 20px;
+        text: root.device.connection;
+        overflow: elide;
+        color: Theme.text-muted;
+        font-size: 13px;
+    }
+}
+
+component PairCard inherits Rectangle {
+    in property <KdePairRow> device;
+    in property <bool> request-active;
+    in property <bool> loading-this-device;
+    in property <KdeAction> active-action;
+    callback action(KdeAction, string, string);
+    height: 94px;
+    background: Theme.ink;
+    border-color: Theme.red-muted;
+    border-width: 1px;
+
+    BarText {
+        x: 12px;
+        y: 7px;
+        width: root.width - 24px;
+        height: 27px;
+        font-size: 18px;
+        text: root.device.name;
+        color: Theme.text;
+        overflow: elide;
+    }
+
+    BarText {
+        x: 12px;
+        y: 34px;
+        width: root.width - 24px;
+        height: 20px;
+        font-size: 14px;
+        text: root.device.state == KdePairState.available ? "AVAILABLE TO PAIR"
+            : root.device.verification != "" ? "VERIFY ON BOTH DEVICES  " + root.device.verification
+            : root.device.state == KdePairState.requested ? "WAITING FOR THE OTHER DEVICE"
+            : "VERIFICATION CODE UNAVAILABLE";
+        color: Theme.text-muted;
+        overflow: elide;
+    }
+
+    HorizontalLayout {
+        x: 12px;
+        y: 61px;
+        width: root.width - 24px;
+        height: 22px;
+        spacing: 6px;
+        alignment: start;
+
+        if root.device.state == KdePairState.available: SlantedButton {
+            text: "PAIR";
+            enabled: !root.request-active;
+            loading: root.loading-this-device && root.active-action == KdeAction.pair;
+            clicked => { root.action(KdeAction.pair, root.device.id, ""); }
+        }
+
+        if root.device.state == KdePairState.incoming: SlantedButton {
+            text: "CODES MATCH";
+            enabled: !root.request-active && root.device.verification != "";
+            loading: root.loading-this-device && root.active-action == KdeAction.accept;
+            clicked => { root.action(KdeAction.accept, root.device.id, root.device.verification); }
+        }
+
+        if root.device.state != KdePairState.available: SlantedButton {
+            text: root.device.state == KdePairState.incoming ? "DECLINE" : "CANCEL";
+            enabled: !root.request-active;
+            loading: root.loading-this-device && root.active-action == KdeAction.cancel;
+            clicked => { root.action(KdeAction.cancel, root.device.id, ""); }
+        }
+    }
+}
+
+export component KdeConnectWindow inherits Window {
+    in property <bool> mirrored;
+    in property <float> reveal: 1;
+    in property <[KdeConnectRow]> devices;
+    in property <[KdePairRow]> candidates;
+    in-out property <bool> adding;
+    in property <bool> has-pair-request;
+    in property <string> empty-message;
+    in property <string> summary;
+    in-out property <bool> request-active;
+    in-out property <bool> request-complete;
+    in-out property <KdeAction> active-action;
+    in-out property <string> active-device;
+    callback dismissed;
+    callback device-action(KdeAction, string, string);
+
+    Timer {
+        interval: 350ms;
+        running: root.request-active && root.request-complete;
+        triggered => {
+            root.request-active = false;
+            root.request-complete = false;
+        }
+    }
+
+    private property <bool> has-rows: root.adding ? root.candidates.length > 0 : root.devices.length > 0;
+    private property <length> list-height: root.has-rows ? entries.preferred-height : root.adding ? 48px : 28px;
+
+    title: "Rillway KDE Connect";
+    background: transparent;
+
+    TouchArea {
+        clicked => { root.dismissed(); }
+    }
+
+    Unfold {
+        y: 0px;
+        width: 100%;
+        height: min(root.height, 86px + root.list-height);
+        reveal: root.reveal;
+
+        PopupFrame {
+            width: 100%;
+            height: 100%;
+            cut: 16px;
+            mirrored: root.mirrored;
+            popup-title: "KDE CONNECT";
+
+            TouchArea { }
+
+            BarText {
+                x: 16px;
+                y: 36px;
+                width: max(0px, add-button.x - 26px);
+                height: 24px;
+                text: root.adding ? "NEARBY DEVICES" : root.summary;
+                overflow: elide;
+                color: Theme.text-muted;
+                font-size: 14px;
+            }
+
+            refresh-button := SlantedButton {
+                x: root.width - self.width - 16px;
+                y: 37px;
+                text: "Refresh devices";
+                icon: Icons.restart;
+                enabled: !root.request-active;
+                loading: root.request-active && root.active-action == KdeAction.refresh;
+                clicked => { root.device-action(KdeAction.refresh, "", ""); }
+            }
+
+            add-button := SlantedButton {
+                x: refresh-button.x - self.width - 6px;
+                y: 37px;
+                text: root.adding ? "DONE" : root.has-pair-request ? "PAIR REQUEST" : "ADD DEVICE";
+                enabled: !root.request-active;
+                loading: root.request-active && root.active-action == KdeAction.discover;
+                clicked => {
+                    root.adding = !root.adding;
+                    if root.adding { root.device-action(KdeAction.discover, "", ""); }
+                }
+            }
+
+            if !root.has-rows: BarText {
+                x: 16px;
+                y: 66px;
+                width: root.width - 32px;
+                height: root.list-height;
+                text: root.adding ? "Open KDE Connect on the other device while it is on the same network." : root.empty-message;
+                wrap: word-wrap;
+                color: Theme.text-muted;
+                font-size: 15px;
+            }
+
+            list := Flickable {
+                x: 16px;
+                y: 66px;
+                width: root.width - 32px;
+                height: max(0px, parent.height - self.y - 20px);
+                visible: root.has-rows;
+                content-width: self.width;
+                content-height: entries.preferred-height;
+
+                entries := VerticalLayout {
+                    width: list.width;
+                    spacing: 10px;
+                    alignment: start;
+
+                    for device in root.adding ? [] : root.devices: DeviceCard {
+                        device: device;
+                        request-active: root.request-active;
+                        loading-this-device: root.request-active && root.active-device == device.id;
+                        active-action: root.active-action;
+                        action(kind, id, code) => { root.device-action(kind, id, code); }
+                    }
+
+                    for device in root.adding ? root.candidates : []: PairCard {
+                        device: device;
+                        request-active: root.request-active;
+                        loading-this-device: root.request-active && root.active-device == device.id;
+                        active-action: root.active-action;
+                        action(kind, id, code) => { root.device-action(kind, id, code); }
+                    }
+                }
+            }
+        }
+    }
+}

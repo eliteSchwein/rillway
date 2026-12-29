@@ -276,10 +276,11 @@ pub(crate) enum Element {
     System,
     ControlCenter,
     Activity,
+    KdeConnect,
 }
 
 impl Element {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Apps,
         Self::Notifications,
         Self::Desktops,
@@ -290,6 +291,7 @@ impl Element {
         Self::System,
         Self::ControlCenter,
         Self::Activity,
+        Self::KdeConnect,
     ];
 
     pub(crate) fn name(self) -> &'static str {
@@ -304,6 +306,7 @@ impl Element {
             Self::System => "system",
             Self::ControlCenter => "control-center",
             Self::Activity => "activity",
+            Self::KdeConnect => "kde-connect",
         }
     }
 }
@@ -377,6 +380,20 @@ impl Bar {
         let mut usual = Self::default();
         for (group, usual) in bar.groups().into_iter().zip(usual.groups()) {
             group.extend(usual.iter().filter(|element| !known.contains(element)));
+        }
+        if !known.contains(&Element::KdeConnect) {
+            let position = bar
+                .right
+                .iter()
+                .position(|element| *element == Element::ControlCenter)
+                .or_else(|| {
+                    bar.right
+                        .iter()
+                        .position(|element| *element == Element::System)
+                        .map(|index| index + 1)
+                })
+                .unwrap_or(bar.right.len());
+            bar.right.insert(position, Element::KdeConnect);
         }
         for element in Element::ALL {
             if !known.contains(&element) && !bar.hidden.contains(&element) {
@@ -807,8 +824,8 @@ mod tests {
         let bar = bar.completed();
         assert_eq!(bar.left[..2], [Element::Clock, Element::Apps]);
         assert_eq!(bar.center, []);
-        assert_eq!(bar.hidden.len(), 8);
-        assert_eq!(bar.left.len() + bar.right.len(), 10);
+        assert_eq!(bar.hidden.len(), Element::ALL.len() - 2);
+        assert_eq!(bar.left.len() + bar.right.len(), Element::ALL.len());
         assert_eq!(bar.completed(), bar);
     }
 

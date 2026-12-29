@@ -26,6 +26,8 @@ While there is something to tell, one more section appears to the right of it. I
 - red symbols for a microphone, a camera or the screen while an application uses them
 - the number of available package updates
 
+The optional KDE Connect element sits between System usage and Control Center. Turn it on in Bar settings when KDE Connect is installed (`kdeconnect-cli`). It shows a battery meter for the connected device. The popup shows paired devices, battery and charging status, cellular signal and network, and notification counts when the device reports them. Ring, Ping, Send Clipboard, Browse Files and Share File appear for connected devices with the corresponding plugins enabled. Browse Files opens Dolphin. Share File opens the system file chooser. Use Add Device to look for nearby devices and pair from the popup.
+
 Bluetooth status needs BlueZ and `busctl`; audio needs WirePlumber's `wpctl`. A dash means the status is unavailable.
 
 ## Desktops

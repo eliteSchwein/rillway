@@ -302,7 +302,7 @@ fn expand(arguments: Vec<String>, name: &str, icon: &str, entry: &Path) -> Vec<S
     expanded
 }
 
-fn is_installed(program: &str) -> bool {
+pub(crate) fn is_installed(program: &str) -> bool {
     if program.contains('/') {
         return Path::new(program).is_file();
     }

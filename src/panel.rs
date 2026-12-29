@@ -79,9 +79,9 @@ use wayland_client::{
 
 use crate::{
     ActivityWindow, AppLauncher, CalendarWindow, ColorPickerWindow, ControlCenter, Cursor,
-    DashboardWindow, DesktopOverview, DesktopPreview, GameCenter, NotificationCenter, RadioWindow,
-    RegionWindow, SettingsWindow, ShareWindow, SystemState, SystemWindow, Theme, ToastWindow,
-    TopBar, TrayMenu, TrayWindow, WallpaperPicker, activity,
+    DashboardWindow, DesktopOverview, DesktopPreview, GameCenter, KdeConnectWindow,
+    NotificationCenter, RadioWindow, RegionWindow, SettingsWindow, ShareWindow, SystemState,
+    SystemWindow, Theme, ToastWindow, TopBar, TrayMenu, TrayWindow, WallpaperPicker, activity,
     activity_ui::{self, ActivityView},
     agenda::{self, Request as AgendaRequest},
     auth::User,
@@ -111,6 +111,7 @@ use crate::{
     guard,
     hyprland::{self, State},
     ipc::{self, Call, MediaKey, PanelCommand},
+    kde_connect,
     launcher::{self, Key as LauncherKey, Launcher},
     look::Look,
     media::{self, Artwork, Players},
@@ -142,6 +143,7 @@ pub(crate) const CONTROL_CENTER: &str = "CONTROL CENTER";
 pub(crate) const SYSTEM: &str = "SYSTEM";
 pub(crate) const CALENDAR: &str = "CALENDAR";
 const ACTIVITY: &str = "ACTIVITY";
+const KDE_CONNECT: &str = "KDE CONNECT";
 const DESKTOPS: &str = "DESKTOPS";
 const NOTIFICATIONS: &str = "NOTIFICATIONS";
 const RADIO: &str = "RADIO";
@@ -178,7 +180,7 @@ enum TrayClick {
     OpenMenu,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum UiEvent {
     Display(DisplayEvent),
     /// Contains the bar that was clicked and the title.
@@ -222,6 +224,7 @@ enum UiEvent {
     RandomWallpaper,
     /// Opens the dialog of the system.
     Choose(file_dialog::Kind),
+    ShareKdeFile(String),
     CloseSettings,
     /// Replaces the open window.
     SwitchTo(&'static str),
@@ -388,6 +391,7 @@ impl BarUi {
         self.bar.on_toggle_tray(toggle(TRAY));
         self.bar.on_toggle_control_center(toggle(CONTROL_CENTER));
         self.bar.on_toggle_activity(toggle(ACTIVITY));
+        self.bar.on_toggle_kde_connect(toggle(KDE_CONNECT));
         self.bar.on_toggle_system(toggle(SYSTEM));
         self.bar.on_toggle_calendar(toggle(CALENDAR));
         self.bar.on_toggle_notifications(toggle(NOTIFICATIONS));
@@ -433,6 +437,8 @@ struct Ui {
     center_window: UiWindow,
     activity: ActivityWindow,
     activity_window: UiWindow,
+    kde_connect: KdeConnectWindow,
+    kde_connect_window: UiWindow,
     system: SystemWindow,
     system_window: UiWindow,
     toasts: ToastWindow,
@@ -476,6 +482,8 @@ impl Ui {
         let center_window = UiWindow::new(&center, &windows)?;
         let activity = ActivityWindow::new()?;
         let activity_window = UiWindow::new(&activity, &windows)?;
+        let kde_connect = KdeConnectWindow::new()?;
+        let kde_connect_window = UiWindow::new(&kde_connect, &windows)?;
         let system = SystemWindow::new()?;
         let system_window = UiWindow::new(&system, &windows)?;
         let toasts = ToastWindow::new()?;
@@ -512,6 +520,8 @@ impl Ui {
             center_window,
             activity,
             activity_window,
+            kde_connect,
+            kde_connect_window,
             system,
             system_window,
             toasts,
@@ -540,6 +550,7 @@ impl Ui {
         look.apply(&self.clipboard.global::<Theme>());
         look.apply(&self.center.global::<Theme>());
         look.apply(&self.activity.global::<Theme>());
+        look.apply(&self.kde_connect.global::<Theme>());
         look.apply(&self.system.global::<Theme>());
         look.apply(&self.toasts.global::<Theme>());
         look.apply(&self.picker.global::<Theme>());
@@ -961,6 +972,10 @@ impl Ui {
             let events = events.clone();
             move || emit(&events, UiEvent::ClosePopup)
         });
+        self.kde_connect.on_dismissed({
+            let events = events.clone();
+            move || emit(&events, UiEvent::ClosePopup)
+        });
         let center = &self.center;
         center.on_toggle_menu({
             let events = events.clone();
@@ -1053,6 +1068,10 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let (snapshots, snapshot_source) = channel::channel();
     let actions = system::start(move |snapshot| snapshots.send(snapshot).is_ok())?;
     let (ui_event_sender, ui_events) = mpsc::channel();
+    kde_connect::connect(&ui.kde_connect, &actions, {
+        let sender = ui_event_sender.clone();
+        move |device| emit(&sender, UiEvent::ShareKdeFile(device))
+    });
     ui.connect(&ui_event_sender);
     let (tray_updates, tray_source) = channel::channel();
     let tray = tray::start(move |update| tray_updates.send(update).is_ok())?;
@@ -1199,6 +1218,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         settings_surface: None,
         is_settings_focused: false,
         is_file_dialog_open: false,
+        kde_share_device: None,
         file_results,
         last_press: None,
         preview_requests,
@@ -1256,8 +1276,17 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             if let ChannelEvent::Msg(snapshot) = event {
                 for bar in &panel.bars {
                     controls::show(&bar.ui, &snapshot);
-                    // The number of graphics cards can change the layout.
+                    snapshot.kde_connect.show_on_bar(&bar.ui);
+                    // The readings can change the layout.
                     bar.update_input_region(&panel.compositor);
+                }
+                if panel.overlay == Some(KDE_CONNECT)
+                    && panel.snapshot.kde_connect != snapshot.kde_connect
+                {
+                    snapshot.kde_connect.show(&panel.ui.kde_connect);
+                }
+                if panel.snapshot.kde_connect_completed != snapshot.kde_connect_completed {
+                    panel.ui.kde_connect.set_request_complete(true);
                 }
                 panel.snapshot = snapshot;
             }
@@ -1542,10 +1571,18 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         let now = Instant::now();
         if now >= next_update {
             panel.status.read();
+            let kde_connect_available = kde_connect::available();
             for bar in &panel.bars {
+                bar.ui.set_kde_connect_available(kde_connect_available);
                 panel.status.show(&bar.ui);
-                // The date does not always have the same width.
+                // The widths and availability of elements can change.
                 bar.update_input_region(&panel.compositor);
+            }
+            if panel
+                .settings
+                .set_kde_connect_available(kde_connect_available)
+            {
+                panel.show_settings();
             }
             panel.show_system();
             for dashboard in &panel.dashboards {
@@ -2061,6 +2098,7 @@ struct Panel {
     settings_surface: Option<SettingsSurface>,
     is_settings_focused: bool,
     is_file_dialog_open: bool,
+    kde_share_device: Option<String>,
     file_results: channel::Sender<FileResult>,
     /// The last time a button was pressed, which allows to move a window.
     last_press: Option<(wl_seat::WlSeat, u32)>,
@@ -2146,6 +2184,10 @@ impl Panel {
             .and_then(|info| info.name)
             .unwrap_or_default();
         let contents = self.ui.new_bar()?;
+        contents
+            .bar
+            .set_kde_connect_available(kde_connect::available());
+        self.snapshot.kde_connect.show_on_bar(&contents.bar);
         let settings = &self.config.settings().bar;
         let layout = BarLayout::new(settings, &output_name);
         contents.arrangement.set(&contents.bar, layout);
@@ -2439,6 +2481,7 @@ impl Panel {
         self.ui.clipboard.set_reveal(visible);
         self.ui.center.set_reveal(visible);
         self.ui.activity.set_reveal(visible);
+        self.ui.kde_connect.set_reveal(visible);
         self.ui.system.set_reveal(visible);
         self.ui.picker.set_reveal(visible);
         self.ui.games.set_reveal(visible);
@@ -2554,6 +2597,14 @@ impl Panel {
                     sounds::preview(&self.config.settings().lock);
                 }
                 UiEvent::Choose(kind) => self.open_file_dialog(kind),
+                UiEvent::ShareKdeFile(device) => {
+                    if self.is_file_dialog_open {
+                        self.ui.kde_connect.set_request_complete(true);
+                    } else {
+                        self.kde_share_device = Some(device);
+                        self.open_file_dialog(file_dialog::Kind::ShareFile);
+                    }
+                }
                 UiEvent::CloseSettings => self.close_settings(),
                 UiEvent::SwitchTo(window) => {
                     // The settings can open another window, too.
@@ -2599,6 +2650,7 @@ impl Panel {
             APPS => self.open_launcher(bar),
             CONTROL_CENTER => self.open_center(bar),
             ACTIVITY => self.open_activity(bar),
+            KDE_CONNECT => self.open_kde_connect(bar),
             SYSTEM => self.open_system(bar),
             CALENDAR => self.open_calendar(bar),
             TRAY => self.open_tray(bar),
@@ -2860,6 +2912,27 @@ impl Panel {
             (width, height),
             placement,
             "rillway-activity",
+        );
+    }
+
+    fn open_kde_connect(&mut self, id: BarId) {
+        let Some(bar) = self.bar(id) else {
+            return;
+        };
+        let (width, height) = kde_connect::SIZE;
+        let height = self.limit_height(bar, height);
+        let placement = bar.placement(Element::KdeConnect, width);
+        bar.ui.set_open_overlay(KDE_CONNECT.into());
+        self.overlay = Some(KDE_CONNECT);
+        self.ui.kde_connect.set_mirrored(placement.is_left());
+        self.ui.kde_connect.set_adding(false);
+        self.snapshot.kde_connect.show(&self.ui.kde_connect);
+        self.open_popup(
+            id,
+            self.ui.kde_connect_window.clone(),
+            (width, height),
+            placement,
+            "rillway-kde-connect",
         );
     }
 
@@ -3593,6 +3666,11 @@ impl Panel {
             // Read when the screen is locked.
             lock: _,
         } = self.config.settings().clone();
+        let watch_kde_connect =
+            bar_settings.enabled && !bar_settings.completed().is_hidden(Element::KdeConnect, "");
+        let _ = self
+            .actions
+            .send(Action::WatchKdeConnect(watch_kde_connect));
         for bar in &self.bars {
             bar.ui.set_plate_solidity(bar_settings.opacity);
             let layout = BarLayout::new(&bar_settings, &bar.output_name);
@@ -3717,14 +3795,18 @@ impl Panel {
                 .parent()
                 .filter(|folder| folder.is_dir())
                 .map_or_else(|| config::expand("~"), Path::to_path_buf),
+            file_dialog::Kind::ShareFile => config::expand("~"),
         };
         let request = file_dialog::Request {
             kind,
             folder,
-            parent: self
-                .settings_surface
-                .as_ref()
-                .and_then(|settings| settings.handle.clone()),
+            parent: if kind == file_dialog::Kind::ShareFile {
+                None
+            } else {
+                self.settings_surface
+                    .as_ref()
+                    .and_then(|settings| settings.handle.clone())
+            },
         };
         let results = self.file_results.clone();
         let result = file_dialog::open(request, move |kind, result| {
@@ -3733,6 +3815,11 @@ impl Panel {
         });
         match result {
             Ok(()) => self.is_file_dialog_open = true,
+            Err(error) if kind == file_dialog::Kind::ShareFile => {
+                self.kde_share_device = None;
+                eprintln!("rillway: could not open the KDE Connect file chooser: {error}");
+                self.ui.kde_connect.set_request_complete(true);
+            }
             Err(error) => self.settings.set_dialog_problem(error.to_string()),
         }
         self.show_settings();
@@ -3740,6 +3827,26 @@ impl Panel {
 
     fn use_file(&mut self, kind: file_dialog::Kind, result: Result<Option<PathBuf>, String>) {
         self.is_file_dialog_open = false;
+        if kind == file_dialog::Kind::ShareFile {
+            let device = self.kde_share_device.take();
+            match (device, result) {
+                (Some(device), Ok(Some(path))) => {
+                    let request = Action::KdeConnect(kde_connect::Command::Device(
+                        device,
+                        kde_connect::DeviceAction::Share(file_dialog::file_uri(&path)),
+                    ));
+                    if self.actions.send(request).is_ok() {
+                        return;
+                    }
+                }
+                (_, Err(error)) => {
+                    eprintln!("rillway: could not choose a KDE Connect file: {error}")
+                }
+                _ => {}
+            }
+            self.ui.kde_connect.set_request_complete(true);
+            return;
+        }
         let result = result.and_then(|path| {
             let Some(path) = path else {
                 return Ok(());
@@ -3759,6 +3866,7 @@ impl Panel {
                     self.save_settings(&[(&["lock", "picture"], picture)]);
                     Ok(())
                 }
+                file_dialog::Kind::ShareFile => Ok(()),
             }
         });
         if let Err(error) = &result {
@@ -3821,6 +3929,10 @@ impl Panel {
     }
 
     fn handle_settings(&mut self, event: SettingsEvent) {
+        if matches!(event, SettingsEvent::ToggleElement(_)) {
+            self.settings
+                .set_kde_connect_available(kde_connect::available());
+        }
         let changes = self.settings.handle(event, self.config.settings());
         self.save_settings(&changes);
     }
@@ -3856,6 +3968,8 @@ impl Panel {
         if self.settings_surface.is_none() {
             return;
         }
+        self.settings
+            .set_kde_connect_available(kde_connect::available());
         let settings = self.config.settings();
         let mut monitors: Vec<String> = self
             .bars
@@ -6483,7 +6597,7 @@ mod tests {
         click(window, buttons - 20.0, 17.0);
         assert_eq!(
             opened.try_iter().collect::<Vec<_>>(),
-            [UiEvent::ToggleOverlay(BAR, RADIO); 2]
+            [const { UiEvent::ToggleOverlay(BAR, RADIO) }; 2]
         );
         for index in 0..3 {
             click(window, buttons + 12.0 + index as f32 * 24.0, 17.0);
@@ -7334,6 +7448,117 @@ mod tests {
         assert_eq!(show(Wifi::Off, Bluetooth::Off, 100).1, width + 22.0);
         bar.bar.set_awake(false);
         assert_eq!(show(Wifi::Off, Bluetooth::Off, 100).1, width);
+        Ok(())
+    }
+
+    #[test]
+    fn kde_connect_displays_the_phone_and_opens_its_popup() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let bar = ui.new_bar()?;
+        let (sender, events) = mpsc::channel();
+        let id = BarId(1);
+        bar.connect(id, &sender);
+        let mut settings = config::Bar::default().completed();
+        settings.toggle(Element::KdeConnect, None);
+        bar.arrangement.set(&bar.bar, BarLayout::new(&settings, ""));
+        bar.bar.set_kde_connect_available(true);
+        let status = kde_connect::Status::Devices(vec![
+            kde_connect::tests::phone(),
+            kde_connect::tests::nearby(),
+        ]);
+        status.show_on_bar(&bar.bar);
+        render(&bar.window.window, 1920, BAR_HEIGHT);
+        let section = bar.bar.get_geometry().kde_connect;
+        assert!(section.shown);
+        assert_eq!(bar.bar.get_kde_connect_reading(), "42%");
+        assert!(bar.bar.get_kde_connect_charging());
+        click(&bar.window.window, section.x + 8.0, 17.0);
+        assert_eq!(events.try_recv()?, UiEvent::ToggleOverlay(id, KDE_CONNECT));
+
+        status.show(&ui.kde_connect);
+        let device = ui.kde_connect.get_devices().row_data(0).unwrap();
+        assert_eq!(device.name, "Phone");
+        assert_eq!(device.charge, 42);
+        assert!(device.connected && device.charging);
+        let (width, height) = kde_connect::SIZE;
+        render(&ui.kde_connect_window.window, width, height);
+        assert_eq!(device.signal, 2);
+        assert_eq!(device.network, "LTE");
+        assert_eq!(device.notifications, 2);
+        assert_eq!(ui.kde_connect.get_devices().row_count(), 1);
+        assert_eq!(ui.kde_connect.get_candidates().row_count(), 1);
+        assert_eq!(bar.bar.get_kde_connect_charge(), 42);
+        let (actions, requests) = mpsc::channel();
+        let (shares, recipients) = mpsc::channel();
+        kde_connect::connect(&ui.kde_connect, &actions, move |id| {
+            shares.send(id).unwrap();
+        });
+        let popup = &ui.kde_connect_window.window;
+        let finish_request = |kind, id| {
+            assert!(ui.kde_connect.get_request_active());
+            assert_eq!(ui.kde_connect.get_active_action(), kind);
+            assert_eq!(ui.kde_connect.get_active_device(), id);
+            popup.dispatch_event(WindowEvent::PointerExited);
+            ui.kde_connect.set_request_complete(true);
+            render(popup, width, height);
+            settle(popup);
+            assert!(!ui.kde_connect.get_request_active());
+        };
+        for (x, kind) in [
+            (49.0, crate::KdeAction::Ring),
+            (97.0, crate::KdeAction::Ping),
+            (145.0, crate::KdeAction::Clipboard),
+            (193.0, crate::KdeAction::Browse),
+        ] {
+            click(popup, x, 298.0);
+            finish_request(kind, "phone_id");
+        }
+        let position = LogicalPosition::new(241.0, 298.0);
+        popup.dispatch_event(WindowEvent::PointerMoved { position });
+        render(popup, width, height);
+        settle(popup);
+        // The label extends beyond the entire compact icon row and stays clickable.
+        click(popup, 294.0, 298.0);
+        assert_eq!(recipients.try_recv()?, "phone_id");
+        finish_request(crate::KdeAction::Share, "phone_id");
+        click(popup, 483.0, 48.0);
+        click(popup, 483.0, 48.0);
+        finish_request(crate::KdeAction::Refresh, "");
+        click(popup, 402.0, 48.0);
+        assert!(ui.kde_connect.get_adding());
+        finish_request(crate::KdeAction::Discover, "");
+        click(popup, 58.0, 138.0);
+        assert_eq!(ui.kde_connect.get_active_action(), crate::KdeAction::Pair);
+        assert_eq!(
+            requests.try_iter().collect::<Vec<_>>(),
+            [
+                Action::KdeConnect(kde_connect::Command::Device(
+                    "phone_id".into(),
+                    kde_connect::DeviceAction::Ring
+                )),
+                Action::KdeConnect(kde_connect::Command::Device(
+                    "phone_id".into(),
+                    kde_connect::DeviceAction::Ping
+                )),
+                Action::KdeConnect(kde_connect::Command::Device(
+                    "phone_id".into(),
+                    kde_connect::DeviceAction::Clipboard
+                )),
+                Action::KdeConnect(kde_connect::Command::Device(
+                    "phone_id".into(),
+                    kde_connect::DeviceAction::Browse
+                )),
+                Action::KdeConnect(kde_connect::Command::Refresh),
+                Action::KdeConnect(kde_connect::Command::Refresh),
+                Action::KdeConnect(kde_connect::Command::Device(
+                    "nearby_id".into(),
+                    kde_connect::DeviceAction::Pair
+                )),
+            ]
+        );
+        kde_connect::Status::Devices(vec![]).show_on_bar(&bar.bar);
+        assert_eq!(bar.bar.get_kde_connect_reading(), "");
+        assert!(!bar.bar.get_kde_connect_connected());
         Ok(())
     }
 

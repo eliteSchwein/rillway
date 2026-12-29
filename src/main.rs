@@ -32,6 +32,7 @@ mod history;
 mod hyprland;
 mod icons;
 mod ipc;
+mod kde_connect;
 mod launcher;
 mod lock;
 mod lock_gl;

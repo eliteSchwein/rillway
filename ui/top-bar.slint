@@ -63,6 +63,7 @@ export struct BarGeometry {
     system: BarSection,
     status: BarSection,
     activity: BarSection,
+    kde-connect: BarSection,
 }
 
 // What the sizes depend on.
@@ -84,6 +85,8 @@ export struct BarContents {
     meters: int,
     activity-width: length,
     status-width: length,
+    kde-connect-available: bool,
+    kde-connect-width: length,
 }
 
 component Meter inherits Rectangle {
@@ -120,7 +123,7 @@ component Meter inherits Rectangle {
         x: 25px;
         y: 8px;
         width: 10px;
-        commands: "M 9 0 L 2 8 L 6.5 8 L 5 14 L 12 6 L 7.5 6 Z";
+        commands: Icons.bolt;
         fill: Theme.cyan;
         stroke-width: 0px;
     }
@@ -408,6 +411,12 @@ export component TopBar inherits Window {
     in property <bool> screen-used;
     // How many packages can be updated.
     in property <int> update-count;
+    in property <bool> kde-connect-available;
+    in property <bool> kde-connect-connected;
+    in property <string> kde-connect-reading;
+    in property <int> kde-connect-charge: -1;
+    in property <bool> kde-connect-charging;
+    in property <bool> kde-connect-low;
     // Calculates where everything goes, for the layout that the revision belongs to.
     pure callback arrange(BarContents) -> BarGeometry;
     in-out property <int> layout-revision;
@@ -428,10 +437,14 @@ export component TopBar inherits Window {
         meters: 2 + root.gpus.length + (root.has-battery ? 1 : 0),
         activity-width: root.recordings * 24px + (root.update-count > 0 ? 20px + ceil(update-label.preferred-width / 1px) * 1px : -10px),
         status-width: root.status-width,
+        kde-connect-available: root.kde-connect-available,
+        kde-connect-width: 18px + (root.kde-connect-reading == "" ? 0px : 6px + root.percent-width)
+            + (root.kde-connect-charging ? 12px : 0px),
     });
     callback toggle-apps;
     callback toggle-control-center;
     callback toggle-activity;
+    callback toggle-kde-connect;
     callback toggle-system;
     callback toggle-calendar;
     callback toggle-notifications;
@@ -460,6 +473,7 @@ export component TopBar inherits Window {
     private property <BarSection> system-section: root.geometry.system;
     private property <BarSection> status-section: root.geometry.status;
     private property <BarSection> activity-section: root.geometry.activity;
+    private property <BarSection> kde-connect-section: root.geometry.kde-connect;
 
     // The slanted cells reach further left at the bottom, and further right at the top.
     out property <length> desktops-x: root.desktops-section.x - 15px;
@@ -550,6 +564,7 @@ export component TopBar inherits Window {
     for section in [
         root.apps-section, root.bell-section, root.desktops-section, root.window-section, root.clock-section,
         root.media-section, root.tray-section, root.system-section, root.status-section, root.activity-section,
+        root.kde-connect-section,
     ]: SectionDivider {
         x: section.divider-x;
         visible: section.shown && section.divider > 0;
@@ -1132,5 +1147,62 @@ export component TopBar inherits Window {
         visible: root.activity-section.shown;
         accessible-label: "Activity";
         clicked => { root.toggle-activity(); }
+    }
+
+    if root.kde-connect-section.shown: SectionHighlight {
+        section: root.kde-connect-section;
+        hovered: kde-connect-touch.has-hover;
+        open: root.open-overlay == "KDE CONNECT";
+        pointer-x: kde-connect-touch.x + kde-connect-touch.mouse-x;
+    }
+
+    if root.kde-connect-section.shown: Icon {
+        x: root.kde-connect-section.x + 2px;
+        y: root.kde-connect-charge < 0 ? 10px : 6px;
+        commands: Icons.phone;
+        stroke: !root.kde-connect-connected ? Theme.text-muted : root.kde-connect-low ? Theme.yellow : Theme.cyan;
+    }
+
+    if root.kde-connect-section.shown && root.kde-connect-reading != "": BarText {
+        x: root.kde-connect-section.x + 24px;
+        y: 0px;
+        width: root.percent-width;
+        height: 25px;
+        text: root.kde-connect-reading;
+        color: root.kde-connect-low ? Theme.yellow : Theme.text;
+        font-size: 15px;
+        horizontal-alignment: right;
+    }
+
+    if root.kde-connect-section.shown && root.kde-connect-charging: Icon {
+        x: root.kde-connect-section.x + root.kde-connect-section.width - 10px;
+        y: 8px;
+        width: 10px;
+        commands: Icons.bolt;
+        fill: Theme.cyan;
+        stroke-width: 0px;
+    }
+
+    for cell in root.kde-connect-section.shown && root.kde-connect-charge >= 0 ? 5 : 0: Path {
+        private property <length> pitch: root.kde-connect-section.width / 5;
+        x: root.kde-connect-section.x + cell * self.pitch;
+        y: 25px;
+        width: self.pitch;
+        height: 4px;
+        viewbox-width: self.width / 1px;
+        viewbox-height: 4;
+        commands: "M 2.4 0 L " + self.width / 1px + " 0 L " + (self.width / 1px - 2.4) + " 4 L 0 4 Z";
+        fill: root.kde-connect-charge > cell * 20
+            ? (root.kde-connect-low ? Theme.yellow : Theme.cyan) : Theme.text.with-alpha(20%);
+    }
+
+    kde-connect-touch := ClickArea {
+        x: root.kde-connect-section.touch-left;
+        width: root.kde-connect-section.touch-right - self.x;
+        height: 100%;
+        enabled: root.kde-connect-section.shown;
+        visible: root.kde-connect-section.shown;
+        accessible-label: "KDE Connect";
+        clicked => { root.toggle-kde-connect(); }
     }
 }

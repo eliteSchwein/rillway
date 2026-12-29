@@ -49,6 +49,7 @@ const PAGES: [Page; 9] = [
             "Media controls",
             "Tray",
             "System usage",
+            "KDE Connect",
             "Control center",
             "Activity",
             "Screens",
@@ -205,6 +206,7 @@ pub(crate) struct SettingsView {
     monitors: Vec<String>,
     /// The position of the one whose bar is changed.
     screen: Option<usize>,
+    kde_connect_available: bool,
     /// The families to choose from.
     fonts: &'static [String],
     chooses_clocks: bool,
@@ -216,6 +218,10 @@ pub(crate) struct SettingsView {
 }
 
 impl SettingsView {
+    pub(crate) fn set_kde_connect_available(&mut self, available: bool) -> bool {
+        std::mem::replace(&mut self.kde_connect_available, available) != available
+    }
+
     /// Returns whether there was a search to end.
     pub(crate) fn end_search(&mut self) -> bool {
         let was_searching = !self.query.is_empty();
@@ -348,6 +354,7 @@ impl SettingsView {
         let mut rows = Vec::new();
         for (group, (heading, elements)) in groups.into_iter().enumerate() {
             for (position, element) in elements.iter().enumerate() {
+                let installed = *element != Element::KdeConnect || self.kde_connect_available;
                 let is_off = bar.hidden.contains(element);
                 let special: Vec<&str> = bar
                     .monitors
@@ -357,6 +364,7 @@ impl SettingsView {
                     .collect();
                 let (title, details) = describe(*element);
                 let details = match monitor {
+                    _ if !installed => "KDE Connect is not installed".into(),
                     Some(_) if is_off => "Off on all screens".into(),
                     None if !is_off && !special.is_empty() => {
                         format!("Off on {}", special.join(", "))
@@ -372,11 +380,11 @@ impl SettingsView {
                     heading: if position == 0 { heading } else { "" }.into(),
                     name: title.into(),
                     details: details.into(),
-                    active: !bar.is_hidden(*element, monitor.unwrap_or_default()),
-                    available: monitor.is_none() || !is_off,
+                    active: installed && !bar.is_hidden(*element, monitor.unwrap_or_default()),
+                    available: installed && (monitor.is_none() || !is_off),
                     // The order is the same everywhere.
-                    can_move_left: monitor.is_none() && (group > 0 || position > 0),
-                    can_move_right: monitor.is_none() && !is_last,
+                    can_move_left: installed && monitor.is_none() && (group > 0 || position > 0),
+                    can_move_right: installed && monitor.is_none() && !is_last,
                 });
             }
         }
@@ -496,15 +504,18 @@ impl SettingsView {
                 (&["bar", "opacity"], value(steps / 20.0))
             }
             SettingsEvent::ToggleElement(index) => {
-                let Some(element) = Element::ALL.get(index) else {
+                let Some(&element) = Element::ALL.get(index) else {
                     return Vec::new();
                 };
+                if element == Element::KdeConnect && !self.kde_connect_available {
+                    return Vec::new();
+                }
                 let mut bar = settings.bar.completed();
                 let Some(monitor) = self.monitor() else {
-                    bar.toggle(*element, None);
+                    bar.toggle(element, None);
                     return save_bar(&bar);
                 };
-                bar.toggle(*element, Some(monitor));
+                bar.toggle(element, Some(monitor));
                 (&["bar", "monitors"], save_monitors(&bar))
             }
             SettingsEvent::MoveElement(index, forward) => {
@@ -718,6 +729,7 @@ fn describe(element: Element) -> (&'static str, &'static str) {
         Element::System => ("System usage", "Processor, memory, graphics, battery"),
         Element::ControlCenter => ("Control center", "Network, Bluetooth and volume"),
         Element::Activity => ("Activity", "Recordings and updates"),
+        Element::KdeConnect => ("KDE Connect", "Paired devices and battery status"),
     }
 }
 
@@ -941,6 +953,34 @@ mod tests {
     }
 
     #[test]
+    fn kde_connect_can_only_be_enabled_when_installed() {
+        let mut view = SettingsView::default();
+        let mut settings = Settings::default();
+        let row = |view: &SettingsView, settings: &Settings| {
+            view.bar_rows(&settings.bar)
+                .into_iter()
+                .find(|row| row.name == "KDE Connect")
+                .unwrap()
+        };
+        let missing = row(&view, &settings);
+        let toggle = SettingsEvent::ToggleElement(missing.element as usize);
+        assert!(!missing.active && !missing.available);
+        assert!(view.handle(toggle, &settings).is_empty());
+
+        view.set_kde_connect_available(true);
+        let installed = row(&view, &settings);
+        assert!(!installed.active && installed.available);
+        assert!(!view.handle(toggle, &settings).is_empty());
+
+        settings.bar = settings.bar.completed();
+        settings.bar.toggle(Element::KdeConnect, None);
+        assert!(row(&view, &settings).active);
+        view.set_kde_connect_available(false);
+        let removed = row(&view, &settings);
+        assert!(!removed.active && !removed.available);
+    }
+
+    #[test]
     fn dashboards_belong_to_screens() {
         let mut view = SettingsView::default();
         view.set_monitors(vec!["DP-1".into(), "DP-2".into()]);
@@ -1012,7 +1052,7 @@ mod tests {
         let bar = Config::load(directory.clone()).settings().bar.clone();
         std::fs::remove_dir_all(directory)?;
         assert_eq!(bar.center, [Element::Window, Element::Clock]);
-        assert_eq!(bar.hidden, []);
+        assert_eq!(bar.hidden, [Element::KdeConnect]);
         assert_eq!(bar.monitors["HDMI-A-3"].hidden, [Element::Apps]);
         Ok(())
     }
