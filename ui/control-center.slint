@@ -16,6 +16,9 @@ export struct CenterRow {
     active: bool,
     busy: bool,
     clickable: bool,
+    // Has a button for it, which has to be clicked twice.
+    can-forget: bool,
+    forgetting: bool,
     // Sound devices have their own slider.
     has-volume: bool,
     volume: int,
@@ -232,6 +235,7 @@ component VolumeRow inherits Rectangle {
 component ListRow inherits Rectangle {
     in property <CenterRow> entry;
     callback clicked;
+    callback forget;
     callback changed-to(float);
     callback toggle-mute;
 
@@ -365,6 +369,16 @@ component ListRow inherits Rectangle {
                 text: root.entry.value;
                 color: root.marked;
                 font-size: 15px;
+            }
+
+            if root.entry.can-forget: VerticalLayout {
+                alignment: center;
+
+                SlantedButton {
+                    text: root.entry.forgetting ? "FORGET?" : "FORGET";
+                    icon: root.entry.forgetting ? "" : Icons.trash;
+                    clicked => { root.forget(); }
+                }
             }
         }
     }
@@ -521,16 +535,22 @@ export component ControlCenter inherits Window {
     in property <int> input-volume;
     in property <bool> input-muted;
 
-    // The network to join, or empty. The panel handles the keyboard and only tells how much
-    // was typed.
-    in property <string> password-for;
-    in property <int> password-length;
+    // Asks for the password of a network or about the code of a Bluetooth device, unless this
+    // name is empty. The panel handles the keyboard and only tells how long a password is.
+    in property <string> prompt-for;
+    in property <string> prompt-title;
+    in property <string> prompt-code;
+    in property <int> prompt-length;
+    in property <string> prompt-hint;
+    // Empty if there is nothing to confirm.
+    in property <string> prompt-action;
     in property <bool> can-join;
 
     callback toggle-menu(CenterMenu);
     // A click below the frame.
     callback dismissed;
     callback row-clicked(int);
+    callback forget-row(int);
     // Receive the row, and the new volume.
     callback set-row-volume(int, float);
     callback toggle-row-mute(int);
@@ -547,7 +567,7 @@ export component ControlCenter inherits Window {
     callback toggle-output;
     callback toggle-input;
     callback join;
-    callback cancel-password;
+    callback cancel-prompt;
     callback lock;
     // Opens the wallpaper picker.
     callback wallpapers;
@@ -570,7 +590,7 @@ export component ControlCenter inherits Window {
         : 0;
     private property <length> menu-height: min(
         root.height - root.frame-height,
-        root.password-for != "" ? 158px : max(56px, entries.preferred-height + 4px));
+        root.prompt-for != "" ? 158px : max(56px, entries.preferred-height + 4px));
     private property <length> first-gap: root.menu-open && root.menu-row == 0 ? root.menu-height : 0px;
     private property <length> second-gap: root.menu-open && root.menu-row == 1 ? root.menu-height : 0px;
     private property <length> third-gap: root.menu-open && root.menu-row == 2 ? root.menu-height : 0px;
@@ -809,7 +829,7 @@ export component ControlCenter inherits Window {
                 content-height: entries.preferred-height;
                 // Dragging moves the sliders. The wheel still scrolls.
                 interactive: false;
-                visible: root.password-for == "" && self.height > 0px;
+                visible: root.prompt-for == "" && self.height > 0px;
 
                 entries := VerticalLayout {
                     width: list.width;
@@ -818,6 +838,7 @@ export component ControlCenter inherits Window {
                     for entry[i] in root.rows: ListRow {
                         entry: entry;
                         clicked => { root.row-clicked(i); }
+                        forget => { root.forget-row(i); }
                         changed-to(value) => { root.set-row-volume(i, value); }
                         toggle-mute => { root.toggle-row-mute(i); }
                     }
@@ -842,7 +863,7 @@ export component ControlCenter inherits Window {
                 letter-spacing: 4px;
             }
 
-            if root.password-for != "": Rectangle {
+            if root.prompt-for != "": Rectangle {
                 x: list.x;
                 y: list.y;
                 width: list.width;
@@ -853,7 +874,7 @@ export component ControlCenter inherits Window {
                     x: 0px;
                     y: 10px;
                     height: 18px;
-                    text: "PASSWORD FOR";
+                    text: root.prompt-title;
                     color: Theme.red;
                     font-size: 13px;
                     letter-spacing: 1px;
@@ -864,7 +885,7 @@ export component ControlCenter inherits Window {
                     y: 28px;
                     width: 100%;
                     height: 26px;
-                    text: root.password-for;
+                    text: root.prompt-for;
                     overflow: elide;
                     color: Theme.text;
                     font-size: 21px;
@@ -878,17 +899,25 @@ export component ControlCenter inherits Window {
                     border-width: 1px;
                     border-color: Theme.red;
 
-                    for dot in min(root.password-length, 30): Rectangle {
+                    for dot in min(root.prompt-length, 30): Rectangle {
                         x: 14px + dot * 13px;
                         width: 7px;
                         height: 7px;
                         background: Theme.cyan;
                     }
 
-                    if root.password-length == 0: BarText {
+                    if root.prompt-code != "": BarText {
+                        height: 100%;
+                        text: root.prompt-code;
+                        color: Theme.cyan;
+                        font-size: 24px;
+                        letter-spacing: 6px;
+                    }
+
+                    if root.prompt-length == 0 && root.prompt-code == "": BarText {
                         x: 14px;
                         height: 100%;
-                        text: "TYPE THE PASSWORD";
+                        text: root.prompt-hint;
                         color: Theme.text-muted.with-alpha(45%);
                         font-size: 15px;
                         letter-spacing: 1px;
@@ -900,14 +929,14 @@ export component ControlCenter inherits Window {
                     y: 114px;
                     width: 120px;
                     text: "CANCEL";
-                    clicked => { root.cancel-password(); }
+                    clicked => { root.cancel-prompt(); }
                 }
 
-                SlantedButton {
+                if root.prompt-action != "": SlantedButton {
                     x: parent.width - self.width;
                     y: 114px;
                     width: 120px;
-                    text: "CONNECT";
+                    text: root.prompt-action;
                     enabled: root.can-join;
                     clicked => { root.join(); }
                 }

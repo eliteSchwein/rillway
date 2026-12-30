@@ -16,6 +16,7 @@ use crate::{
     bluetooth::{self, Bluetooth},
     bus,
     network::{self, Network},
+    pairing::{self, Agent, Answer, Answers, Question},
     streams::{Channel, read_list},
 };
 
@@ -65,6 +66,8 @@ pub(crate) struct State {
     pub(crate) is_scanning: bool,
     /// The same for Bluetooth devices.
     pub(crate) is_discovering: bool,
+    /// What has to be answered to pair a device.
+    pub(crate) question: Option<Question>,
     /// Bluetooth devices that are pairing, connecting or disconnecting.
     pub(crate) busy: Vec<OwnedObjectPath>,
     /// What went wrong last.
@@ -95,8 +98,14 @@ pub(crate) enum Request {
     UseDevice(Direction, String),
     Network(network::Command),
     Bluetooth(bluetooth::Command),
+    /// Also connects the Bluetooth device.
+    Pair(OwnedObjectPath),
+    Answer(Question, Answer),
+    CancelPairing,
     SetNight(bool),
     Power(PowerAction),
+    /// Sent by the service itself. `None` takes the question back.
+    Ask(Option<Question>),
     /// Sent by the service itself when something slow has ended.
     Finished(Option<OwnedObjectPath>, Result<(), String>),
 }
@@ -139,12 +148,19 @@ pub(crate) fn start(
         discover_until: None,
         found: HashSet::new(),
         discovery_failed: None,
+        pairing: None,
         state: State::default(),
     };
     thread::Builder::new()
         .name("control-center".into())
         .spawn(move || service.run(&requests, publish))?;
     Ok(sender)
+}
+
+struct Pairing {
+    device: OwnedObjectPath,
+    /// `None` if the user has cancelled it.
+    answers: Option<Answers>,
 }
 
 struct Service {
@@ -157,6 +173,7 @@ struct Service {
     found: HashSet<OwnedObjectPath>,
     /// When BlueZ last refused to search.
     discovery_failed: Option<Instant>,
+    pairing: Option<Pairing>,
     state: State,
 }
 
@@ -301,25 +318,86 @@ impl Service {
                 )
                 .map(drop)
             }
-            Request::Network(command) => self.run_slowly(None, move |connection| {
-                network::perform(connection, &command)
+            Request::Network(command) => self.run_slowly(None, move || {
+                network::perform(&slow_connection()?, &command)
             }),
             Request::Bluetooth(command) => {
                 let object = command.object().clone();
                 self.state.busy.push(object.clone());
-                self.run_slowly(Some(object), move |connection| {
-                    bluetooth::perform(connection, &command)
+                self.run_slowly(Some(object), move || {
+                    bluetooth::perform(&slow_connection()?, &command)
                 })
+            }
+            Request::Pair(device) => self.pair(device),
+            Request::Answer(question, answer) => {
+                if let Some(answers) = self.pairing.as_ref().and_then(|all| all.answers.as_ref()) {
+                    // Fails if the device has given up in the meantime.
+                    let _ = answers.try_send((question, answer));
+                }
+                self.state.question = None;
+                Ok(())
+            }
+            Request::CancelPairing => {
+                self.cancel_pairing();
+                Ok(())
+            }
+            Request::Ask(question) => {
+                let is_wanted = self.pairing.as_ref().is_some_and(|pairing| {
+                    let device = question.as_ref().map(|question| &question.device);
+                    pairing.answers.is_some() && device.is_none_or(|it| *it == pairing.device)
+                });
+                self.state.question = question.filter(|_| is_wanted);
+                Ok(())
             }
             Request::Power(action) => power(action),
             Request::Finished(object, result) => {
                 self.state.busy.retain(|busy| Some(busy) != object.as_ref());
-                result.map_err(io::Error::other)
+                let ended = self
+                    .pairing
+                    .take_if(|pairing| Some(&pairing.device) == object.as_ref());
+                if ended.is_some() {
+                    self.state.question = None;
+                }
+                if ended.is_some_and(|pairing| pairing.answers.is_none()) {
+                    // The user knows that it failed.
+                    Ok(())
+                } else {
+                    result.map_err(io::Error::other)
+                }
             }
         };
         if let Err(error) = result {
             eprintln!("rillway: the control center failed: {error}");
             self.state.problem = Some(error.to_string());
+        }
+    }
+
+    fn pair(&mut self, device: OwnedObjectPath) -> io::Result<()> {
+        if self.pairing.is_some() {
+            return Err(io::Error::other("another device is still being paired"));
+        }
+        let requests = self.own_requests.clone();
+        let (agent, answers) = Agent::new(device.clone(), move |question| {
+            // Fails if Rillway is being stopped.
+            let _ = requests.send(Request::Ask(question));
+        });
+        self.run_slowly(Some(device.clone()), move || pairing::pair(agent))?;
+        self.state.busy.push(device.clone());
+        self.pairing = Some(Pairing {
+            device,
+            answers: Some(answers),
+        });
+        Ok(())
+    }
+
+    fn cancel_pairing(&mut self) {
+        self.state.question = None;
+        if let Some(pairing) = &mut self.pairing {
+            pairing.answers = None;
+            if let Some(connection) = &self.connection {
+                // Fails if refusing the question already ended it.
+                let _ = bluetooth::cancel_pairing(connection, &pairing.device);
+            }
         }
     }
 
@@ -339,15 +417,13 @@ impl Service {
     fn run_slowly(
         &self,
         object: Option<OwnedObjectPath>,
-        action: impl FnOnce(&Connection) -> io::Result<()> + Send + 'static,
+        action: impl FnOnce() -> io::Result<()> + Send + 'static,
     ) -> io::Result<()> {
         let requests = self.own_requests.clone();
         thread::Builder::new()
             .name("connecting".into())
             .spawn(move || {
-                let result = bus::connect(CONNECT_TIMEOUT)
-                    .map_err(io::Error::other)
-                    .and_then(|connection| action(&connection));
+                let result = action();
                 // Fails if Rillway is being stopped.
                 let _ = requests.send(Request::Finished(
                     object,
@@ -356,6 +432,10 @@ impl Service {
             })
             .map(drop)
     }
+}
+
+fn slow_connection() -> io::Result<Connection> {
+    bus::connect(CONNECT_TIMEOUT).map_err(io::Error::other)
 }
 
 /// Leaves out devices that BlueZ only remembers from earlier.
@@ -463,6 +543,58 @@ fn output(program: &str, arguments: &[&str]) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn service() -> (Service, Receiver<Request>) {
+        let (sender, requests) = mpsc::channel();
+        let service = Service {
+            connection: None,
+            own_requests: sender,
+            wants_scan: false,
+            discover_until: None,
+            found: HashSet::new(),
+            discovery_failed: None,
+            pairing: None,
+            state: State::default(),
+        };
+        (service, requests)
+    }
+
+    #[test]
+    fn questions_about_a_pairing_are_answered_or_cancelled() {
+        let (mut service, _requests) = service();
+        let device = bluetooth::tests::device("Pad", false).path;
+        let question = Question {
+            device: device.clone(),
+            kind: pairing::Kind::Compare("123456".into()),
+        };
+        service.handle(Request::Ask(Some(question.clone())));
+        assert_eq!(service.state.question, None, "nothing is being paired");
+
+        let (_agent, answers) = Agent::new(device.clone(), |_| {});
+        service.pairing = Some(Pairing {
+            device: device.clone(),
+            answers: Some(answers.clone()),
+        });
+        service.handle(Request::Ask(Some(question.clone())));
+        assert_eq!(service.state.question.as_ref(), Some(&question));
+        service.handle(Request::Answer(question.clone(), Answer::Same));
+        assert_eq!((service.state.question.as_ref(), answers.len()), (None, 1));
+
+        service.handle(Request::Pair(device.clone()));
+        assert!(service.state.problem.is_some(), "one after the other");
+
+        service.handle(Request::Ask(Some(question.clone())));
+        service.handle(Request::CancelPairing);
+        assert_eq!(service.state.question, None);
+        service.handle(Request::Ask(Some(question)));
+        assert_eq!(service.state.question, None, "already cancelled");
+        let failure = Err("refused".to_owned());
+        service.handle(Request::Finished(Some(device), failure.clone()));
+        assert!(service.pairing.is_none());
+        assert_eq!(service.state.problem, None, "the user did that");
+        service.handle(Request::Finished(None, failure));
+        assert_eq!(service.state.problem.as_deref(), Some("refused"));
+    }
 
     #[test]
     fn found_devices_stay_after_the_search() {

@@ -47,6 +47,7 @@ mod monitor;
 mod monitor_ui;
 mod network;
 mod notifications;
+mod pairing;
 mod palette;
 mod panel;
 mod pipewire;

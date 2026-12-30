@@ -29,6 +29,7 @@ wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-scanner = "0.31"
 zbus = "6.9"
 futures-lite = "2.7"
+async-channel = "2.5"
 libc = "0.2"
 zeroize = "1.8"
 toml = "1.2"

@@ -10,6 +10,7 @@ use crate::{
     launcher::Key,
     models,
     network::{Link, Network, Secret, Security, Tunnel, Wireless},
+    pairing::{Answer, Kind, Question},
     system::Action,
 };
 
@@ -42,6 +43,8 @@ pub(crate) enum Event {
     ToggleMenu(CenterMenu),
     /// Contains the position in the list.
     ClickRow(usize),
+    /// Has to be repeated to have an effect.
+    ForgetRow(usize),
     ToggleWifi,
     ToggleBluetooth,
     ToggleVpn,
@@ -52,8 +55,9 @@ pub(crate) enum Event {
     SetRowVolume(usize, i32),
     ToggleRowMute(usize),
     Power(PowerAction),
+    /// Uses what was typed, or confirms a code.
     Join,
-    CancelPassword,
+    CancelPrompt,
 }
 
 /// What a click on a row does.
@@ -62,6 +66,11 @@ enum Target {
     Nothing,
     Request(Request),
     AskForPassword(Wireless),
+    /// Something that can also be forgotten.
+    Saved {
+        click: Request,
+        forget: Request,
+    },
 }
 
 #[derive(Default)]
@@ -75,22 +84,56 @@ pub(crate) struct CenterView {
     targets: Vec<Target>,
     /// The network to join and what was typed so far.
     password: Option<(Wireless, Secret)>,
+    /// What was typed so far to answer the question about a pairing.
+    code: String,
+    /// The question that the menu was opened for.
+    announced: Option<Question>,
+    /// Waits for another click to confirm it. Not the row, which can move.
+    forgetting: Option<Request>,
+}
+
+/// Takes the place of the list.
+#[derive(Default)]
+struct Prompt {
+    title: &'static str,
+    name: String,
+    /// Shown as it is.
+    code: String,
+    /// The number of hidden characters.
+    length: usize,
+    hint: &'static str,
+    /// Empty if there is nothing to confirm.
+    action: &'static str,
+    is_complete: bool,
 }
 
 impl CenterView {
     pub(crate) fn update(&mut self, state: State) {
         self.state = state;
         self.is_ready = true;
+        // Does not turn a password that is being typed into a code, which would be readable.
+        if self.announced != self.state.question && self.password.is_none() {
+            self.code.clear();
+            self.announced.clone_from(&self.state.question);
+            if self.announced.is_some() {
+                self.menu = CenterMenu::Bluetooth;
+                self.is_menu_open = true;
+            }
+        }
     }
 
     /// Closes the menu and forgets a password that was not used.
     pub(crate) fn close(&mut self) {
         self.is_menu_open = false;
         self.password = None;
+        self.code.clear();
+        self.announced = None;
+        self.forgetting = None;
         self.state.problem = None;
     }
 
     pub(crate) fn handle(&mut self, event: Event) -> Option<Request> {
+        let forgetting = self.forgetting.take();
         match event {
             Event::ToggleMenu(menu) => {
                 let shows_devices =
@@ -104,12 +147,22 @@ impl CenterView {
             }
             Event::ClickRow(row) => match self.targets.get(row)?.clone() {
                 Target::Nothing => None,
-                Target::Request(request) => Some(request),
+                Target::Request(request) | Target::Saved { click: request, .. } => Some(request),
                 Target::AskForPassword(network) => {
                     self.password = Some((network, Secret::default()));
                     None
                 }
             },
+            Event::ForgetRow(row) => {
+                let Target::Saved { forget, .. } = self.targets.get(row)?.clone() else {
+                    return None;
+                };
+                if forgetting.as_ref() == Some(&forget) {
+                    return Some(forget);
+                }
+                self.forgetting = Some(forget);
+                None
+            }
             Event::ToggleWifi => {
                 let is_on = self.state.network.as_ref()?.wifi?;
                 Some(Request::Network(crate::network::Command::SetWifi(!is_on)))
@@ -142,9 +195,14 @@ impl CenterView {
             }
             Event::Power(action) => Some(Request::Power(action)),
             Event::Join => self.join(),
-            Event::CancelPassword => {
+            Event::CancelPrompt => {
+                let is_pairing = self.question().is_some();
                 self.password = None;
-                None
+                is_pairing.then(|| {
+                    self.state.question = None;
+                    self.code.clear();
+                    Request::CancelPairing
+                })
             }
         }
     }
@@ -159,7 +217,24 @@ impl CenterView {
         Some((direction, device.id.clone()))
     }
 
+    /// The one that is visible.
+    fn question(&self) -> Option<&Question> {
+        let is_visible = self.is_menu_open && self.menu == CenterMenu::Bluetooth;
+        self.state.question.as_ref().filter(|_| is_visible)
+    }
+
     fn join(&mut self) -> Option<Request> {
+        if let Some(question) = self.question().cloned() {
+            let answer = match question.kind {
+                Kind::Compare(_) => Answer::Same,
+                Kind::EnterPasskey | Kind::EnterPin if !self.code.is_empty() => {
+                    Answer::Code(std::mem::take(&mut self.code))
+                }
+                Kind::Show(_) | Kind::EnterPasskey | Kind::EnterPin => return None,
+            };
+            self.state.question = None;
+            return Some(Request::Answer(question, answer));
+        }
         let (network, password) = self
             .password
             .take_if(|(_, password)| PASSWORD_LENGTH.contains(&password.0.len()))?;
@@ -167,11 +242,67 @@ impl CenterView {
     }
 
     pub(crate) fn is_asking(&self) -> bool {
-        self.password.is_some()
+        self.password.is_some() || self.question().is_some()
     }
 
-    /// Edits the password.
+    fn prompt(&self) -> Option<Prompt> {
+        if let Some((network, Secret(password))) = &self.password {
+            return Some(Prompt {
+                title: "PASSWORD FOR",
+                name: network.name.clone(),
+                length: password.chars().count(),
+                hint: "TYPE THE PASSWORD",
+                action: "CONNECT",
+                is_complete: PASSWORD_LENGTH.contains(&password.len()),
+                ..Prompt::default()
+            });
+        }
+        let question = self.question()?;
+        let bluetooth = self.state.bluetooth.as_ref()?;
+        let mut devices = bluetooth.nearby.iter().chain(&bluetooth.devices);
+        let name = devices
+            .find(|device| device.path == question.device)
+            .map_or("Unknown device", |device| &device.name)
+            .to_owned();
+        Some(match &question.kind {
+            Kind::Compare(code) => Prompt {
+                title: "SAME CODE ON THIS DEVICE?",
+                name,
+                code: code.clone(),
+                action: "PAIR",
+                is_complete: true,
+                ..Prompt::default()
+            },
+            Kind::Show(code) => Prompt {
+                title: "TYPE THIS CODE AND PRESS ENTER ON",
+                name,
+                code: code.clone(),
+                ..Prompt::default()
+            },
+            Kind::EnterPasskey | Kind::EnterPin => Prompt {
+                title: "CODE OF",
+                name,
+                code: self.code.clone(),
+                hint: "TYPE THE CODE",
+                action: "PAIR",
+                is_complete: !self.code.is_empty(),
+                ..Prompt::default()
+            },
+        })
+    }
+
+    /// Edits the password or code.
     pub(crate) fn press(&mut self, key: Key) -> Option<Request> {
+        if let Some(kind) = self.question().map(|question| question.kind.clone()) {
+            if let Key::Launch = key {
+                return self.join();
+            }
+            if let Kind::EnterPasskey | Kind::EnterPin = kind {
+                key.edit(&mut self.code);
+                self.code = kind.clean(&self.code);
+            }
+            return None;
+        }
         let (_, Secret(password)) = self.password.as_mut()?;
         match key {
             Key::Text(text) => password.push_str(&text),
@@ -188,6 +319,13 @@ impl CenterView {
     pub(crate) fn show(&mut self, center: &ControlCenter) {
         let (rows, targets) = rows(&self.state, self.menu)
             .into_iter()
+            .map(|(mut row, target)| {
+                if let Target::Saved { forget, .. } = &target {
+                    row.can_forget = true;
+                    row.forgetting = self.forgetting.as_ref() == Some(forget);
+                }
+                (row, target)
+            })
             .unzip::<CenterRow, Target, Vec<_>, Vec<_>>();
         self.targets = targets;
         center.set_rows(models::update(center.get_rows(), rows));
@@ -208,13 +346,14 @@ impl CenterView {
         );
         center.set_problem(self.state.problem.as_deref().unwrap_or_default().into());
 
-        let password = self.password.as_ref();
-        center.set_password_for(password.map_or("", |(network, _)| &network.name).into());
-        let length = password.map_or(0, |(_, password)| password.0.chars().count());
-        center.set_password_length(i32::try_from(length).unwrap_or(i32::MAX));
-        center.set_can_join(
-            password.is_some_and(|(_, password)| PASSWORD_LENGTH.contains(&password.0.len())),
-        );
+        let prompt = self.prompt().unwrap_or_default();
+        center.set_prompt_title(prompt.title.into());
+        center.set_prompt_for(prompt.name.into());
+        center.set_prompt_code(prompt.code.into());
+        center.set_prompt_length(i32::try_from(prompt.length).unwrap_or(i32::MAX));
+        center.set_prompt_hint(prompt.hint.into());
+        center.set_prompt_action(prompt.action.into());
+        center.set_can_join(prompt.is_complete);
 
         let network = self.state.network.as_ref();
         let wifi = network.and_then(|network| network.wifi);
@@ -422,9 +561,17 @@ fn network_rows(state: &State) -> Vec<(CenterRow, Target)> {
         let target = if wireless.link == Link::Off && wireless.needs_password() {
             Target::AskForPassword(wireless.clone())
         } else {
-            wireless.toggle(None).map_or(Target::Nothing, |command| {
-                Target::Request(Request::Network(command))
-            })
+            let forget = wireless
+                .forget()
+                .filter(|_| wireless.link != Link::Changing);
+            match (wireless.toggle(None), forget) {
+                (Some(click), Some(forget)) => Target::Saved {
+                    click: Request::Network(click),
+                    forget: Request::Network(forget),
+                },
+                (Some(click), None) => Target::Request(Request::Network(click)),
+                (None, _) => Target::Nothing,
+            }
         };
         let row = CenterRow {
             kind: RowKind::Wifi,
@@ -504,7 +651,14 @@ fn bluetooth_rows(state: &State) -> Vec<(CenterRow, Target)> {
         let target = if is_busy {
             Target::Nothing
         } else {
-            Target::Request(Request::Bluetooth(command))
+            let forget = bluetooth::Command::Forget {
+                adapter: bluetooth.adapter.clone(),
+                device: device.path.clone(),
+            };
+            Target::Saved {
+                click: Request::Bluetooth(command),
+                forget: Request::Bluetooth(forget),
+            }
         };
         rows.push((row, target));
     }
@@ -526,8 +680,7 @@ fn bluetooth_rows(state: &State) -> Vec<(CenterRow, Target)> {
         let target = if is_busy {
             Target::Nothing
         } else {
-            let command = bluetooth::Command::Pair(device.path.clone());
-            Target::Request(Request::Bluetooth(command))
+            Target::Request(Request::Pair(device.path.clone()))
         };
         rows.push((row, target));
     }
@@ -698,8 +851,7 @@ pub(crate) mod tests {
             names(&state, CenterMenu::Bluetooth),
             ["Pad", "Mouse", "NEARBY, SEARCHING", "Watch"]
         );
-        let command = bluetooth::Command::Pair(watch.path.clone());
-        let pair = Target::Request(Request::Bluetooth(command));
+        let pair = Target::Request(Request::Pair(watch.path.clone()));
         assert_eq!(rows(&state, CenterMenu::Bluetooth)[3].1, pair);
         // Not twice.
         state.busy.push(watch.path);
@@ -738,6 +890,94 @@ pub(crate) mod tests {
         view.press(Key::Text("secret12".into()));
         view.close();
         assert_eq!(view.handle(Event::Join), None);
+    }
+
+    #[test]
+    fn forgetting_needs_two_clicks_on_the_same_thing() {
+        let mut view = view(CenterMenu::Bluetooth);
+        assert_eq!(view.handle(Event::ForgetRow(1)), None);
+        // The devices have changed places in the meantime.
+        view.targets.swap(0, 1);
+        assert_eq!(view.handle(Event::ForgetRow(1)), None);
+        view.handle(Event::ToggleNight);
+        assert_eq!(view.handle(Event::ForgetRow(1)), None, "something else");
+        assert!(matches!(
+            view.handle(Event::ForgetRow(1)),
+            Some(Request::Bluetooth(bluetooth::Command::Forget { device, .. }))
+                if device.as_str() == "/device/Pad"
+        ));
+        assert_eq!(view.handle(Event::ForgetRow(2)), None, "a heading");
+
+        let mut view = self::view(CenterMenu::Network);
+        let is_saved = |target: &Target| matches!(target, Target::Saved { .. });
+        let saved: Vec<_> = view.targets.iter().map(is_saved).collect();
+        let row = saved.iter().position(|is_saved| *is_saved).expect("one");
+        assert_eq!(view.handle(Event::ForgetRow(row)), None);
+        assert!(matches!(
+            view.handle(Event::ForgetRow(row)),
+            Some(Request::Network(network::Command::Forget(_)))
+        ));
+    }
+
+    pub(crate) fn asking(kind: Kind) -> State {
+        let mut state = state();
+        let device = bluetooth::tests::device("Watch", false);
+        state.question = Some(Question {
+            device: device.path.clone(),
+            kind,
+        });
+        if let Some(bluetooth) = &mut state.bluetooth {
+            bluetooth.nearby.push(device);
+        }
+        state
+    }
+
+    #[test]
+    fn questions_about_a_pairing_open_the_menu_and_are_answered() {
+        let mut view = CenterView::default();
+        view.update(asking(Kind::Compare("123456".into())));
+        assert!(view.is_asking());
+        let prompt = view.prompt().expect("a question");
+        assert_eq!((&*prompt.name, &*prompt.code), ("Watch", "123456"));
+        assert!(matches!(
+            view.press(Key::Launch),
+            Some(Request::Answer(_, Answer::Same))
+        ));
+        assert!(!view.is_asking());
+
+        view.update(asking(Kind::EnterPasskey));
+        assert_eq!(view.press(Key::Launch), None, "nothing typed");
+        view.press(Key::Text("12x3".into()));
+        // The state is also published in between.
+        view.update(asking(Kind::EnterPasskey));
+        let code = Answer::Code("123".into());
+        assert!(matches!(
+            view.handle(Event::Join),
+            Some(Request::Answer(_, answer)) if answer == code
+        ));
+
+        view.update(asking(Kind::Show("0000".into())));
+        assert_eq!(view.press(Key::Launch), None);
+        assert_eq!(
+            view.handle(Event::CancelPrompt),
+            Some(Request::CancelPairing)
+        );
+        assert_eq!(view.handle(Event::CancelPrompt), None);
+    }
+
+    #[test]
+    fn a_question_does_not_interrupt_a_password() {
+        let mut view = view(CenterMenu::Network);
+        view.handle(Event::ClickRow(2));
+        view.press(Key::Text("secret12".into()));
+        view.update(asking(Kind::EnterPin));
+        assert_eq!(view.prompt().expect("a password").title, "PASSWORD FOR");
+        assert!(matches!(
+            view.press(Key::Launch),
+            Some(Request::Network(network::Command::Join { .. }))
+        ));
+        view.update(asking(Kind::EnterPin));
+        assert_eq!(view.prompt().expect("a question").title, "CODE OF");
     }
 
     #[test]

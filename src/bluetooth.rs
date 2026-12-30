@@ -6,7 +6,7 @@ use zbus::{Connection, OwnedObjectPath};
 
 use crate::bus::{Objects, call, get, objects, set};
 
-const SERVICE: &str = "org.bluez";
+pub(crate) const SERVICE: &str = "org.bluez";
 const ADAPTER: &str = "org.bluez.Adapter1";
 const DEVICE: &str = "org.bluez.Device1";
 const BATTERY: &str = "org.bluez.Battery1";
@@ -37,8 +37,11 @@ pub(crate) enum Command {
     SetPower(OwnedObjectPath, bool),
     Connect(OwnedObjectPath),
     Disconnect(OwnedObjectPath),
-    /// Also connects it, now and whenever it is there again.
-    Pair(OwnedObjectPath),
+    /// Ends the pairing.
+    Forget {
+        adapter: OwnedObjectPath,
+        device: OwnedObjectPath,
+    },
 }
 
 impl Command {
@@ -46,7 +49,7 @@ impl Command {
         let (Self::SetPower(path, _)
         | Self::Connect(path)
         | Self::Disconnect(path)
-        | Self::Pair(path)) = self;
+        | Self::Forget { device: path, .. }) = self;
         path
     }
 }
@@ -124,16 +127,47 @@ pub(crate) fn perform(connection: &Connection, command: &Command) -> io::Result<
         }
         Command::Connect(device) => call(connection, SERVICE, device, DEVICE, "Connect", &()),
         Command::Disconnect(device) => call(connection, SERVICE, device, DEVICE, "Disconnect", &()),
-        // Without an agent, BlueZ pairs without a code, or the other device asks its user.
-        Command::Pair(device) => call(connection, SERVICE, device, DEVICE, "Pair", &())
-            .and_then(|()| set(connection, SERVICE, device, DEVICE, "Trusted", true))
-            .and_then(|()| call(connection, SERVICE, device, DEVICE, "Connect", &())),
+        Command::Forget { adapter, device } => call(
+            connection,
+            SERVICE,
+            adapter,
+            ADAPTER,
+            "RemoveDevice",
+            &(device,),
+        ),
     };
     result.map_err(|error| match command {
         Command::Connect(_) => io::Error::other("the device does not answer"),
-        Command::Pair(_) => io::Error::other(format!("could not pair the device: {error}")),
         _ => io::Error::other(error),
     })
+}
+
+/// Also connects the device, now and whenever it is there again. BlueZ asks the agent of the
+/// connection for codes.
+pub(crate) fn pair(connection: &Connection, device: &OwnedObjectPath) -> io::Result<()> {
+    call::<()>(connection, SERVICE, device, DEVICE, "Pair", &()).map_err(|error| {
+        let name = match &error {
+            zbus::Error::MethodError(name, ..) => name.as_str(),
+            _ => "",
+        };
+        match name.strip_prefix("org.bluez.Error.Authentication") {
+            Some("Timeout") => io::Error::other("the device was not paired in time"),
+            Some("Failed" | "Rejected" | "Canceled") => {
+                io::Error::other("the device refused, or the code was wrong")
+            }
+            _ => io::Error::other(format!("could not pair the device: {error}")),
+        }
+    })?;
+    set(connection, SERVICE, device, DEVICE, "Trusted", true)
+        .and_then(|()| call(connection, SERVICE, device, DEVICE, "Connect", &()))
+        .map_err(|error| io::Error::other(format!("paired, but could not connect: {error}")))
+}
+
+pub(crate) fn cancel_pairing(
+    connection: &Connection,
+    device: &OwnedObjectPath,
+) -> zbus::Result<()> {
+    call(connection, SERVICE, device, DEVICE, "CancelPairing", &())
 }
 
 #[cfg(test)]

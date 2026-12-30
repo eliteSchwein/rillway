@@ -1008,6 +1008,14 @@ impl Ui {
                 }
             }
         });
+        center.on_forget_row({
+            let events = events.clone();
+            move |row| {
+                if let Ok(row) = usize::try_from(row) {
+                    emit(&events, UiEvent::Center(CenterEvent::ForgetRow(row)));
+                }
+            }
+        });
         center.on_set_row_volume({
             let events = events.clone();
             move |row, share| {
@@ -1043,7 +1051,7 @@ impl Ui {
             move || emit(&events, UiEvent::Color(ColorEvent::Start))
         });
         center.on_join(on_click(CenterEvent::Join));
-        center.on_cancel_password(on_click(CenterEvent::CancelPassword));
+        center.on_cancel_prompt(on_click(CenterEvent::CancelPrompt));
         center.on_lock(on_click(CenterEvent::Power(PowerAction::Lock)));
         center.on_log_out(on_click(CenterEvent::Power(PowerAction::LogOut)));
         center.on_suspend(on_click(CenterEvent::Power(PowerAction::Suspend)));
@@ -3180,7 +3188,8 @@ impl Panel {
             }
         } else if self.overlay == Some(CONTROL_CENTER) && self.center.is_asking() {
             if event.keysym == Keysym::Escape {
-                self.center.handle(CenterEvent::CancelPassword);
+                let request = self.center.handle(CenterEvent::CancelPrompt);
+                self.request_center(request);
             } else if let Some(key) =
                 LauncherKey::read(event.keysym, event.utf8.as_deref(), self.is_ctrl_pressed)
             {
@@ -6547,6 +6556,30 @@ mod tests {
             clicked(width as f32 - 40.0, heading),
             center(CenterEvent::ClickRow(2))
         );
+
+        // The button at the end of a row does not click the row.
+        let (x, y) = (width as f32 - 53.0, 94.0 + 19.0);
+        assert_eq!(clicked(x, y), center(CenterEvent::ForgetRow(0)));
+        assert_eq!(clicked(200.0, y), center(CenterEvent::ClickRow(0)));
+        view.handle(CenterEvent::ForgetRow(0));
+        view.show(&ui.center);
+        assert_eq!(clicked(x, y), center(CenterEvent::ForgetRow(0)));
+
+        // Questions take the place of the list.
+        let compare = crate::pairing::Kind::Compare("123456".into());
+        view.update(center_ui::tests::asking(compare));
+        view.show(&ui.center);
+        render(window, width, height);
+        settle(window);
+        let y = 94.0 + 125.0;
+        assert_eq!(clicked(70.0, y), center(CenterEvent::CancelPrompt));
+        assert_eq!(clicked(width as f32 - 70.0, y), center(CenterEvent::Join));
+        let show = crate::pairing::Kind::Show("123456".into());
+        view.update(center_ui::tests::asking(show));
+        view.show(&ui.center);
+        render(window, width, height);
+        assert_eq!(clicked(width as f32 - 70.0, y), None);
+        view.update(center_ui::tests::state());
 
         // The menu moves everything below its button.
         view.handle(CenterEvent::ToggleMenu(CenterMenu::Output));

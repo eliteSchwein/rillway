@@ -110,6 +110,8 @@ pub(crate) enum Command {
         password: Option<Secret>,
     },
     Disconnect(Vec<OwnedObjectPath>),
+    /// Deletes saved settings, which also disconnects.
+    Forget(OwnedObjectPath),
 }
 
 impl Wireless {
@@ -119,6 +121,11 @@ impl Wireless {
 
     pub(crate) fn is_saved(&self) -> bool {
         self.profile.is_some()
+    }
+
+    /// Returns `None` if nothing is saved.
+    pub(crate) fn forget(&self) -> Option<Command> {
+        self.profile.clone().map(Command::Forget)
     }
 
     /// Connects or disconnects. Returns `None` if that is not possible from here.
@@ -477,6 +484,9 @@ pub(crate) fn perform(connection: &Connection, command: &Command) -> io::Result<
             )
             .map_err(io::Error::other)
         }),
+        Command::Forget(profile) => {
+            call(connection, SERVICE, profile, PROFILE, "Delete", &()).map_err(io::Error::other)
+        }
     }
 }
 
