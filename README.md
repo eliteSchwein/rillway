@@ -78,7 +78,7 @@ Click the status section or run `rillway control-center`:
 
 - Network, Bluetooth, audio output, microphone and VPN: the block with the symbol turns Wi-Fi or Bluetooth on or off, or mutes the sound. For VPNs, it disconnects all of them, or connects the one that was used last. The rest of the button opens a menu below it:
   - Network: the wired connection and Wi-Fi networks. Click one to connect or disconnect. New networks ask for their password, which NetworkManager saves if it was right. Networks that also need a user name have to be set up elsewhere
-  - Bluetooth: connect or disconnect paired devices. New devices have to be paired elsewhere, such as with `bluetoothctl`
+  - Bluetooth: connect or disconnect paired devices. While the menu is open, Rillway searches for new devices that are in pairing mode; click one to pair and connect it. Devices that need a code to be typed, such as some old keyboards, have to be paired elsewhere, such as with `bluetoothctl`
   - Output and microphone: choose the device to use. Every device has its own volume, also while it is not in use. Needs `pactl`
   - VPN: connect or disconnect the VPNs that are set up in NetworkManager
 - Night light: warm colors at 3500 K, needs a running `hyprsunset`

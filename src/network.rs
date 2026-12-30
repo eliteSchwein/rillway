@@ -9,6 +9,7 @@ use crate::bus::{Objects, Properties, call, get, objects, set};
 const SERVICE: &str = "org.freedesktop.NetworkManager";
 const MANAGER: &str = "/org/freedesktop/NetworkManager";
 const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
+const SCAN_NOT_ALLOWED: &str = "org.freedesktop.NetworkManager.Device.NotAllowed";
 const WIRED: &str = "org.freedesktop.NetworkManager.Device.Wired";
 const WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
 const ACCESS_POINT: &str = "org.freedesktop.NetworkManager.AccessPoint";
@@ -75,6 +76,8 @@ pub(crate) struct Network {
     /// Whether it is turned on. `None` without an adapter.
     pub(crate) wifi: Option<bool>,
     wifi_device: Option<OwnedObjectPath>,
+    /// When the last search for networks ended. Only good for comparing.
+    pub(crate) scanned: Option<i64>,
     pub(crate) wired: Vec<Wired>,
     /// The connected one first, then the saved ones, then by strength.
     pub(crate) wireless: Vec<Wireless>,
@@ -266,6 +269,7 @@ fn parse(objects: &Objects, profiles: &[Profile]) -> Network {
                     .unwrap_or(false),
             );
             network.wifi_device = Some(path.clone());
+            network.scanned = get(wireless, "LastScan");
             let current: Option<Vec<u8>> = get(wireless, "ActiveAccessPoint")
                 .and_then(|point| get(interface(&point, ACCESS_POINT)?, "Ssid"));
             let active: Option<OwnedObjectPath> = get(device, "ActiveConnection");
@@ -382,8 +386,7 @@ fn security(point: &Properties) -> Security {
 pub(crate) fn scan(connection: &Connection, network: &Network) {
     if let (Some(true), Some(device)) = (network.wifi, &network.wifi_device) {
         let options: HashMap<&str, Variant<'_>> = HashMap::new();
-        // Refused if it was done a moment ago, which does not matter.
-        let _: zbus::Result<()> = call(
+        let result: zbus::Result<()> = call(
             connection,
             SERVICE,
             device,
@@ -391,6 +394,12 @@ pub(crate) fn scan(connection: &Connection, network: &Network) {
             "RequestScan",
             &(options,),
         );
+        match result {
+            Ok(()) => {}
+            // It was done a moment ago, which does not matter.
+            Err(zbus::Error::MethodError(name, ..)) if name.as_str() == SCAN_NOT_ALLOWED => {}
+            Err(error) => eprintln!("rillway: could not look for networks: {error}"),
+        }
     }
 }
 

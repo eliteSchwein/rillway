@@ -93,10 +93,14 @@ impl CenterView {
     pub(crate) fn handle(&mut self, event: Event) -> Option<Request> {
         match event {
             Event::ToggleMenu(menu) => {
+                let shows_devices =
+                    |view: &Self| view.is_menu_open && view.menu == CenterMenu::Bluetooth;
+                let did_show = shows_devices(self);
                 self.is_menu_open = !(self.is_menu_open && self.menu == menu);
                 self.menu = menu;
                 self.password = None;
-                None
+                let shows = shows_devices(self);
+                (shows != did_show).then_some(Request::Discover(shows))
             }
             Event::ClickRow(row) => match self.targets.get(row)?.clone() {
                 Target::Nothing => None,
@@ -303,7 +307,7 @@ fn heading(name: &str) -> (CenterRow, Target) {
 
 fn rows(state: &State, menu: CenterMenu) -> Vec<(CenterRow, Target)> {
     match menu {
-        CenterMenu::Network => network_rows(state.network.as_ref()),
+        CenterMenu::Network => network_rows(state),
         CenterMenu::Bluetooth => bluetooth_rows(state),
         CenterMenu::Vpn => vpn_rows(state.network.as_ref()),
         CenterMenu::Output => audio_rows(Direction::Output, RowKind::Output, &state.outputs),
@@ -357,8 +361,8 @@ fn link_detail(link: Link) -> &'static str {
     }
 }
 
-fn network_rows(network: Option<&Network>) -> Vec<(CenterRow, Target)> {
-    let Some(network) = network else {
+fn network_rows(state: &State) -> Vec<(CenterRow, Target)> {
+    let Some(network) = &state.network else {
         return Vec::new();
     };
     let mut rows = Vec::new();
@@ -387,11 +391,13 @@ fn network_rows(network: Option<&Network>) -> Vec<(CenterRow, Target)> {
         rows.push((row, Target::Nothing));
     }
     if network.wifi == Some(true) {
-        rows.push(heading(if network.wireless.is_empty() {
-            "WI-FI, SEARCHING"
-        } else {
-            "WI-FI"
-        }));
+        rows.push(heading(
+            if state.is_scanning || network.wireless.is_empty() {
+                "WI-FI, SEARCHING"
+            } else {
+                "WI-FI"
+            },
+        ));
     }
     for wireless in &network.wireless {
         let target = if wireless.link == Link::Off && wireless.needs_password() {
@@ -483,6 +489,31 @@ fn bluetooth_rows(state: &State) -> Vec<(CenterRow, Target)> {
         };
         rows.push((row, target));
     }
+    if state.is_discovering || !bluetooth.nearby.is_empty() {
+        rows.push(heading(if state.is_discovering {
+            "NEARBY, SEARCHING"
+        } else {
+            "NEARBY"
+        }));
+    }
+    for device in &bluetooth.nearby {
+        let is_busy = state.busy.contains(&device.path);
+        let row = CenterRow {
+            kind: RowKind::Bluetooth,
+            name: device.name.as_str().into(),
+            detail: if is_busy { "PAIRING" } else { "NOT PAIRED" }.into(),
+            busy: is_busy,
+            clickable: !is_busy,
+            ..CenterRow::default()
+        };
+        let target = if is_busy {
+            Target::Nothing
+        } else {
+            let command = bluetooth::Command::Pair(device.path.clone());
+            Target::Request(Request::Bluetooth(command))
+        };
+        rows.push((row, target));
+    }
     rows
 }
 
@@ -531,6 +562,7 @@ pub(crate) mod tests {
                     bluetooth::tests::device("Pad", true),
                     bluetooth::tests::device("Mouse", false),
                 ],
+                nearby: Vec::new(),
             }),
             night: Some(false),
             ..State::default()
@@ -599,6 +631,49 @@ pub(crate) mod tests {
             bluetooth.handle(Event::ClickRow(1)),
             Some(Request::Bluetooth(bluetooth::Command::Connect(_)))
         ));
+    }
+
+    #[test]
+    fn devices_are_only_searched_while_their_menu_is_open() {
+        let mut view = CenterView::default();
+        let mut toggle = |menu| view.handle(Event::ToggleMenu(menu));
+        assert_eq!(toggle(CenterMenu::Network), None);
+        assert_eq!(toggle(CenterMenu::Bluetooth), Some(Request::Discover(true)));
+        assert_eq!(toggle(CenterMenu::Output), Some(Request::Discover(false)));
+        toggle(CenterMenu::Bluetooth);
+        assert_eq!(
+            toggle(CenterMenu::Bluetooth),
+            Some(Request::Discover(false))
+        );
+    }
+
+    #[test]
+    fn searches_are_shown_and_found_devices_can_be_paired() {
+        let mut state = state();
+        let names = |state: &State, menu| -> Vec<String> {
+            let rows = rows(state, menu).into_iter();
+            rows.map(|(row, _)| row.name.to_string()).collect()
+        };
+        assert_eq!(names(&state, CenterMenu::Network)[0], "WI-FI");
+        assert_eq!(names(&state, CenterMenu::Bluetooth), ["Pad", "Mouse"]);
+        state.is_scanning = true;
+        state.is_discovering = true;
+        let watch = bluetooth::tests::device("Watch", false);
+        if let Some(bluetooth) = &mut state.bluetooth {
+            bluetooth.nearby.push(watch.clone());
+        }
+        assert_eq!(names(&state, CenterMenu::Network)[0], "WI-FI, SEARCHING");
+        assert_eq!(
+            names(&state, CenterMenu::Bluetooth),
+            ["Pad", "Mouse", "NEARBY, SEARCHING", "Watch"]
+        );
+        let command = bluetooth::Command::Pair(watch.path.clone());
+        let pair = Target::Request(Request::Bluetooth(command));
+        assert_eq!(rows(&state, CenterMenu::Bluetooth)[3].1, pair);
+        // Not twice.
+        state.busy.push(watch.path);
+        let (row, target) = rows(&state, CenterMenu::Bluetooth).remove(3);
+        assert_eq!((row.detail.as_str(), target), ("PAIRING", Target::Nothing));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Reads and changes the paired devices of BlueZ.
+//! Reads and changes the devices of BlueZ, and searches for new ones.
 
 use std::io;
 
@@ -15,8 +15,10 @@ const BATTERY: &str = "org.bluez.Battery1";
 pub(crate) struct Bluetooth {
     pub(crate) is_on: bool,
     pub(crate) adapter: OwnedObjectPath,
-    /// The connected ones first.
+    /// The paired ones, of which the connected ones come first.
     pub(crate) devices: Vec<Device>,
+    /// Those that a search has found and that are not paired.
+    pub(crate) nearby: Vec<Device>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,11 +35,16 @@ pub(crate) enum Command {
     SetPower(OwnedObjectPath, bool),
     Connect(OwnedObjectPath),
     Disconnect(OwnedObjectPath),
+    /// Also connects it, now and whenever it is there again.
+    Pair(OwnedObjectPath),
 }
 
 impl Command {
     pub(crate) fn object(&self) -> &OwnedObjectPath {
-        let (Self::SetPower(path, _) | Self::Connect(path) | Self::Disconnect(path)) = self;
+        let (Self::SetPower(path, _)
+        | Self::Connect(path)
+        | Self::Disconnect(path)
+        | Self::Pair(path)) = self;
         path
     }
 }
@@ -52,30 +59,59 @@ fn parse(objects: &Objects) -> Option<Bluetooth> {
         .iter()
         .filter_map(|(path, interfaces)| Some((path, interfaces.get(ADAPTER)?)))
         .min_by_key(|(path, _)| path.as_str())?;
-    let mut devices: Vec<Device> = objects
-        .iter()
-        .filter_map(|(path, interfaces)| {
-            let device = interfaces.get(DEVICE)?;
-            // BlueZ also remembers devices that were only seen.
-            let is_paired = get(device, "Paired").unwrap_or(false);
-            (is_paired && get::<OwnedObjectPath>(device, "Adapter").as_ref() == Some(adapter))
-                .then_some(())?;
-            Some(Device {
-                path: path.clone(),
-                name: get(device, "Alias")?,
-                is_connected: get(device, "Connected").unwrap_or(false),
-                battery: interfaces
-                    .get(BATTERY)
-                    .and_then(|battery| get(battery, "Percentage")),
-            })
-        })
-        .collect();
+    let mut devices = Vec::new();
+    let mut nearby = Vec::new();
+    for (path, interfaces) in objects {
+        let Some(device) = interfaces.get(DEVICE) else {
+            continue;
+        };
+        let Some(name) = get(device, "Alias") else {
+            continue;
+        };
+        if get::<OwnedObjectPath>(device, "Adapter").as_ref() != Some(adapter) {
+            continue;
+        }
+        let list = if get(device, "Paired").unwrap_or(false) {
+            &mut devices
+        // BlueZ also remembers devices that are gone, which have no signal. Those without a
+        // name are mostly beacons, and nobody could tell them apart.
+        } else if device.contains_key("RSSI") && device.contains_key("Name") {
+            &mut nearby
+        } else {
+            continue;
+        };
+        list.push(Device {
+            path: path.clone(),
+            name,
+            is_connected: get(device, "Connected").unwrap_or(false),
+            battery: interfaces
+                .get(BATTERY)
+                .and_then(|battery| get(battery, "Percentage")),
+        });
+    }
     devices.sort_by_cached_key(|device| (!device.is_connected, device.name.to_lowercase()));
+    // Not by signal, which would keep moving them.
+    nearby.sort_by_cached_key(|device| (device.name.to_lowercase(), device.path.to_string()));
     Some(Bluetooth {
         is_on: get(properties, "Powered").unwrap_or(false),
         adapter: adapter.clone(),
         devices,
+        nearby,
     })
+}
+
+/// Starts or ends the search for devices. BlueZ also ends it with the connection.
+pub(crate) fn discover(
+    connection: &Connection,
+    adapter: &OwnedObjectPath,
+    on: bool,
+) -> zbus::Result<()> {
+    let method = if on {
+        "StartDiscovery"
+    } else {
+        "StopDiscovery"
+    };
+    call(connection, SERVICE, adapter, ADAPTER, method, &())
 }
 
 /// Connecting takes several seconds if the device is out of reach.
@@ -86,9 +122,14 @@ pub(crate) fn perform(connection: &Connection, command: &Command) -> io::Result<
         }
         Command::Connect(device) => call(connection, SERVICE, device, DEVICE, "Connect", &()),
         Command::Disconnect(device) => call(connection, SERVICE, device, DEVICE, "Disconnect", &()),
+        // Without an agent, BlueZ pairs without a code, or the other device asks its user.
+        Command::Pair(device) => call(connection, SERVICE, device, DEVICE, "Pair", &())
+            .and_then(|()| set(connection, SERVICE, device, DEVICE, "Trusted", true))
+            .and_then(|()| call(connection, SERVICE, device, DEVICE, "Connect", &())),
     };
     result.map_err(|error| match command {
         Command::Connect(_) => io::Error::other("the device does not answer"),
+        Command::Pair(_) => io::Error::other(format!("could not pair the device: {error}")),
         _ => io::Error::other(error),
     })
 }
@@ -111,7 +152,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_paired_devices_are_listed() -> Result<(), Box<dyn std::error::Error>> {
+    fn paired_and_nearby_devices_are_told_apart() -> Result<(), Box<dyn std::error::Error>> {
         let adapter = OwnedObjectPath::try_from("/hci0")?;
         let mut objects = Objects::new();
         let mut add = |path: &str, interface: &str, values: Vec<(&str, Variant<'static>)>| {
@@ -140,6 +181,19 @@ pub(crate) mod tests {
             ];
             add(path, DEVICE, values)?;
         }
+        for (path, name, has_signal) in [
+            ("/d", Some("Watch"), true),
+            ("/e", Some("Gone"), false),
+            ("/f", None, true),
+        ] {
+            let mut values = vec![
+                ("Adapter", adapter.clone().into_inner().into()),
+                ("Alias", name.unwrap_or("00-11").into()),
+            ];
+            values.extend(name.map(|name| ("Name", name.into())));
+            values.extend(has_signal.then(|| ("RSSI", (-60_i16).into())));
+            add(path, DEVICE, values)?;
+        }
         add("/c", BATTERY, vec![("Percentage", 60_u8.into())])?;
 
         let bluetooth = parse(&objects).ok_or("no adapter")?;
@@ -150,6 +204,8 @@ pub(crate) mod tests {
             .map(|device| (device.name.as_str(), device.is_connected, device.battery))
             .collect();
         assert_eq!(devices, [("Pad", true, Some(60)), ("Mouse", false, None)]);
+        let nearby = bluetooth.nearby.iter().map(|device| device.name.as_str());
+        assert_eq!(nearby.collect::<Vec<_>>(), ["Watch"]);
         Ok(())
     }
 }

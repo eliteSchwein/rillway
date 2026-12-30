@@ -22,6 +22,10 @@ use crate::{
 /// Only while the control center is open.
 const INTERVAL: Duration = Duration::from_millis(500);
 const SCAN_INTERVAL: Duration = Duration::from_secs(15);
+/// Usually takes about five seconds. Does not claim forever that it is still going on.
+const SCAN_TIME: Duration = Duration::from_secs(12);
+/// Until the next attempt if BlueZ refused to search.
+const DISCOVERY_RETRY: Duration = Duration::from_secs(5);
 const CALL_TIMEOUT: Duration = Duration::from_secs(2);
 /// For devices that have to be woken up first.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(40);
@@ -55,7 +59,11 @@ pub(crate) struct State {
     pub(crate) bluetooth: Option<Bluetooth>,
     /// Whether the night light is on. `None` without `hyprsunset`.
     pub(crate) night: Option<bool>,
-    /// Bluetooth devices that are connecting or disconnecting.
+    /// Whether a search for networks is going on.
+    pub(crate) is_scanning: bool,
+    /// The same for Bluetooth devices.
+    pub(crate) is_discovering: bool,
+    /// Bluetooth devices that are pairing, connecting or disconnecting.
     pub(crate) busy: Vec<OwnedObjectPath>,
     /// What went wrong last.
     pub(crate) problem: Option<String>,
@@ -74,6 +82,9 @@ pub(crate) enum PowerAction {
 pub(crate) enum Request {
     /// Whether the control center is open.
     Watch(bool),
+    /// Whether to search for Bluetooth devices. This can disturb the sound of headphones, so
+    /// it is only on while somebody looks at them.
+    Discover(bool),
     /// All of these contain the id of the device. The volume is in percent.
     SetVolume(Direction, String, i32),
     ToggleMute(Direction, String),
@@ -120,6 +131,8 @@ pub(crate) fn start(
     let service = Service {
         connection: None,
         own_requests: sender.clone(),
+        wants_discovery: false,
+        discovery_failed: None,
         state: State::default(),
     };
     thread::Builder::new()
@@ -132,13 +145,17 @@ struct Service {
     /// To the system bus.
     connection: Option<Connection>,
     own_requests: Sender<Request>,
+    wants_discovery: bool,
+    /// When BlueZ last refused to search.
+    discovery_failed: Option<Instant>,
     state: State,
 }
 
 impl Service {
     fn run(mut self, requests: &Receiver<Request>, mut publish: impl FnMut(State) -> bool) {
         let mut is_watched = false;
-        let mut scanned: Option<Instant> = None;
+        // When the last scan was requested, and when the one before it had ended.
+        let mut scanned: Option<(Instant, Option<i64>)> = None;
         loop {
             let request = if is_watched {
                 requests.recv_timeout(INTERVAL)
@@ -155,20 +172,29 @@ impl Service {
                 if let Request::Watch(is_open) = request {
                     is_watched = is_open;
                     self.state.problem = None;
+                    self.wants_discovery &= is_open;
                 } else {
                     self.handle(request);
                 }
             }
             if !is_watched {
+                self.discover();
                 continue;
             }
             self.read();
-            if scanned.is_none_or(|time| time.elapsed() >= SCAN_INTERVAL)
+            self.discover();
+            if scanned.is_none_or(|(time, _)| time.elapsed() >= SCAN_INTERVAL)
                 && let (Some(connection), Some(network)) = (&self.connection, &self.state.network)
             {
                 network::scan(connection, network);
-                scanned = Some(Instant::now());
+                scanned = Some((Instant::now(), network.scanned));
             }
+            self.state.is_scanning = self.state.network.as_ref().is_some_and(|network| {
+                network.wifi == Some(true)
+                    && scanned.is_some_and(|(time, previous)| {
+                        time.elapsed() < SCAN_TIME && network.scanned == previous
+                    })
+            });
             if !publish(self.state.clone()) {
                 return;
             }
@@ -188,12 +214,41 @@ impl Service {
         self.state.night = is_night();
     }
 
+    /// Starts or ends the search for Bluetooth devices, if that is necessary.
+    fn discover(&mut self) {
+        let (Some(connection), Some(bluetooth)) = (&self.connection, &self.state.bluetooth) else {
+            self.state.is_discovering = false;
+            return;
+        };
+        let is_wanted = self.wants_discovery && bluetooth.is_on;
+        let has_failed = self
+            .discovery_failed
+            .is_some_and(|time| time.elapsed() < DISCOVERY_RETRY);
+        if is_wanted == self.state.is_discovering || is_wanted && has_failed {
+            return;
+        }
+        let result = bluetooth::discover(connection, &bluetooth.adapter, is_wanted);
+        self.state.is_discovering = is_wanted && result.is_ok();
+        self.discovery_failed = None;
+        // Ending it fails if turning Bluetooth off already did that.
+        if let Err(error) = result
+            && is_wanted
+        {
+            eprintln!("rillway: could not search for Bluetooth devices: {error}");
+            self.discovery_failed = Some(Instant::now());
+        }
+    }
+
     fn handle(&mut self, request: Request) {
         if !matches!(request, Request::Finished(..)) {
             self.state.problem = None;
         }
         let result = match request {
             Request::Watch(_) => Ok(()),
+            Request::Discover(is_wanted) => {
+                self.wants_discovery = is_wanted;
+                Ok(())
+            }
             Request::SetVolume(direction, id, percent) => self.set_volume(direction, &id, percent),
             Request::ToggleMute(direction, id) => {
                 pactl(&[&format!("set-{}-mute", kind(direction)), &id, "toggle"])
