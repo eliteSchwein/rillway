@@ -23,9 +23,10 @@ Usage: rillway [command]
 Without a command, Rillway starts the bar. The commands control the running one:
 
   launcher | notifications | radio | calendar | system | control-center | desktops
-  | activity | clipboard | wallpapers | games | tray | settings
+  | activity | clipboard | emojis | wallpapers | games | tray | settings
                       [toggle | open | close]   a window on the focused monitor;
-                                              launcher and games open next to the pointer
+                                              launcher, emojis and games open next to the
+                                              pointer
   close               close whichever window is open
   dnd                 [toggle | on | off | status]
   bars                [toggle | on | off | status]   on all monitors
@@ -61,6 +62,7 @@ pub(crate) enum Window {
     Desktops,
     Activity,
     Clipboard,
+    Emojis,
     Wallpapers,
     Games,
     Tray,
@@ -161,6 +163,7 @@ pub(crate) fn parse(arguments: &[String]) -> Result<Command, String> {
         ["desktops", change @ ..] => window(Window::Desktops, change)?,
         ["activity", change @ ..] => window(Window::Activity, change)?,
         ["clipboard", change @ ..] => window(Window::Clipboard, change)?,
+        ["emojis", change @ ..] => window(Window::Emojis, change)?,
         ["wallpapers", change @ ..] => window(Window::Wallpapers, change)?,
         ["games", change @ ..] => window(Window::Games, change)?,
         ["tray", change @ ..] => window(Window::Tray, change)?,
@@ -343,6 +346,7 @@ mod tests {
         let window = |window, change| Ok(Command::Panel(PanelCommand::Window(window, change)));
         assert_eq!(read("launcher"), window(Window::Launcher, Change::Toggle));
         assert_eq!(read("games"), window(Window::Games, Change::Toggle));
+        assert_eq!(read("emojis"), window(Window::Emojis, Change::Toggle));
         assert_eq!(read("radio open"), window(Window::Radio, Change::On));
         assert_eq!(
             read("desktops close"),

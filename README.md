@@ -233,6 +233,17 @@ Games start through their store, so it opens first if it is not running. Games f
 
 The history is only kept in memory, so it is empty after a restart. Passwords are left out if the password manager marks them, as KeePassXC does. Texts over 1 MiB and images over 32 MiB are left out, too. This needs a compositor with `ext-data-control-v1`.
 
+## Emojis
+
+`rillway emojis` opens a window next to the pointer to search emojis by name or keyword. Under other compositors than Hyprland, it opens below the bar.
+
+- Enter or a click: copy the emoji and paste it into the focused window. Pasting needs `wtype`; without it, the emoji is only copied. It presses Ctrl+V, or Ctrl+Shift+V in known terminals
+- Ctrl+Enter or a right click: collect several emojis. The next Enter or click pastes all of them together
+- Tab and Shift+Tab: switch between the categories. The first one has the last 60 emojis that were used
+- The dots next to the search choose the skin tone
+
+The recent emojis and the skin tone are kept in `~/.local/state/rillway/emojis.json`. The pictures come from the emoji font of the system, such as `noto-fonts-emoji`. Names and keywords are in English. They come from Unicode and have their own license, see `emojis/LICENSE`; `scripts/make-emojis.py` creates the list.
+
 ## Screen sharing
 
 Rillway can ask what a program may record, instead of the picker of `xdg-desktop-portal-hyprland`. Set this in `~/.config/hypr/xdph.conf`, and restart the portal with `systemctl --user restart xdg-desktop-portal-hyprland`:
@@ -259,7 +270,7 @@ Without a running bar, the picker of the portal opens instead.
 
 | Command | Effect |
 |---|---|
-| `launcher`, `notifications`, `radio`, `calendar`, `system`, `control-center`, `desktops`, `activity`, `clipboard`, `wallpapers`, `games`, `tray`, `settings` | toggle the window on the focused monitor, or the launcher and the games next to the pointer; `open` or `close` can follow |
+| `launcher`, `notifications`, `radio`, `calendar`, `system`, `control-center`, `desktops`, `activity`, `clipboard`, `emojis`, `wallpapers`, `games`, `tray`, `settings` | toggle the window on the focused monitor, or the launcher, the emojis and the games next to the pointer; `open` or `close` can follow |
 | `close` | close whichever window is open |
 | `dnd [toggle\|on\|off\|status]` | "do not disturb"; prints the new state |
 | `bars [toggle\|on\|off\|status]` | the bars of all monitors; prints the new state |

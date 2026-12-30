@@ -19,6 +19,7 @@ mod controls;
 mod dashboard;
 mod displays;
 mod displays_ui;
+mod emojis;
 mod file_dialog;
 mod fingerprint;
 mod focus;

@@ -467,6 +467,14 @@ fn query<T: DeserializeOwned>(directory: &Path, subject: &str) -> io::Result<T> 
     )?)?)
 }
 
+/// The class of the window with the keyboard. Windows of the shell do not count.
+pub(crate) fn focused_class() -> Option<String> {
+    match query(&socket_directory()?, "activewindow").ok()? {
+        ActiveWindow::Focused(window) => Some(window.class),
+        ActiveWindow::None {} => None,
+    }
+}
+
 /// Asks once for something in JSON.
 pub(crate) fn ask<T: DeserializeOwned>(subject: &str) -> io::Result<T> {
     query(&running()?, subject)

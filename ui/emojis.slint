@@ -1,0 +1,264 @@
+import { BarText, ClickArea, Theme } from "common.slint";
+import { Search } from "controls.slint";
+import { PopupFrame, Unfold } from "popup.slint";
+
+export struct EmojiTile {
+    emoji: string,
+    name: string,
+    selected: bool,
+}
+
+component Tile inherits Rectangle {
+    in property <EmojiTile> tile;
+    callback picked;
+    callback added;
+    // Receives the position of the pointer.
+    callback pointed(length, length);
+
+    width: 44px;
+    height: 44px;
+
+    Rectangle {
+        width: 40px;
+        height: 40px;
+        background: root.tile.selected ? Theme.red.with-alpha(35%) : transparent;
+        border-width: 1px;
+        border-color: root.tile.selected ? Theme.red : transparent;
+    }
+
+    BarText {
+        width: 100%;
+        height: 100%;
+        horizontal-alignment: center;
+        text: root.tile.emoji;
+        color: Theme.text;
+        font-size: 25px;
+    }
+
+    ClickArea {
+        accessible-label: root.tile.name;
+        clicked => { root.picked(); }
+        pressed-with(button) => {
+            if button == PointerEventButton.right {
+                root.added();
+            }
+        }
+        moved-over => { root.pointed(root.x + self.mouse-x, root.y + self.mouse-y); }
+    }
+}
+
+// Searches emojis. The panel handles the keyboard.
+export component EmojiPicker inherits Window {
+    // Cuts the corner on the right, for the left side of the screen.
+    in property <bool> mirrored: true;
+    // Only the visible ones.
+    in property <[EmojiTile]> tiles;
+    // The names of the categories, and an emoji for each.
+    in property <[string]> categories;
+    in property <[string]> symbols;
+    // -1 while searching, which finds those of all categories.
+    in property <int> category;
+    // 0 for none, or from light to dark.
+    in property <int> tone;
+    in property <string> query;
+    in property <string> name;
+    // What was collected to be pasted together.
+    in property <string> collected;
+    in property <int> first-row;
+    in property <int> visible-rows;
+    in property <int> all-rows;
+    in property <float> reveal: 1;
+    // Receive the position among the visible ones.
+    callback picked(int);
+    callback added(int);
+    callback pointed(int);
+    callback scrolled(int);
+    callback select-category(int);
+    callback select-tone(int);
+
+    // Where the pointer was seen last, once it was seen.
+    private property <bool> pointer-known;
+    private property <length> pointer-x;
+    private property <length> pointer-y;
+    private property <[color]> tones: [#ffcc33, #f7dece, #f3d2a2, #d5ab88, #af7e57, #7c533e];
+    private property <[string]> tone-names: ["No skin tone", "Light skin tone", "Medium-light skin tone", "Medium skin tone", "Medium-dark skin tone", "Dark skin tone"];
+
+    title: "Rillway emojis";
+    background: transparent;
+
+    changed reveal => {
+        if root.reveal < 1 {
+            root.pointer-known = false;
+        }
+    }
+
+    Unfold {
+        width: 100%;
+        height: 100%;
+        reveal: root.reveal;
+
+        PopupFrame {
+            width: 100%;
+            height: 100%;
+            cut: 16px;
+            mirrored: root.mirrored;
+            popup-title: "EMOJIS";
+
+            Search {
+                x: 16px;
+                y: 42px;
+                width: root.width - 32px - 6 * 24px - 8px;
+                text: root.query;
+            }
+
+            for tint[i] in root.tones: ClickArea {
+                x: root.width - 16px - (6 - i) * 24px;
+                y: 46px;
+                width: 24px;
+                height: 24px;
+                accessible-label: root.tone-names[i];
+                accessible-checkable: true;
+                accessible-checked: i == root.tone;
+                clicked => { root.select-tone(i); }
+
+                Rectangle {
+                    width: 20px;
+                    height: 20px;
+                    border-radius: 10px;
+                    border-width: i == root.tone ? 2px : 0px;
+                    border-color: Theme.cyan;
+
+                    Rectangle {
+                        width: 12px;
+                        height: 12px;
+                        border-radius: 6px;
+                        background: tint;
+                    }
+                }
+            }
+
+            for symbol[i] in root.symbols: button := ClickArea {
+                x: 16px + i * self.width;
+                y: 82px;
+                width: (root.width - 32px) / max(1, root.symbols.length);
+                height: 36px;
+                accessible-role: tab;
+                accessible-label: root.categories[i];
+                accessible-item-selected: i == root.category;
+                clicked => { root.select-category(i); }
+
+                BarText {
+                    width: 100%;
+                    height: 32px;
+                    horizontal-alignment: center;
+                    text: symbol;
+                    font-size: 18px;
+                    opacity: i == root.category || button.has-hover ? 1 : 0.6;
+                    animate opacity { duration: Theme.hover-time; }
+                }
+
+                Rectangle {
+                    y: 33px;
+                    width: parent.width - 4px;
+                    height: 2px;
+                    background: i == root.category ? Theme.cyan : Theme.outline;
+                }
+            }
+
+            grid := TouchArea {
+                // Touchpads send many small steps, so collect them into whole rows.
+                private property <length> scrolled;
+
+                x: 16px;
+                y: 126px;
+                width: root.width - 32px;
+                height: root.visible-rows * 44px;
+                scroll-event(event) => {
+                    self.scrolled += event.delta-y;
+                    if abs(self.scrolled / 1px) >= 10 {
+                        root.scrolled(self.scrolled > 0px ? -1 : 1);
+                        self.scrolled = 0px;
+                    }
+                    return EventResult.accept;
+                }
+
+                for tile[i] in root.tiles: Tile {
+                    x: mod(i, 10) * 44px;
+                    y: floor(i / 10) * 44px;
+                    tile: tile;
+                    picked => { root.picked(i); }
+                    added => { root.added(i); }
+                    pointed(x, y) => {
+                        // A pointer that rests where the window opens must not change what
+                        // Enter picks.
+                        if root.pointer-known && !tile.selected && (x != root.pointer-x || y != root.pointer-y) {
+                            root.pointed(i);
+                        }
+                        root.pointer-known = true;
+                        root.pointer-x = x;
+                        root.pointer-y = y;
+                    }
+                }
+
+                if root.tiles.length == 0: BarText {
+                    y: 60px;
+                    width: 100%;
+                    horizontal-alignment: center;
+                    text: root.query != "" ? "NO SIGNAL" : "NOTHING USED YET";
+                    color: Theme.text-muted;
+                    font-size: 18px;
+                    letter-spacing: 4px;
+                }
+            }
+
+            // Shows the position while there is more than fits.
+            if root.all-rows > root.visible-rows: Rectangle {
+                x: root.width - 9px;
+                y: grid.y + grid.height * root.first-row / root.all-rows;
+                width: 3px;
+                height: grid.height * root.visible-rows / root.all-rows;
+                background: Theme.red;
+            }
+
+            BarText {
+                x: 20px;
+                y: root.height - 52px;
+                width: root.width - 40px - collected.width - (root.collected != "" ? 12px : 0px);
+                height: 22px;
+                overflow: elide;
+                text: root.name;
+                color: Theme.text;
+                font-size: 15px;
+            }
+
+            collected := Rectangle {
+                x: root.width - self.width - 20px;
+                y: root.height - 52px;
+                width: min(all.preferred-width, 200px);
+                height: 22px;
+                clip: true;
+
+                all := BarText {
+                    // Keeps the end visible.
+                    x: parent.width - self.width;
+                    width: self.preferred-width;
+                    height: 100%;
+                    text: root.collected;
+                    color: Theme.text;
+                    font-size: 16px;
+                }
+            }
+
+            BarText {
+                // Kept clear of the cut corner.
+                x: 20px;
+                y: root.height - 28px;
+                height: 20px;
+                text: "ENTER  PASTE     CTRL+ENTER  COLLECT     TAB  CATEGORY";
+                color: Theme.text-muted.with-alpha(60%);
+                font-size: 12px;
+                letter-spacing: 1px;
+            }
+        }
+    }
+}

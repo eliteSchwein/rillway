@@ -79,7 +79,7 @@ use wayland_client::{
 
 use crate::{
     ActivityWindow, AppLauncher, CalendarWindow, ColorPickerWindow, ControlCenter, Cursor,
-    DashboardWindow, DesktopOverview, DesktopPreview, GameCenter, KdeConnectWindow,
+    DashboardWindow, DesktopOverview, DesktopPreview, EmojiPicker, GameCenter, KdeConnectWindow,
     NotificationCenter, RadioWindow, RegionWindow, SettingsWindow, ShareWindow, SystemState,
     SystemWindow, Theme, ToastWindow, TopBar, TrayMenu, TrayWindow, WallpaperPicker, activity,
     activity_ui::{self, ActivityView},
@@ -102,7 +102,9 @@ use crate::{
     config::{self, Colors, Config, Element, Settings},
     controls, dashboard,
     displays::{self, DisplayEditor, DisplayEvent},
-    displays_ui, file_dialog,
+    displays_ui,
+    emojis::{self, EmojiEvent, EmojiKey, Emojis},
+    file_dialog,
     focus::FocusView,
     fonts::{self, Fonts},
     games::{self, Game},
@@ -150,6 +152,7 @@ const RADIO: &str = "RADIO";
 const WALLPAPERS: &str = "WALLPAPERS";
 const GAMES: &str = "GAMES";
 const CLIPBOARD: &str = "CLIPBOARD";
+const EMOJIS: &str = "EMOJIS";
 const SHARE: &str = "SHARE";
 const TRAY: &str = "TRAY";
 const SETTINGS: &str = "SETTINGS";
@@ -218,6 +221,7 @@ enum UiEvent {
     Game(GameEvent),
     Share(ShareEvent),
     Clipboard(ClipboardEvent),
+    Emoji(EmojiEvent),
     Settings(SettingsEvent),
     MoveSettings,
     PlayLockSounds,
@@ -445,6 +449,8 @@ struct Ui {
     toasts_window: UiWindow,
     picker: WallpaperPicker,
     picker_window: UiWindow,
+    emojis: EmojiPicker,
+    emojis_window: UiWindow,
     games: GameCenter,
     games_window: UiWindow,
     share: ShareWindow,
@@ -490,6 +496,8 @@ impl Ui {
         let toasts_window = UiWindow::new(&toasts, &windows)?;
         let picker = WallpaperPicker::new()?;
         let picker_window = UiWindow::new(&picker, &windows)?;
+        let emojis = EmojiPicker::new()?;
+        let emojis_window = UiWindow::new(&emojis, &windows)?;
         let games = GameCenter::new()?;
         let games_window = UiWindow::new(&games, &windows)?;
         let share = ShareWindow::new()?;
@@ -528,6 +536,8 @@ impl Ui {
             toasts_window,
             picker,
             picker_window,
+            emojis,
+            emojis_window,
             games,
             games_window,
             share,
@@ -554,6 +564,7 @@ impl Ui {
         look.apply(&self.system.global::<Theme>());
         look.apply(&self.toasts.global::<Theme>());
         look.apply(&self.picker.global::<Theme>());
+        look.apply(&self.emojis.global::<Theme>());
         look.apply(&self.games.global::<Theme>());
         look.apply(&self.share.global::<Theme>());
         look.apply(&self.settings.global::<Theme>());
@@ -641,6 +652,10 @@ impl Ui {
         });
         self.connect_center(events);
         self.connect_picker(events);
+        emojis::connect(&self.emojis, {
+            let events = events.clone();
+            move |event| emit(&events, UiEvent::Emoji(event))
+        });
         games_ui::connect(&self.games, {
             let events = events.clone();
             move |event| emit(&events, UiEvent::Game(event))
@@ -1198,6 +1213,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         look: default_look.clone(),
         default_look,
         picker: Picker::default(),
+        emojis: Emojis::load(),
         games: GameLibrary::default(),
         game_requests,
         banner_requests,
@@ -2075,6 +2091,7 @@ struct Panel {
     look: Look,
     default_look: Look,
     picker: Picker,
+    emojis: Emojis,
     games: GameLibrary,
     game_requests: Sender<(u32, u32)>,
     banner_requests: Sender<games::Banner>,
@@ -2486,6 +2503,7 @@ impl Panel {
         self.ui.kde_connect.set_reveal(visible);
         self.ui.system.set_reveal(visible);
         self.ui.picker.set_reveal(visible);
+        self.ui.emojis.set_reveal(visible);
         self.ui.games.set_reveal(visible);
         self.ui.share.set_reveal(visible);
     }
@@ -2584,6 +2602,10 @@ impl Panel {
                     let content = self.copied.handle(event);
                     self.copy(content);
                 }
+                UiEvent::Emoji(event) => {
+                    let text = self.emojis.handle(event);
+                    self.paste_emojis(text);
+                }
                 UiEvent::Settings(event) => self.handle_settings(event),
                 UiEvent::Display(event) => self.change_displays(event),
                 UiEvent::MoveSettings => self.move_settings(),
@@ -2659,6 +2681,7 @@ impl Panel {
             WALLPAPERS => self.open_picker(bar),
             GAMES => self.open_games(bar),
             CLIPBOARD => self.open_clipboard(bar),
+            EMOJIS => self.open_emojis(bar, None),
             SETTINGS => self.open_settings(),
             _ => {}
         }
@@ -2693,6 +2716,7 @@ impl Panel {
                     ipc::Window::Wallpapers => WALLPAPERS,
                     ipc::Window::Games => GAMES,
                     ipc::Window::Clipboard => CLIPBOARD,
+                    ipc::Window::Emojis => EMOJIS,
                     ipc::Window::Tray => TRAY,
                     ipc::Window::Settings => SETTINGS,
                 };
@@ -2704,6 +2728,7 @@ impl Panel {
                 let at_pointer = match window {
                     ipc::Window::Launcher => Self::open_launcher_at_pointer,
                     ipc::Window::Games => Self::open_games_at_pointer,
+                    ipc::Window::Emojis => Self::open_emojis_at_pointer,
                     _ => |_: &mut Self| false,
                 };
                 if !is_open && at_pointer(self) {
@@ -2873,6 +2898,55 @@ impl Panel {
                 eprintln!("rillway: the clipboard history has stopped");
             }
             self.close_popup();
+        }
+    }
+
+    /// Opens next to the pointer. Returns whether its position is known.
+    fn open_emojis_at_pointer(&mut self) -> bool {
+        let Some(spot) = self.pointer_spot() else {
+            return false;
+        };
+        // It would cover the window.
+        self.color_picker = None;
+        self.open_emojis(spot.bar, Some(&spot));
+        true
+    }
+
+    fn open_emojis(&mut self, id: BarId, spot: Option<&PointerSpot>) {
+        let Some(bar) = self.bar(id) else {
+            return;
+        };
+        let height = self.limit_height(bar, u32::MAX);
+        let size = self.emojis.open(height);
+        let placement = spot.map_or(Placement::Center, |spot| {
+            Placement::next_to(spot.pointer, size, spot.screen)
+        });
+        self.overlay = Some(EMOJIS);
+        self.open_popup(
+            id,
+            self.ui.emojis_window.clone(),
+            size,
+            placement,
+            "rillway-emojis",
+        );
+        self.emojis.show(&self.ui.emojis);
+    }
+
+    /// Copies and pastes what was chosen, if anything was, and updates the window.
+    fn paste_emojis(&mut self, text: Option<String>) {
+        self.emojis.show(&self.ui.emojis);
+        if let Some(text) = text {
+            // Has to be closed first, because it has the keyboard.
+            self.close_popup();
+            if self
+                .copy_requests
+                .send(Arc::new(Content::Text(text)))
+                .is_err()
+            {
+                eprintln!("rillway: the clipboard history has stopped");
+            } else {
+                emojis::paste();
+            }
         }
     }
 
@@ -3129,6 +3203,12 @@ impl Panel {
             if let Some(key) = key {
                 let game = self.games.press(&key).cloned();
                 self.play(game);
+            }
+        } else if self.overlay == Some(EMOJIS) {
+            let key = EmojiKey::read(event.keysym, event.utf8.as_deref(), self.is_ctrl_pressed);
+            if let Some(key) = key {
+                let text = self.emojis.press(&key);
+                self.paste_emojis(text);
             }
         } else if self.overlay == Some(SHARE) {
             let key = ShareKey::read(event.keysym, event.utf8.as_deref(), self.is_ctrl_pressed);
@@ -5916,6 +5996,36 @@ mod tests {
             events.try_iter().collect::<Vec<_>>(),
             [UiEvent::Color(ColorEvent::Cancel)]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn emojis_can_be_picked() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
+        let window = &ui.emojis_window.window;
+        let mut emojis = emojis::tests::emojis();
+        let (width, height) = emojis.open(1000);
+        emojis.show(&ui.emojis);
+        render(window, width, height);
+        let events = || {
+            events
+                .try_iter()
+                .filter(|event| !matches!(event, UiEvent::Emoji(EmojiEvent::Point(_))))
+                .collect::<Vec<_>>()
+        };
+        // The third emoji of the second row.
+        let (x, y) = (16.0 + 2.5 * 44.0, 126.0 + 1.5 * 44.0);
+        click(window, x, y);
+        assert_eq!(events(), [UiEvent::Emoji(EmojiEvent::Pick(12))]);
+        click_with(window, x, y, PointerEventButton::Right);
+        assert_eq!(events(), [UiEvent::Emoji(EmojiEvent::Add(12))]);
+        // The last tab and the last color.
+        click(window, width as f32 - 30.0, 98.0);
+        assert_eq!(events(), [UiEvent::Emoji(EmojiEvent::Category(8))]);
+        click(window, width as f32 - 28.0, 58.0);
+        assert_eq!(events(), [UiEvent::Emoji(EmojiEvent::Tone(5))]);
         Ok(())
     }
 
