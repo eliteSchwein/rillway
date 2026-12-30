@@ -11,7 +11,7 @@ export struct CenterRow {
     kind: RowKind,
     name: string,
     detail: string,
-    // On the right, such as the strength.
+    // On the right, such as the strength. The text of the button for headings that have one.
     value: string,
     active: bool,
     busy: bool,
@@ -271,6 +271,12 @@ component ListRow inherits Rectangle {
                 background: Theme.outline;
             }
         }
+
+        if root.entry.value != "": SlantedButton {
+            text: root.entry.value;
+            loading: root.entry.busy;
+            clicked => { root.clicked(); }
+        }
     }
 
     if !root.is-heading: Rectangle {
@@ -309,7 +315,8 @@ component ListRow inherits Rectangle {
     touch := ClickArea {
         y: 0px;
         height: root.entry.has-volume ? 26px : root.plate-height;
-        enabled: root.entry.clickable;
+        // Headings have a button instead.
+        enabled: root.entry.clickable && !root.is-heading;
         accessible-label: root.entry.name;
         clicked => { root.clicked(); }
     }

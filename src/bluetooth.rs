@@ -17,7 +17,7 @@ pub(crate) struct Bluetooth {
     pub(crate) adapter: OwnedObjectPath,
     /// The paired ones, of which the connected ones come first.
     pub(crate) devices: Vec<Device>,
-    /// Those that a search has found and that are not paired.
+    /// Those that are not paired. BlueZ forgets them some time after a search.
     pub(crate) nearby: Vec<Device>,
 }
 
@@ -28,6 +28,8 @@ pub(crate) struct Device {
     pub(crate) is_connected: bool,
     /// In percent.
     pub(crate) battery: Option<u8>,
+    /// Whether the current search has found it.
+    pub(crate) has_signal: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,9 +75,8 @@ fn parse(objects: &Objects) -> Option<Bluetooth> {
         }
         let list = if get(device, "Paired").unwrap_or(false) {
             &mut devices
-        // BlueZ also remembers devices that are gone, which have no signal. Those without a
-        // name are mostly beacons, and nobody could tell them apart.
-        } else if device.contains_key("RSSI") && device.contains_key("Name") {
+        // Those without a name are mostly beacons, and nobody could tell them apart.
+        } else if device.contains_key("Name") {
             &mut nearby
         } else {
             continue;
@@ -87,6 +88,7 @@ fn parse(objects: &Objects) -> Option<Bluetooth> {
             battery: interfaces
                 .get(BATTERY)
                 .and_then(|battery| get(battery, "Percentage")),
+            has_signal: device.contains_key("RSSI"),
         });
     }
     devices.sort_by_cached_key(|device| (!device.is_connected, device.name.to_lowercase()));
@@ -148,6 +150,7 @@ pub(crate) mod tests {
             name: name.into(),
             is_connected,
             battery: None,
+            has_signal: false,
         }
     }
 
@@ -204,8 +207,12 @@ pub(crate) mod tests {
             .map(|device| (device.name.as_str(), device.is_connected, device.battery))
             .collect();
         assert_eq!(devices, [("Pad", true, Some(60)), ("Mouse", false, None)]);
-        let nearby = bluetooth.nearby.iter().map(|device| device.name.as_str());
-        assert_eq!(nearby.collect::<Vec<_>>(), ["Watch"]);
+        let nearby: Vec<_> = bluetooth
+            .nearby
+            .iter()
+            .map(|device| (device.name.as_str(), device.has_signal))
+            .collect();
+        assert_eq!(nearby, [("Gone", false), ("Watch", true)]);
         Ok(())
     }
 }

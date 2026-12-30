@@ -6536,6 +6536,18 @@ mod tests {
         assert_eq!(clicked(230.0, 93.0), None);
         assert_eq!(clicked(230.0, 554.0), Some(UiEvent::ClosePopup));
 
+        // Below two devices, the heading has a button to search for others.
+        view.handle(CenterEvent::ToggleMenu(CenterMenu::Bluetooth));
+        view.show(&ui.center);
+        render(window, width, height);
+        settle(window);
+        let heading = 94.0 + 2.0 * 42.0 + 11.0;
+        assert_eq!(clicked(100.0, heading), None);
+        assert_eq!(
+            clicked(width as f32 - 40.0, heading),
+            center(CenterEvent::ClickRow(2))
+        );
+
         // The menu moves everything below its button.
         view.handle(CenterEvent::ToggleMenu(CenterMenu::Output));
         view.show(&ui.center);

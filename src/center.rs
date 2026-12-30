@@ -1,7 +1,7 @@
 //! Reads and changes everything in the control center on its own thread.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env, io,
     process::{Command, Stdio},
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -24,6 +24,8 @@ const INTERVAL: Duration = Duration::from_millis(500);
 const SCAN_INTERVAL: Duration = Duration::from_secs(15);
 /// Usually takes about five seconds. Does not claim forever that it is still going on.
 const SCAN_TIME: Duration = Duration::from_secs(12);
+/// How long to search for Bluetooth devices, unless the user asks again.
+const DISCOVERY_TIME: Duration = Duration::from_secs(30);
 /// Until the next attempt if BlueZ refused to search.
 const DISCOVERY_RETRY: Duration = Duration::from_secs(5);
 const CALL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -82,8 +84,10 @@ pub(crate) enum PowerAction {
 pub(crate) enum Request {
     /// Whether the control center is open.
     Watch(bool),
-    /// Whether to search for Bluetooth devices. This can disturb the sound of headphones, so
-    /// it is only on while somebody looks at them.
+    /// Looks for networks now instead of some seconds later.
+    Scan,
+    /// Searches for Bluetooth devices for some time, or stops and forgets them. This can disturb
+    /// the sound of headphones, so it is only on while somebody looks at them.
     Discover(bool),
     /// All of these contain the id of the device. The volume is in percent.
     SetVolume(Direction, String, i32),
@@ -131,7 +135,9 @@ pub(crate) fn start(
     let service = Service {
         connection: None,
         own_requests: sender.clone(),
-        wants_discovery: false,
+        wants_scan: false,
+        discover_until: None,
+        found: HashSet::new(),
         discovery_failed: None,
         state: State::default(),
     };
@@ -145,7 +151,10 @@ struct Service {
     /// To the system bus.
     connection: Option<Connection>,
     own_requests: Sender<Request>,
-    wants_discovery: bool,
+    wants_scan: bool,
+    discover_until: Option<Instant>,
+    /// The Bluetooth devices of the last search. BlueZ forgets their signal when it ends.
+    found: HashSet<OwnedObjectPath>,
     /// When BlueZ last refused to search.
     discovery_failed: Option<Instant>,
     state: State,
@@ -172,7 +181,9 @@ impl Service {
                 if let Request::Watch(is_open) = request {
                     is_watched = is_open;
                     self.state.problem = None;
-                    self.wants_discovery &= is_open;
+                    if !is_open {
+                        self.stop_discovery();
+                    }
                 } else {
                     self.handle(request);
                 }
@@ -183,7 +194,8 @@ impl Service {
             }
             self.read();
             self.discover();
-            if scanned.is_none_or(|(time, _)| time.elapsed() >= SCAN_INTERVAL)
+            let is_due = scanned.is_none_or(|(time, _)| time.elapsed() >= SCAN_INTERVAL);
+            if (std::mem::take(&mut self.wants_scan) || is_due)
                 && let (Some(connection), Some(network)) = (&self.connection, &self.state.network)
             {
                 network::scan(connection, network);
@@ -209,9 +221,17 @@ impl Service {
         let connection = self.connection.as_ref();
         self.state.network = connection.and_then(network::read);
         self.state.bluetooth = connection.and_then(bluetooth::read);
+        if let Some(bluetooth) = &mut self.state.bluetooth {
+            keep_found(&mut bluetooth.nearby, &mut self.found);
+        }
         self.state.outputs = audio_devices("sinks", "get-default-sink");
         self.state.inputs = audio_devices("sources", "get-default-source");
         self.state.night = is_night();
+    }
+
+    fn stop_discovery(&mut self) {
+        self.discover_until = None;
+        self.found.clear();
     }
 
     /// Starts or ends the search for Bluetooth devices, if that is necessary.
@@ -220,7 +240,12 @@ impl Service {
             self.state.is_discovering = false;
             return;
         };
-        let is_wanted = self.wants_discovery && bluetooth.is_on;
+        if !bluetooth.is_on && self.discover_until.is_some() {
+            // The time only starts when it is turned on.
+            self.discover_until = Some(Instant::now() + DISCOVERY_TIME);
+        }
+        let is_wanted =
+            bluetooth.is_on && self.discover_until.is_some_and(|end| Instant::now() < end);
         let has_failed = self
             .discovery_failed
             .is_some_and(|time| time.elapsed() < DISCOVERY_RETRY);
@@ -245,8 +270,16 @@ impl Service {
         }
         let result = match request {
             Request::Watch(_) => Ok(()),
-            Request::Discover(is_wanted) => {
-                self.wants_discovery = is_wanted;
+            Request::Scan => {
+                self.wants_scan = true;
+                Ok(())
+            }
+            Request::Discover(true) => {
+                self.discover_until = Some(Instant::now() + DISCOVERY_TIME);
+                Ok(())
+            }
+            Request::Discover(false) => {
+                self.stop_discovery();
                 Ok(())
             }
             Request::SetVolume(direction, id, percent) => self.set_volume(direction, &id, percent),
@@ -323,6 +356,13 @@ impl Service {
             })
             .map(drop)
     }
+}
+
+/// Leaves out devices that BlueZ only remembers from earlier.
+fn keep_found(nearby: &mut Vec<bluetooth::Device>, found: &mut HashSet<OwnedObjectPath>) {
+    let seen = nearby.iter().filter(|device| device.has_signal);
+    found.extend(seen.map(|device| device.path.clone()));
+    nearby.retain(|device| found.contains(&device.path));
 }
 
 /// A slider sends more values than can be set in time, of which only the last one matters.
@@ -423,6 +463,21 @@ fn output(program: &str, arguments: &[&str]) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn found_devices_stay_after_the_search() {
+        let mut found = HashSet::new();
+        let old = bluetooth::tests::device("Old", false);
+        let mut watch = bluetooth::tests::device("Watch", false);
+        watch.has_signal = true;
+        let mut nearby = vec![old.clone(), watch.clone()];
+        keep_found(&mut nearby, &mut found);
+        assert_eq!(nearby, [watch.clone()]);
+        watch.has_signal = false;
+        let mut nearby = vec![old, watch.clone()];
+        keep_found(&mut nearby, &mut found);
+        assert_eq!(nearby, [watch]);
+    }
 
     #[test]
     fn audio_devices_leave_out_monitors() -> serde_json::Result<()> {

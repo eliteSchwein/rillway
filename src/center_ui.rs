@@ -201,7 +201,6 @@ impl CenterView {
                 {
                     "TURNED OFF"
                 }
-                CenterMenu::Bluetooth if self.state.bluetooth.is_some() => "NO PAIRED DEVICES",
                 CenterMenu::Vpn if self.state.network.is_some() => "NOT SET UP",
                 _ => "UNAVAILABLE",
             }
@@ -305,6 +304,28 @@ fn heading(name: &str) -> (CenterRow, Target) {
     (row, Target::Nothing)
 }
 
+/// With a button that starts a search, or shows that one is going on.
+fn search_heading(name: &str, is_searching: bool, request: Request) -> (CenterRow, Target) {
+    let name = if is_searching {
+        format!("{name}, SEARCHING")
+    } else {
+        name.to_owned()
+    };
+    let (row, _) = heading(&name);
+    let row = CenterRow {
+        value: "SCAN".into(),
+        busy: is_searching,
+        clickable: !is_searching,
+        ..row
+    };
+    let target = if is_searching {
+        Target::Nothing
+    } else {
+        Target::Request(request)
+    };
+    (row, target)
+}
+
 fn rows(state: &State, menu: CenterMenu) -> Vec<(CenterRow, Target)> {
     match menu {
         CenterMenu::Network => network_rows(state),
@@ -391,12 +412,10 @@ fn network_rows(state: &State) -> Vec<(CenterRow, Target)> {
         rows.push((row, Target::Nothing));
     }
     if network.wifi == Some(true) {
-        rows.push(heading(
-            if state.is_scanning || network.wireless.is_empty() {
-                "WI-FI, SEARCHING"
-            } else {
-                "WI-FI"
-            },
+        rows.push(search_heading(
+            "WI-FI",
+            state.is_scanning || network.wireless.is_empty(),
+            Request::Scan,
         ));
     }
     for wireless in &network.wireless {
@@ -489,13 +508,11 @@ fn bluetooth_rows(state: &State) -> Vec<(CenterRow, Target)> {
         };
         rows.push((row, target));
     }
-    if state.is_discovering || !bluetooth.nearby.is_empty() {
-        rows.push(heading(if state.is_discovering {
-            "NEARBY, SEARCHING"
-        } else {
-            "NEARBY"
-        }));
-    }
+    rows.push(search_heading(
+        "NEARBY",
+        state.is_discovering,
+        Request::Discover(true),
+    ));
     for device in &bluetooth.nearby {
         let is_busy = state.busy.contains(&device.path);
         let row = CenterRow {
@@ -655,7 +672,20 @@ pub(crate) mod tests {
             rows.map(|(row, _)| row.name.to_string()).collect()
         };
         assert_eq!(names(&state, CenterMenu::Network)[0], "WI-FI");
-        assert_eq!(names(&state, CenterMenu::Bluetooth), ["Pad", "Mouse"]);
+        assert_eq!(
+            names(&state, CenterMenu::Bluetooth),
+            ["Pad", "Mouse", "NEARBY"]
+        );
+        let target = |state: &State, menu, row: usize| rows(state, menu)[row].1.clone();
+        let (scan, discover) = (Request::Scan, Request::Discover(true));
+        assert_eq!(
+            target(&state, CenterMenu::Network, 0),
+            Target::Request(scan)
+        );
+        assert_eq!(
+            target(&state, CenterMenu::Bluetooth, 2),
+            Target::Request(discover)
+        );
         state.is_scanning = true;
         state.is_discovering = true;
         let watch = bluetooth::tests::device("Watch", false);
@@ -663,6 +693,7 @@ pub(crate) mod tests {
             bluetooth.nearby.push(watch.clone());
         }
         assert_eq!(names(&state, CenterMenu::Network)[0], "WI-FI, SEARCHING");
+        assert_eq!(target(&state, CenterMenu::Network, 0), Target::Nothing);
         assert_eq!(
             names(&state, CenterMenu::Bluetooth),
             ["Pad", "Mouse", "NEARBY, SEARCHING", "Watch"]
