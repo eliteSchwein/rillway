@@ -106,6 +106,16 @@ pub(crate) fn is_installed(family: &str) -> bool {
     }
 }
 
+/// Resolves the generic family to a name that Slint can use in a Text element.
+pub(crate) fn monospace_family() -> SharedString {
+    let mut fonts = shared_collection();
+    let family = fonts.generic_families(GenericFamily::Monospace).next();
+    family
+        .and_then(|id| fonts.family_name(id))
+        .unwrap_or(BUILT_IN)
+        .into()
+}
+
 /// Other fonts also contain some emojis, but only as outlines. Slint would look there first.
 /// Has to be called once per thread, after Slint got its platform.
 pub(crate) fn prefer_colored_emojis() {

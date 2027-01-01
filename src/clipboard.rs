@@ -38,6 +38,7 @@ use crate::{
     AppLauncher, LauncherRow, file_dialog,
     launcher::{Key, Selection},
     models,
+    network::Secret,
 };
 
 /// Password managers mark with this what nobody should remember.
@@ -72,6 +73,7 @@ const MAX_SEARCHED: usize = 50_000;
 #[derive(Debug, PartialEq)]
 pub(crate) enum Content {
     Text(String),
+    SecretText(Secret),
     /// Contains the list of addresses.
     Files(String),
     /// Contains its type and the file.
@@ -82,6 +84,7 @@ impl Content {
     fn size(&self) -> usize {
         match self {
             Self::Text(text) | Self::Files(text) => text.len(),
+            Self::SecretText(text) => text.0.len(),
             Self::Image(_, data) => data.len(),
         }
     }
@@ -89,6 +92,7 @@ impl Content {
     fn types(&self) -> Vec<&'static str> {
         match self {
             Self::Text(_) => TEXT_TYPES.to_vec(),
+            Self::SecretText(_) => [&TEXT_TYPES[..], &[SECRET]].concat(),
             Self::Files(_) => [&[URI_LIST][..], &TEXT_TYPES].concat(),
             Self::Image(kind, _) => vec![kind],
         }
@@ -97,6 +101,9 @@ impl Content {
     fn data(&self, kind: &str) -> Vec<u8> {
         match self {
             Self::Text(text) => text.clone().into_bytes(),
+            Self::SecretText(_) if kind == SECRET => b"secret".to_vec(),
+            Self::SecretText(text) if TEXT_TYPES.contains(&kind) => text.0.as_bytes().to_vec(),
+            Self::SecretText(_) => Vec::new(),
             Self::Files(list) if kind == URI_LIST => list.clone().into_bytes(),
             Self::Files(list) => paths(list).join("\n").into_bytes(),
             Self::Image(_, data) => data.clone(),
@@ -133,6 +140,7 @@ impl Entry {
     fn new(content: Content) -> Option<Self> {
         let mut thumbnail = None;
         let (name, detail, searched) = match &content {
+            Content::SecretText(_) => return None,
             Content::Text(text) => {
                 let line = text.lines().find(|line| !line.trim().is_empty())?;
                 let start: String = line.trim().chars().take(MAX_NAME).collect();
@@ -436,7 +444,7 @@ impl Dispatch<ExtDataControlSourceV1, Arc<Content>> for Clipboard {
     ) {
         match event {
             SourceEvent::Send { mime_type, fd } => {
-                let data = content.data(&mime_type);
+                let data = zeroize::Zeroizing::new(content.data(&mime_type));
                 // The other program can take as long as it wants.
                 let result = thread::Builder::new().name("paste".into()).spawn(move || {
                     // Fails if it does not want the rest, which is fine.

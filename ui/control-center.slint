@@ -6,6 +6,7 @@ import { SlantedButton, SlantedSlider, Sweep } from "controls.slint";
 export enum CenterMenu { network, bluetooth, output, microphone, vpn }
 
 export enum RowKind { heading, output, microphone, ethernet, wifi, vpn, bluetooth }
+export enum WifiField { name, password, details }
 
 export struct CenterRow {
     kind: RowKind,
@@ -19,6 +20,7 @@ export struct CenterRow {
     // Has a button for it, which has to be clicked twice.
     can-forget: bool,
     forgetting: bool,
+    can-share: bool,
     // Sound devices have their own slider.
     has-volume: bool,
     volume: int,
@@ -236,6 +238,7 @@ component ListRow inherits Rectangle {
     in property <CenterRow> entry;
     callback clicked;
     callback forget;
+    callback share;
     callback changed-to(float);
     callback toggle-mute;
 
@@ -371,6 +374,15 @@ component ListRow inherits Rectangle {
                 font-size: 15px;
             }
 
+            if root.entry.can-share: VerticalLayout {
+                alignment: center;
+
+                SlantedButton {
+                    text: "SHARE";
+                    clicked => { root.share(); }
+                }
+            }
+
             if root.entry.can-forget: VerticalLayout {
                 alignment: center;
 
@@ -427,6 +439,40 @@ component ListRow inherits Rectangle {
             changed-to(value) => { root.changed-to(value); }
             toggle-mute => { root.toggle-mute(); }
         }
+    }
+}
+
+component WifiShareField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <string> font;
+    callback copy;
+
+    spacing: 2px;
+
+    HorizontalLayout {
+        alignment: space-between;
+        height: 22px;
+
+        BarText {
+            text: root.label;
+            color: Theme.text-muted;
+            font-size: 12px;
+        }
+
+        SlantedButton {
+            text: "COPY " + root.label;
+            clicked => { root.copy(); }
+        }
+    }
+
+    Text {
+        min-width: 0px;
+        text: root.value;
+        color: Theme.text;
+        font-family: root.font;
+        font-size: 14px;
+        wrap: char-wrap;
     }
 }
 
@@ -546,11 +592,25 @@ export component ControlCenter inherits Window {
     in property <string> prompt-action;
     in property <bool> can-join;
 
+    in property <bool> wifi-share-open;
+    in property <string> wifi-share-font: "Rillway Tech";
+    in property <image> wifi-share-qr;
+    in property <bool> wifi-share-has-qr;
+    in property <string> wifi-share-name;
+    in property <string> wifi-share-security;
+    in property <string> wifi-share-password;
+    in property <bool> wifi-share-hidden;
+    in property <string> wifi-share-status;
+    in property <string> wifi-share-copy-status;
+
     callback toggle-menu(CenterMenu);
     // A click below the frame.
     callback dismissed;
     callback row-clicked(int);
     callback forget-row(int);
+    callback share-row(int);
+    callback close-wifi-share;
+    callback copy-wifi(WifiField);
     // Receive the row, and the new volume.
     callback set-row-volume(int, float);
     callback toggle-row-mute(int);
@@ -590,7 +650,8 @@ export component ControlCenter inherits Window {
         : 0;
     private property <length> menu-height: min(
         root.height - root.frame-height,
-        root.prompt-for != "" ? 158px : max(56px, entries.preferred-height + 4px));
+        root.wifi-share-open ? share-content.preferred-height + 4px
+            : root.prompt-for != "" ? 158px : max(56px, entries.preferred-height + 4px));
     private property <length> first-gap: root.menu-open && root.menu-row == 0 ? root.menu-height : 0px;
     private property <length> second-gap: root.menu-open && root.menu-row == 1 ? root.menu-height : 0px;
     private property <length> third-gap: root.menu-open && root.menu-row == 2 ? root.menu-height : 0px;
@@ -608,6 +669,7 @@ export component ControlCenter inherits Window {
     }
 
     changed menu => { list.content-y = 0px; }
+    changed wifi-share-open => { share-view.content-y = 0px; }
 
     // The window has room for the largest menu, so the rest of it is empty.
     TouchArea {
@@ -829,7 +891,7 @@ export component ControlCenter inherits Window {
                 content-height: entries.preferred-height;
                 // Dragging moves the sliders. The wheel still scrolls.
                 interactive: false;
-                visible: root.prompt-for == "" && self.height > 0px;
+                visible: !root.wifi-share-open && root.prompt-for == "" && self.height > 0px;
 
                 entries := VerticalLayout {
                     width: list.width;
@@ -839,6 +901,7 @@ export component ControlCenter inherits Window {
                         entry: entry;
                         clicked => { root.row-clicked(i); }
                         forget => { root.forget-row(i); }
+                        share => { root.share-row(i); }
                         changed-to(value) => { root.set-row-volume(i, value); }
                         toggle-mute => { root.toggle-row-mute(i); }
                     }
@@ -863,7 +926,106 @@ export component ControlCenter inherits Window {
                 letter-spacing: 4px;
             }
 
-            if root.prompt-for != "": Rectangle {
+            share-view := Flickable {
+                x: list.x;
+                y: list.y;
+                width: list.width;
+                height: list.height;
+                content-width: self.width;
+                content-height: share-content.preferred-height;
+                visible: root.wifi-share-open && self.height > 0px;
+                interactive: self.content-height > self.height;
+
+                share-content := VerticalLayout {
+                    width: share-view.width;
+                    padding-top: 6px;
+                    padding-bottom: 4px;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        height: 22px;
+
+                        BarText {
+                            text: "SHARE WI-FI";
+                            color: Theme.red;
+                            font-size: 13px;
+                            letter-spacing: 1px;
+                        }
+
+                        SlantedButton {
+                            text: "BACK";
+                            clicked => { root.close-wifi-share(); }
+                        }
+                    }
+
+                    if root.wifi-share-name != "": HorizontalLayout {
+                        spacing: 14px;
+
+                        if root.wifi-share-has-qr: VerticalLayout {
+                            alignment: start;
+
+                            Image {
+                                width: 156px;
+                                height: 156px;
+                                source: root.wifi-share-qr;
+                                image-rendering: pixelated;
+                            }
+                        }
+
+                        VerticalLayout {
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                            alignment: start;
+                            spacing: 6px;
+
+                            WifiShareField {
+                                label: "NAME";
+                                value: root.wifi-share-name;
+                                font: root.wifi-share-font;
+                                copy => { root.copy-wifi(WifiField.name); }
+                            }
+
+                            if root.wifi-share-password != "": WifiShareField {
+                                label: "PASSWORD";
+                                value: root.wifi-share-password;
+                                font: root.wifi-share-font;
+                                copy => { root.copy-wifi(WifiField.password); }
+                            }
+
+                            BarText {
+                                min-width: 0px;
+                                text: root.wifi-share-security + (root.wifi-share-hidden ? " · Hidden network" : "");
+                                color: Theme.text-muted;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                alignment: start;
+                                height: 22px;
+
+                                SlantedButton {
+                                    text: "COPY DETAILS";
+                                    clicked => { root.copy-wifi(WifiField.details); }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.wifi-share-status != "" || root.wifi-share-copy-status != "": BarText {
+                        min-width: 0px;
+                        text: root.wifi-share-status
+                            + (root.wifi-share-status != "" && root.wifi-share-copy-status != "" ? "\n" : "")
+                            + root.wifi-share-copy-status;
+                        color: root.wifi-share-status == "" ? Theme.cyan : Theme.text-muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            if !root.wifi-share-open && root.prompt-for != "": Rectangle {
                 x: list.x;
                 y: list.y;
                 width: list.width;

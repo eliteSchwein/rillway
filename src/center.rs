@@ -97,6 +97,7 @@ pub(crate) enum Request {
     ToggleMute(Direction, String),
     UseDevice(Direction, String),
     Network(network::Command),
+    ShareWifi(u64, OwnedObjectPath),
     Bluetooth(bluetooth::Command),
     /// Also connects the Bluetooth device.
     Pair(OwnedObjectPath),
@@ -108,6 +109,11 @@ pub(crate) enum Request {
     Ask(Option<Question>),
     /// Sent by the service itself when something slow has ended.
     Finished(Option<OwnedObjectPath>, Result<(), String>),
+}
+
+pub(crate) enum Update {
+    State(State),
+    WifiShare(u64, Result<network::WifiShare, &'static str>),
 }
 
 #[derive(Deserialize)]
@@ -138,7 +144,7 @@ impl State {
 
 /// Publishes the state until `publish` returns false.
 pub(crate) fn start(
-    publish: impl FnMut(State) -> bool + Send + 'static,
+    publish: impl FnMut(Update) -> bool + Send + 'static,
 ) -> io::Result<Sender<Request>> {
     let (sender, requests) = mpsc::channel();
     let service = Service {
@@ -178,7 +184,7 @@ struct Service {
 }
 
 impl Service {
-    fn run(mut self, requests: &Receiver<Request>, mut publish: impl FnMut(State) -> bool) {
+    fn run(mut self, requests: &Receiver<Request>, mut publish: impl FnMut(Update) -> bool) {
         let mut is_watched = false;
         // When the last scan was requested, and when the one before it had ended.
         let mut scanned: Option<(Instant, Option<i64>)> = None;
@@ -200,6 +206,17 @@ impl Service {
                     self.state.problem = None;
                     if !is_open {
                         self.stop_discovery();
+                    }
+                } else if let Request::ShareWifi(id, profile) = request {
+                    if is_watched {
+                        let result = self
+                            .connection
+                            .as_ref()
+                            .ok_or("NetworkManager is unavailable.")
+                            .and_then(|bus| network::share(bus, &profile));
+                        if !publish(Update::WifiShare(id, result)) {
+                            return;
+                        }
                     }
                 } else {
                     self.handle(request);
@@ -224,7 +241,7 @@ impl Service {
                         time.elapsed() < SCAN_TIME && network.scanned == previous
                     })
             });
-            if !publish(self.state.clone()) {
+            if !publish(Update::State(self.state.clone())) {
                 return;
             }
         }
@@ -286,7 +303,7 @@ impl Service {
             self.state.problem = None;
         }
         let result = match request {
-            Request::Watch(_) => Ok(()),
+            Request::Watch(_) | Request::ShareWifi(..) => Ok(()),
             Request::Scan => {
                 self.wants_scan = true;
                 Ok(())

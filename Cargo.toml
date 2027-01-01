@@ -31,6 +31,7 @@ zbus = "6.9"
 futures-lite = "2.7"
 async-channel = "2.5"
 libc = "0.2"
+qrcode = { version = "0.15", default-features = false }
 zeroize = "1.8"
 toml = "1.2"
 toml_edit = "0.25"

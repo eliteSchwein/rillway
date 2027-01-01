@@ -91,6 +91,8 @@ Click the status section or run `rillway control-center`:
 
 Networks need NetworkManager and Bluetooth needs BlueZ.
 
+Open **Control Center → Network → Share** on a saved Wi-Fi network to display its QR code or copy the name, password, and connection details. Profiles outside the scan results appear under **Saved Wi-Fi**. Sharing supports open networks and WPA/WPA2/WPA3 Personal. NetworkManager must be able to return the saved password for a protected network. Rillway keeps copied Wi-Fi details out of its clipboard history.
+
 ## Lock screen
 
 `loginctl lock-session`, the button in the control center and `rillway lock` lock all monitors. The desktop tilts and comes apart into its layers: the wallpaper, each window, and the bar. Unlocking puts it together again. Lights run along the grid behind them. The windows are shown as they were when the screen was locked. Those with the `no_screen_share` rule, or all of them with `window-pictures = false`, appear as locked. The picture next to your name is `~/.face` or the one from AccountsService. The page `Lock screen` in the settings, or `picture` in the configuration, replaces it with any JPEG, PNG or WebP image. Photos are cut to a square; images with transparency, such as logos, are shown as a whole.

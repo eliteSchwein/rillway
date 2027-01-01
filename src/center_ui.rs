@@ -2,14 +2,18 @@
 
 use std::sync::mpsc::Sender;
 
+use qrcode::{Color, QrCode};
+use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
+use zbus::OwnedObjectPath;
+
 use crate::{
-    CenterMenu, CenterRow, ControlCenter, RowKind,
+    CenterMenu, CenterRow, ControlCenter, RowKind, WifiField,
     bluetooth::{self, Bluetooth},
     center::{AudioDevice, Direction, PowerAction, Request, State},
     hyprland::DisplayEffects,
     launcher::Key,
     models,
-    network::{Link, Network, Secret, Security, Tunnel, Wireless},
+    network::{Link, Network, Secret, Security, Tunnel, WifiShare, Wireless},
     pairing::{Answer, Kind, Question},
     system::Action,
 };
@@ -45,6 +49,9 @@ pub(crate) enum Event {
     ClickRow(usize),
     /// Has to be repeated to have an effect.
     ForgetRow(usize),
+    ShareRow(usize),
+    CloseWifiShare,
+    CopyWifi(WifiField),
     ToggleWifi,
     ToggleBluetooth,
     ToggleVpn,
@@ -66,10 +73,12 @@ enum Target {
     Nothing,
     Request(Request),
     AskForPassword(Wireless),
+    ShareWifi(OwnedObjectPath),
     /// Something that can also be forgotten.
     Saved {
         click: Request,
         forget: Request,
+        share: Option<OwnedObjectPath>,
     },
 }
 
@@ -90,6 +99,15 @@ pub(crate) struct CenterView {
     announced: Option<Question>,
     /// Waits for another click to confirm it. Not the row, which can move.
     forgetting: Option<Request>,
+    share_id: u64,
+    wifi_share: Option<ShareView>,
+}
+
+struct ShareView {
+    result: Option<Result<WifiShare, &'static str>>,
+    qr: Image,
+    status: &'static str,
+    copy_status: &'static str,
 }
 
 /// Takes the place of the list.
@@ -116,6 +134,7 @@ impl CenterView {
             self.code.clear();
             self.announced.clone_from(&self.state.question);
             if self.announced.is_some() {
+                self.wifi_share = None;
                 self.menu = CenterMenu::Bluetooth;
                 self.is_menu_open = true;
             }
@@ -129,6 +148,7 @@ impl CenterView {
         self.code.clear();
         self.announced = None;
         self.forgetting = None;
+        self.wifi_share = None;
         self.state.problem = None;
     }
 
@@ -142,11 +162,12 @@ impl CenterView {
                 self.is_menu_open = !(self.is_menu_open && self.menu == menu);
                 self.menu = menu;
                 self.password = None;
+                self.wifi_share = None;
                 let shows = shows_devices(self);
                 (shows != did_show).then_some(Request::Discover(shows))
             }
             Event::ClickRow(row) => match self.targets.get(row)?.clone() {
-                Target::Nothing => None,
+                Target::Nothing | Target::ShareWifi(_) => None,
                 Target::Request(request) | Target::Saved { click: request, .. } => Some(request),
                 Target::AskForPassword(network) => {
                     self.password = Some((network, Secret::default()));
@@ -163,7 +184,34 @@ impl CenterView {
                 self.forgetting = Some(forget);
                 None
             }
+            Event::ShareRow(row) => {
+                if !self.is_menu_open || self.menu != CenterMenu::Network {
+                    return None;
+                }
+                let profile = match self.targets.get(row)? {
+                    Target::Saved {
+                        share: Some(profile),
+                        ..
+                    }
+                    | Target::ShareWifi(profile) => profile,
+                    _ => return None,
+                };
+                self.share_id += 1;
+                self.wifi_share = Some(ShareView {
+                    result: None,
+                    qr: Image::default(),
+                    status: "Reading the saved Wi-Fi details…",
+                    copy_status: "",
+                });
+                Some(Request::ShareWifi(self.share_id, profile.clone()))
+            }
+            Event::CloseWifiShare => {
+                self.wifi_share = None;
+                None
+            }
+            Event::CopyWifi(_) => None,
             Event::ToggleWifi => {
+                self.wifi_share = None;
                 let is_on = self.state.network.as_ref()?.wifi?;
                 Some(Request::Network(crate::network::Command::SetWifi(!is_on)))
             }
@@ -205,6 +253,84 @@ impl CenterView {
                 })
             }
         }
+    }
+
+    pub(crate) fn is_sharing_wifi(&self) -> bool {
+        self.wifi_share.is_some()
+    }
+
+    pub(crate) fn update_wifi_share(&mut self, id: u64, result: Result<WifiShare, &'static str>) {
+        let Some(view) = self.wifi_share.as_mut().filter(|_| id == self.share_id) else {
+            return;
+        };
+        view.status = match &result {
+            Ok(details) => {
+                let payload = details.qr_payload();
+                if let Some(payload) = payload {
+                    if let Ok(code) = QrCode::new(payload.as_bytes()) {
+                        view.qr = wifi_qr_image(&code);
+                        ""
+                    } else {
+                        "Could not generate the Wi-Fi QR code."
+                    }
+                } else {
+                    details.problem.unwrap_or_default()
+                }
+            }
+            Err(message) => message,
+        };
+        view.result = Some(result);
+    }
+
+    pub(crate) fn wifi_copy_text(&self, field: WifiField) -> Option<Secret> {
+        let details = self.wifi_share.as_ref()?.result.as_ref()?.as_ref().ok()?;
+        match field {
+            WifiField::Name => Some(Secret(details.name.clone())),
+            WifiField::Password => details.password.clone(),
+            WifiField::Details => {
+                let mut text = format!(
+                    "Network name: {}\nSecurity: {}",
+                    details.name, details.security
+                );
+                if details.hidden {
+                    text.push_str("\nHidden network: Yes");
+                }
+                if let Some(Secret(password)) = &details.password {
+                    text.push_str("\nPassword: ");
+                    text.push_str(password);
+                }
+                Some(Secret(text))
+            }
+        }
+    }
+
+    pub(crate) fn wifi_copy_status(&mut self, copied: bool) {
+        if let Some(view) = &mut self.wifi_share {
+            view.copy_status = if copied {
+                "Copied to clipboard."
+            } else {
+                "Clipboard is unavailable."
+            };
+        }
+    }
+
+    pub(crate) fn show_wifi_share(&self, center: &ControlCenter) {
+        let view = self.wifi_share.as_ref();
+        let details = view.and_then(|view| view.result.as_ref()?.as_ref().ok());
+        center.set_wifi_share_open(view.is_some());
+        center.set_wifi_share_qr(view.map(|view| view.qr.clone()).unwrap_or_default());
+        center.set_wifi_share_has_qr(view.is_some_and(|view| view.qr.size().width > 0));
+        center.set_wifi_share_name(details.map_or("", |details| details.name.as_str()).into());
+        center.set_wifi_share_security(details.map_or("", |details| details.security).into());
+        center.set_wifi_share_password(
+            details
+                .and_then(|details| details.password.as_ref())
+                .map_or("", |password| password.0.as_str())
+                .into(),
+        );
+        center.set_wifi_share_hidden(details.is_some_and(|details| details.hidden));
+        center.set_wifi_share_status(view.map_or("", |view| view.status).into());
+        center.set_wifi_share_copy_status(view.map_or("", |view| view.copy_status).into());
     }
 
     fn audio_device(&self, row: usize) -> Option<(Direction, String)> {
@@ -320,9 +446,12 @@ impl CenterView {
         let (rows, targets) = rows(&self.state, self.menu)
             .into_iter()
             .map(|(mut row, target)| {
-                if let Target::Saved { forget, .. } = &target {
+                if let Target::Saved { forget, share, .. } = &target {
                     row.can_forget = true;
                     row.forgetting = self.forgetting.as_ref() == Some(forget);
+                    row.can_share = share.is_some();
+                } else if matches!(target, Target::ShareWifi(_)) {
+                    row.can_share = true;
                 }
                 (row, target)
             })
@@ -345,6 +474,7 @@ impl CenterView {
             .into(),
         );
         center.set_problem(self.state.problem.as_deref().unwrap_or_default().into());
+        self.show_wifi_share(center);
 
         let prompt = self.prompt().unwrap_or_default();
         center.set_prompt_title(prompt.title.into());
@@ -388,6 +518,28 @@ impl CenterView {
             center.set_input_muted(input.is_muted);
         }
     }
+}
+
+fn wifi_qr_image(code: &QrCode) -> Image {
+    // Keep the four-module white border required by QR scanners.
+    const BORDER: usize = 4;
+    let modules = code.width();
+    let side = (modules + 2 * BORDER) as u32;
+    let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(side, side);
+    let pixels = buffer.make_mut_slice();
+    pixels.fill(Rgb8Pixel {
+        r: 255,
+        g: 255,
+        b: 255,
+    });
+    for (index, module) in code.to_colors().into_iter().enumerate() {
+        if module == Color::Dark {
+            let x = index % modules + BORDER;
+            let y = index / modules + BORDER;
+            pixels[y * side as usize + x] = Rgb8Pixel::default();
+        }
+    }
+    Image::from_rgb8(buffer)
 }
 
 fn network_status(network: Option<&Network>) -> String {
@@ -568,6 +720,7 @@ fn network_rows(state: &State) -> Vec<(CenterRow, Target)> {
                 (Some(click), Some(forget)) => Target::Saved {
                     click: Request::Network(click),
                     forget: Request::Network(forget),
+                    share: wireless.share_profile().cloned(),
                 },
                 (Some(click), None) => Target::Request(Request::Network(click)),
                 (None, _) => Target::Nothing,
@@ -591,6 +744,23 @@ fn network_rows(state: &State) -> Vec<(CenterRow, Target)> {
             ..CenterRow::default()
         };
         rows.push((row, target));
+    }
+    if !network.saved_wifi.is_empty() {
+        rows.push(heading("SAVED WI-FI"));
+        rows.extend(network.saved_wifi.iter().map(|wifi| {
+            let row = CenterRow {
+                kind: RowKind::Wifi,
+                name: wifi.name.as_str().into(),
+                detail: if wifi.name == wifi.profile_name {
+                    ""
+                } else {
+                    wifi.profile_name.as_str()
+                }
+                .into(),
+                ..CenterRow::default()
+            };
+            (row, Target::ShareWifi(wifi.profile.clone()))
+        }));
     }
     rows
 }
@@ -656,6 +826,7 @@ fn bluetooth_rows(state: &State) -> Vec<(CenterRow, Target)> {
                 device: device.path.clone(),
             };
             Target::Saved {
+                share: None,
                 click: Request::Bluetooth(command),
                 forget: Request::Bluetooth(forget),
             }
@@ -880,7 +1051,7 @@ pub(crate) mod tests {
         assert!(matches!(
             request,
             Some(Request::Network(network::Command::Join {
-                password: Some(Secret(password)),
+                password: Some(Secret(ref password)),
                 ..
             })) if password == "secret12"
         ));

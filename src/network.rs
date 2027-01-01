@@ -3,6 +3,7 @@
 use std::{collections::HashMap, fmt, io, thread, time::Duration};
 
 use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
+use zeroize::Zeroize;
 
 use crate::bus::{Objects, Properties, call, get, objects, set};
 
@@ -15,6 +16,8 @@ const WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
 const ACCESS_POINT: &str = "org.freedesktop.NetworkManager.AccessPoint";
 const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
 const PROFILE: &str = "org.freedesktop.NetworkManager.Settings.Connection";
+const WIFI_SETTINGS: &str = "802-11-wireless";
+const WIFI_SECURITY: &str = "802-11-wireless-security";
 /// Stands for "none" or "choose one yourself".
 const NO_OBJECT: &str = "/";
 
@@ -71,6 +74,13 @@ pub(crate) struct Tunnel {
     active: Option<OwnedObjectPath>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SavedWifi {
+    pub(crate) name: String,
+    pub(crate) profile_name: String,
+    pub(crate) profile: OwnedObjectPath,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Network {
     /// Whether it is turned on. `None` without an adapter.
@@ -81,6 +91,8 @@ pub(crate) struct Network {
     pub(crate) wired: Vec<Wired>,
     /// The connected one first, then the saved ones, then by strength.
     pub(crate) wireless: Vec<Wireless>,
+    /// Shareable profiles whose access points are absent from the Wi-Fi list.
+    pub(crate) saved_wifi: Vec<SavedWifi>,
     pub(crate) tunnels: Vec<Tunnel>,
 }
 
@@ -91,6 +103,12 @@ pub(crate) struct Secret(pub(crate) String);
 impl fmt::Debug for Secret {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("***")
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        self.0.zeroize();
     }
 }
 
@@ -121,6 +139,12 @@ impl Wireless {
 
     pub(crate) fn is_saved(&self) -> bool {
         self.profile.is_some()
+    }
+
+    pub(crate) fn share_profile(&self) -> Option<&OwnedObjectPath> {
+        self.profile
+            .as_ref()
+            .filter(|_| self.link != Link::Changing && self.security != Security::Other)
     }
 
     /// Returns `None` if nothing is saved.
@@ -201,6 +225,113 @@ struct Profile {
     /// When it was last connected, in seconds. Zero if never.
     used: u64,
     ssid: Option<Vec<u8>>,
+    shareable: bool,
+}
+
+type Settings = HashMap<String, Properties>;
+
+#[derive(Debug)]
+pub(crate) struct WifiShare {
+    pub(crate) name: String,
+    pub(crate) security: &'static str,
+    pub(crate) hidden: bool,
+    pub(crate) password: Option<Secret>,
+    pub(crate) problem: Option<&'static str>,
+    qr_type: &'static str,
+}
+
+impl WifiShare {
+    pub(crate) fn qr_payload(&self) -> Option<zeroize::Zeroizing<String>> {
+        if self.problem.is_some() {
+            return None;
+        }
+        let mut payload = zeroize::Zeroizing::new(format!("WIFI:T:{};S:", self.qr_type));
+        append_qr_field(&mut payload, &self.name);
+        if let Some(Secret(password)) = &self.password {
+            payload.push_str("P:");
+            append_qr_field(&mut payload, password);
+        }
+        if self.hidden {
+            payload.push_str("H:true;");
+        }
+        payload.push(';');
+        Some(payload)
+    }
+}
+
+fn append_qr_field(payload: &mut String, value: &str) {
+    for character in value.chars() {
+        if matches!(character, '\\' | ';' | ',' | ':' | '"') {
+            payload.push('\\');
+        }
+        payload.push(character);
+    }
+    payload.push(';');
+}
+
+fn wifi_share_security(properties: Option<&Properties>) -> Option<(&'static str, &'static str)> {
+    let Some(properties) = properties else {
+        return Some(("Open", "nopass"));
+    };
+    match get::<String>(properties, "key-mgmt").as_deref() {
+        Some("wpa-psk") => Some(("WPA/WPA2 Personal", "WPA")),
+        Some("sae") => Some(("WPA3 Personal", "SAE")),
+        Some("owe") => Some(("Enhanced Open", "nopass")),
+        _ => None,
+    }
+}
+
+/// Looks up credentials only when the user opens the share view.
+pub(crate) fn share(
+    connection: &Connection,
+    path: &OwnedObjectPath,
+) -> Result<WifiShare, &'static str> {
+    let settings: Settings = call(connection, SERVICE, path, PROFILE, "GetSettings", &())
+        .map_err(|_| "Could not read the saved Wi-Fi profile.")?;
+    let wifi = settings
+        .get(WIFI_SETTINGS)
+        .ok_or("The saved Wi-Fi profile is unavailable.")?;
+    let name = get::<Vec<u8>>(wifi, "ssid")
+        .and_then(|ssid| String::from_utf8(ssid).ok())
+        .filter(|name| !name.is_empty() && !name.contains('\0'))
+        .ok_or("This network name cannot be shared as text.")?;
+    let (security, qr_type) = wifi_share_security(settings.get(WIFI_SECURITY))
+        .ok_or("This Wi-Fi security type cannot be shared here.")?;
+    let password = if qr_type == "nopass" {
+        None
+    } else {
+        let secrets: Option<Settings> = call(
+            connection,
+            SERVICE,
+            path,
+            PROFILE,
+            "GetSecrets",
+            &(WIFI_SECURITY,),
+        )
+        .ok();
+        secrets
+            .as_ref()
+            .and_then(|secrets| get::<String>(secrets.get(WIFI_SECURITY)?, "psk"))
+            .filter(|password| !password.is_empty())
+            .map(Secret)
+    };
+    let problem = if qr_type != "nopass" && password.is_none() {
+        Some("NetworkManager could not provide the saved password.")
+    } else if get::<String>(wifi, "mode")
+        .is_some_and(|mode| mode != "infrastructure" && mode != "ap")
+    {
+        Some("This Wi-Fi mode cannot be shared with a QR code.")
+    } else {
+        None
+    };
+    Ok(WifiShare {
+        name,
+        security,
+        hidden: get(wifi, "hidden").unwrap_or(false),
+        password,
+        problem,
+        qr_type,
+    })
 }
 
 /// Returns `None` if NetworkManager is not running.
@@ -216,8 +347,7 @@ pub(crate) fn read(connection: &Connection) -> Option<Network> {
 
 /// Contains no passwords, which NetworkManager only returns when asked for them.
 fn read_profile(connection: &Connection, path: &OwnedObjectPath) -> Option<Profile> {
-    let settings: HashMap<String, Properties> =
-        call(connection, SERVICE, path, PROFILE, "GetSettings", &()).ok()?;
+    let settings: Settings = call(connection, SERVICE, path, PROFILE, "GetSettings", &()).ok()?;
     let general = settings.get("connection")?;
     Some(Profile {
         path: path.clone(),
@@ -225,8 +355,9 @@ fn read_profile(connection: &Connection, path: &OwnedObjectPath) -> Option<Profi
         kind: get(general, "type")?,
         used: get(general, "timestamp").unwrap_or(0),
         ssid: settings
-            .get("802-11-wireless")
+            .get(WIFI_SETTINGS)
             .and_then(|wireless| get(wireless, "ssid")),
+        shareable: wifi_share_security(settings.get(WIFI_SECURITY)).is_some(),
     })
 }
 
@@ -280,6 +411,9 @@ fn parse(objects: &Objects, profiles: &[Profile]) -> Network {
             let current: Option<Vec<u8>> = get(wireless, "ActiveAccessPoint")
                 .and_then(|point| get(interface(&point, ACCESS_POINT)?, "Ssid"));
             let active: Option<OwnedObjectPath> = get(device, "ActiveConnection");
+            let active_profile = active.as_ref().and_then(|active| {
+                get::<OwnedObjectPath>(interface(active, ACTIVE)?, "Connection")
+            });
             let points: Vec<OwnedObjectPath> = get(wireless, "AccessPoints").unwrap_or_default();
             network.wireless = networks(
                 points
@@ -291,9 +425,35 @@ fn parse(objects: &Objects, profiles: &[Profile]) -> Network {
                 current.as_ref(),
                 link,
                 active.as_ref(),
+                active_profile.as_ref(),
             );
         }
     }
+
+    network.saved_wifi = profiles
+        .iter()
+        .filter(|profile| profile.kind == WIFI_SETTINGS && profile.shareable)
+        .filter_map(|profile| {
+            let name = std::str::from_utf8(profile.ssid.as_deref()?).ok()?;
+            if name.is_empty()
+                || name.contains('\0')
+                || network
+                    .wireless
+                    .iter()
+                    .any(|row| row.profile.as_ref() == Some(&profile.path))
+            {
+                return None;
+            }
+            Some(SavedWifi {
+                name: name.into(),
+                profile_name: profile.name.clone(),
+                profile: profile.path.clone(),
+            })
+        })
+        .collect();
+    network.saved_wifi.sort_by(|left, right| {
+        (&left.name, &left.profile_name).cmp(&(&right.name, &right.profile_name))
+    });
 
     for profile in profiles {
         if !["vpn", "wireguard"].contains(&profile.kind.as_str()) {
@@ -329,6 +489,7 @@ fn networks(
     current: Option<&Vec<u8>>,
     link: Link,
     active: Option<&OwnedObjectPath>,
+    active_profile: Option<&OwnedObjectPath>,
 ) -> Vec<Wireless> {
     let mut networks: HashMap<Vec<u8>, Wireless> = HashMap::new();
     for (point, path) in points {
@@ -351,10 +512,13 @@ fn networks(
             link: if is_current { link } else { Link::Off },
             device: device.clone(),
             access_point: path,
-            profile: profiles
-                .iter()
-                .find(|profile| profile.ssid.as_ref() == Some(&ssid))
-                .map(|profile| profile.path.clone()),
+            profile: active_profile.filter(|_| is_current).cloned().or_else(|| {
+                profiles
+                    .iter()
+                    .filter(|profile| profile.ssid.as_ref() == Some(&ssid))
+                    .max_by_key(|profile| (profile.used, profile.path.as_str()))
+                    .map(|profile| profile.path.clone())
+            }),
             active: active.filter(|_| is_current).cloned(),
         };
         networks.insert(ssid, network);
@@ -448,7 +612,7 @@ pub(crate) fn perform(connection: &Connection, command: &Command) -> io::Result<
             let mut settings: HashMap<&str, HashMap<&str, Variant<'_>>> = HashMap::new();
             if let Some(Secret(password)) = password {
                 let security = HashMap::from([("psk", Variant::from(password.as_str()))]);
-                settings.insert("802-11-wireless-security", security);
+                settings.insert(WIFI_SECURITY, security);
             }
             let (profile, active): (OwnedObjectPath, OwnedObjectPath) = call(
                 connection,
@@ -542,6 +706,38 @@ pub(crate) mod tests {
         }
     }
 
+    pub(crate) fn share_details() -> WifiShare {
+        WifiShare {
+            name: r#"Home 123; Café:"west""#.into(),
+            security: "WPA/WPA2 Personal",
+            hidden: true,
+            password: Some(Secret(r#"key0123456789\with,delimiters;"#.into())),
+            problem: None,
+            qr_type: "WPA",
+        }
+    }
+
+    #[test]
+    fn wifi_share_payload_escapes_text_and_requires_the_saved_password() {
+        let mut details = share_details();
+        let payload = details.qr_payload().unwrap();
+        assert_eq!(
+            payload.as_str(),
+            r#"WIFI:T:WPA;S:Home 123\; Café\:\"west\";P:key0123456789\\with\,delimiters\;;H:true;;"#
+        );
+        details.password = None;
+        details.problem = Some("Password unavailable");
+        assert!(details.qr_payload().is_none());
+        details.name = "Lobby".into();
+        details.qr_type = "nopass";
+        details.hidden = false;
+        details.problem = None;
+        assert_eq!(
+            details.qr_payload().unwrap().as_str(),
+            "WIFI:T:nopass;S:Lobby;;"
+        );
+    }
+
     pub(crate) fn tunnel(name: &str, used: u64, link: Link) -> Tunnel {
         Tunnel {
             name: name.into(),
@@ -628,6 +824,13 @@ pub(crate) mod tests {
                 ]),
             ),
             (
+                path("/active/1"),
+                object(vec![(
+                    ACTIVE,
+                    properties(vec![("Connection", path("/home").into_inner().into())]),
+                )]),
+            ),
+            (
                 path("/active/3"),
                 object(vec![(
                     ACTIVE,
@@ -669,11 +872,13 @@ pub(crate) mod tests {
             kind: kind.into(),
             used: 0,
             ssid: ssid.map(<[u8]>::to_vec),
+            shareable: true,
         };
         let network = parse(
             &objects,
             &[
                 profile("My home", "802-11-wireless", Some(b"Home"), "/home"),
+                profile("Old home", "802-11-wireless", Some(b"Home"), "/old_home"),
                 profile("Saved", "802-11-wireless", Some(b"Saved"), "/saved"),
                 profile("Work", "wireguard", None, "/vpn"),
                 profile("Wired", "802-3-ethernet", None, "/wired"),
@@ -702,6 +907,8 @@ pub(crate) mod tests {
             home.toggle(None),
             Some(Command::Disconnect(vec![path("/active/1")]))
         );
+        assert_eq!(home.share_profile(), Some(&path("/home")));
+        assert_eq!(network.saved_wifi[0].profile, path("/old_home"));
         assert!(matches!(saved.toggle(None), Some(Command::Connect { .. })));
         assert_eq!(office.toggle(None), None);
         assert!(matches!(cafe.toggle(None), Some(Command::Join { .. })));

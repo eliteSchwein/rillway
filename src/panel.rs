@@ -485,6 +485,7 @@ impl Ui {
         clipboard.set_clipboard(true);
         let clipboard_window = UiWindow::new(&clipboard, &windows)?;
         let center = ControlCenter::new()?;
+        center.set_wifi_share_font(fonts::monospace_family());
         let center_window = UiWindow::new(&center, &windows)?;
         let activity = ActivityWindow::new()?;
         let activity_window = UiWindow::new(&activity, &windows)?;
@@ -1016,6 +1017,19 @@ impl Ui {
                 }
             }
         });
+        center.on_share_row({
+            let events = events.clone();
+            move |row| {
+                if let Ok(row) = usize::try_from(row) {
+                    emit(&events, UiEvent::Center(CenterEvent::ShareRow(row)));
+                }
+            }
+        });
+        center.on_close_wifi_share(on_click(CenterEvent::CloseWifiShare));
+        center.on_copy_wifi({
+            let events = events.clone();
+            move |field| emit(&events, UiEvent::Center(CenterEvent::CopyWifi(field)))
+        });
         center.on_set_row_volume({
             let events = events.clone();
             move |row, share| {
@@ -1378,10 +1392,14 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     event_loop
         .handle()
         .insert_source(center_source, |event, _, panel: &mut Panel| {
-            if let ChannelEvent::Msg(state) = event {
-                panel.center.update(state);
-                panel.show_center();
+            match event {
+                ChannelEvent::Msg(center::Update::State(state)) => panel.center.update(state),
+                ChannelEvent::Msg(center::Update::WifiShare(id, result)) => {
+                    panel.center.update_wifi_share(id, result);
+                }
+                ChannelEvent::Closed => return,
             }
+            panel.show_center();
         })
         .map_err(|error| error.error)?;
     event_loop
@@ -2687,6 +2705,15 @@ impl Panel {
                 UiEvent::Color(event) => self.handle_color(event),
                 UiEvent::Center(event) => {
                     let request = self.center.handle(event);
+                    if let CenterEvent::CopyWifi(field) = event
+                        && let Some(text) = self.center.wifi_copy_text(field)
+                    {
+                        let copied = self
+                            .copy_requests
+                            .send(Arc::new(Content::SecretText(text)))
+                            .is_ok();
+                        self.center.wifi_copy_status(copied);
+                    }
                     if let CenterEvent::Power(_) = event {
                         // Would otherwise keep the keyboard from the lock screen.
                         self.close_popup();
@@ -3234,6 +3261,11 @@ impl Panel {
                     reply.edit(&key);
                     self.show_notifications();
                 }
+            }
+        } else if self.overlay == Some(CONTROL_CENTER) && self.center.is_sharing_wifi() {
+            if event.keysym == Keysym::Escape {
+                self.center.handle(CenterEvent::CloseWifiShare);
+                self.show_center();
             }
         } else if self.overlay == Some(CONTROL_CENTER) && self.center.is_asking() {
             if event.keysym == Keysym::Escape {
@@ -4872,6 +4904,7 @@ impl Panel {
             Some(SYSTEM) => self.watch_system(),
             Some(CONTROL_CENTER) => {
                 self.center.close();
+                self.center.show_wifi_share(&self.ui.center);
                 self.request_center(Some(center::Request::Watch(false)));
             }
             _ => {}
@@ -6556,6 +6589,71 @@ mod tests {
             actions.try_iter().collect::<Vec<_>>(),
             [Action::ToggleScreenSharePrivacy, Action::ToggleBlur]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn wifi_share_opens_from_the_network_row_and_clears_on_back() -> Result<(), Box<dyn Error>> {
+        let ui = Ui::new()?;
+        let (sender, events) = mpsc::channel();
+        ui.connect(&sender);
+        let mut view = CenterView::default();
+        view.update(center_ui::tests::state());
+        view.handle(CenterEvent::ToggleMenu(CenterMenu::Network));
+        view.show(&ui.center);
+
+        let window = &ui.center_window.window;
+        let (width, height) = center_ui::SIZE;
+        let render_menu = |height| {
+            render(window, width, height);
+            std::thread::sleep(Duration::from_millis(300));
+            update_timers_and_animations();
+            render(window, width, height)
+        };
+        render_menu(height);
+        click(window, 342.0, 136.0);
+        let UiEvent::Center(event @ CenterEvent::ShareRow(1)) = events.try_recv()? else {
+            panic!("the Share button should open the share view");
+        };
+        let Some(center::Request::ShareWifi(id, profile)) = view.handle(event) else {
+            panic!("a saved network should have a shareable profile");
+        };
+        assert_eq!(profile.as_str(), "/profile");
+        view.update_wifi_share(id, Ok(crate::network::tests::share_details()));
+        view.show(&ui.center);
+        let pixels = render_menu(height);
+        assert!(ui.center.get_wifi_share_has_qr());
+        let pixel = |x: usize, y: usize| pixels[y * width as usize + x];
+        assert_eq!(argb8888(pixel(18, 132)), [255, 255, 255, 255]);
+        assert!((145..190).any(|y| (30..75).any(|x| argb8888(pixel(x, y)) == [0, 0, 0, 255])));
+        click(window, 407.0, 141.0);
+        assert_eq!(
+            events.try_recv()?,
+            UiEvent::Center(CenterEvent::CopyWifi(crate::WifiField::Name))
+        );
+        assert_eq!(
+            view.wifi_copy_text(crate::WifiField::Name)
+                .unwrap()
+                .0
+                .as_str(),
+            r#"Home 123; Café:"west""#
+        );
+        let details = view.wifi_copy_text(crate::WifiField::Details).unwrap();
+        assert!(details.0.contains("Hidden network: Yes"));
+        assert!(details.0.ends_with(r#"key0123456789\with,delimiters;"#));
+
+        // The header remains reachable when the control center is height-limited.
+        render_menu(560);
+        click(window, 413.0, 111.0);
+        assert_eq!(
+            events.try_recv()?,
+            UiEvent::Center(CenterEvent::CloseWifiShare)
+        );
+        view.handle(CenterEvent::CloseWifiShare);
+        view.update_wifi_share(id, Ok(crate::network::tests::share_details()));
+        view.show(&ui.center);
+        assert!(!ui.center.get_wifi_share_open());
+        assert!(ui.center.get_wifi_share_password().is_empty());
         Ok(())
     }
 
