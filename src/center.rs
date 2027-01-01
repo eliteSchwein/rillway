@@ -112,7 +112,7 @@ pub(crate) enum Request {
 }
 
 pub(crate) enum Update {
-    State(State),
+    State(Box<State>),
     WifiShare(u64, Result<network::WifiShare, &'static str>),
 }
 
@@ -241,7 +241,7 @@ impl Service {
                         time.elapsed() < SCAN_TIME && network.scanned == previous
                     })
             });
-            if !publish(Update::State(self.state.clone())) {
+            if !publish(Update::State(Box::new(self.state.clone()))) {
                 return;
             }
         }

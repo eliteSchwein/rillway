@@ -1393,7 +1393,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         .handle()
         .insert_source(center_source, |event, _, panel: &mut Panel| {
             match event {
-                ChannelEvent::Msg(center::Update::State(state)) => panel.center.update(state),
+                ChannelEvent::Msg(center::Update::State(state)) => panel.center.update(*state),
                 ChannelEvent::Msg(center::Update::WifiShare(id, result)) => {
                     panel.center.update_wifi_share(id, result);
                 }
