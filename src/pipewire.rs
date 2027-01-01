@@ -16,6 +16,16 @@ pub(crate) struct Object {
     interface: String,
     #[serde(default)]
     info: Option<Info>,
+    props: Option<HashMap<String, Value>>,
+    #[serde(default)]
+    metadata: Vec<Metadata>,
+}
+
+#[derive(Deserialize)]
+struct Metadata {
+    subject: u32,
+    key: String,
+    value: Value,
 }
 
 #[derive(Default, Deserialize)]
@@ -41,6 +51,33 @@ impl Info {
             value => value.as_u64()?.try_into().ok(),
         }
     }
+
+    pub(crate) fn is_monitor_port(&self) -> bool {
+        self.props
+            .as_ref()
+            .and_then(|props| props.get("port.monitor"))
+            == Some(&Value::Bool(true))
+    }
+}
+
+/// The active default, which may differ from the configured preference if a device is unplugged.
+pub(crate) fn default_sink(objects: &[Object]) -> Option<&str> {
+    objects
+        .iter()
+        .filter(|object| object.interface.rsplit(':').next() == Some("Metadata"))
+        .filter(|object| {
+            object
+                .props
+                .as_ref()
+                .and_then(|props| props.get("metadata.name"))
+                .and_then(Value::as_str)
+                == Some("default")
+        })
+        .flat_map(|object| &object.metadata)
+        .find(|entry| entry.subject == 0 && entry.key == "default.audio.sink")?
+        .value
+        .get("name")?
+        .as_str()
 }
 
 pub(crate) fn read() -> io::Result<Vec<Object>> {

@@ -1110,6 +1110,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
 
     let (level_updates, level_source) = channel::channel();
     let visualizer = visualizer::start(move |update| level_updates.send(update).is_ok())?;
+    let (output_levels, output_level_source) = channel::channel();
+    let output_visualizer = visualizer::start(move |update| output_levels.send(update).is_ok())?;
 
     let (desktop_updates, desktop_source) = channel::channel();
     let switcher = hyprland::start(move |state| desktop_updates.send(state).is_ok())?;
@@ -1288,6 +1290,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         artwork: None,
         media_requests,
         visualizer,
+        output_visualizer,
+        output_levels: Rc::new(VecModel::default()),
         levels,
         small_levels,
         menu: None,
@@ -1557,6 +1561,23 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         .map_err(|error| error.error)?;
     event_loop
         .handle()
+        .insert_source(
+            output_level_source,
+            |event, _, panel: &mut Panel| match event {
+                ChannelEvent::Msg(visualizer::Update::Levels(levels)) => {
+                    if panel.output_levels.row_count() == 0 {
+                        panel.output_levels.set_vec(levels.to_vec());
+                    } else {
+                        show_levels(&panel.output_levels, levels.as_slice());
+                    }
+                }
+                ChannelEvent::Msg(visualizer::Update::Unavailable) => panel.output_levels.clear(),
+                ChannelEvent::Closed => {}
+            },
+        )
+        .map_err(|error| error.error)?;
+    event_loop
+        .handle()
         .insert_source(desktop_source, |event, _, panel: &mut Panel| {
             if let ChannelEvent::Msg(state) = event {
                 panel.desktops = state;
@@ -1656,6 +1677,7 @@ struct SlintSurface<S = LayerSurface> {
     ui: UiWindow,
     /// How much to enlarge the contents at a size.
     zoom: fn((u32, u32)) -> f32,
+    format: wl_shm::Format,
     buffer: Option<Buffer>,
     pixels: Vec<PremultipliedRgbaColor>,
     logical_size: Option<(u32, u32)>,
@@ -1670,6 +1692,7 @@ impl<S: WaylandSurface> SlintSurface<S> {
             layer,
             ui,
             zoom: |_| 1.0,
+            format: wl_shm::Format::Argb8888,
             buffer: None,
             pixels: Vec::new(),
             logical_size: None,
@@ -1740,10 +1763,7 @@ impl<S: WaylandSurface> SlintSurface<S> {
             .filter(|buffer| pool.canvas(buffer).is_some());
         let buffer = match reusable {
             Some(buffer) => buffer,
-            None => {
-                pool.create_buffer(width, height, width * 4, wl_shm::Format::Argb8888)?
-                    .0
-            }
+            None => pool.create_buffer(width, height, width * 4, self.format)?.0,
         };
         let bytes = pool.canvas(&buffer).ok_or("the new buffer is in use")?;
         for (pixel, bytes) in self.pixels.iter().zip(bytes.as_chunks_mut::<4>().0) {
@@ -1874,12 +1894,17 @@ impl Bar {
 
     /// Windows can use the space of an empty bar. Applied by the next commit.
     fn reserve_space(&self) {
-        let height = if self.arrangement.is_empty() {
+        self.surface
+            .layer
+            .set_exclusive_zone(self.reserved_height() as i32);
+    }
+
+    fn reserved_height(&self) -> u32 {
+        if self.arrangement.is_empty() {
             0
         } else {
-            BAR_HEIGHT as i32
-        };
-        self.surface.layer.set_exclusive_zone(height);
+            BAR_HEIGHT
+        }
     }
 
     /// Below an element if possible, or else where it would usually be.
@@ -2190,6 +2215,8 @@ struct Panel {
     media_requests: Sender<media::Request>,
     /// Receives whose sound to visualize, or `None` to stop.
     visualizer: Sender<Option<visualizer::Source>>,
+    output_visualizer: Sender<Option<visualizer::Source>>,
+    output_levels: Rc<VecModel<i32>>,
     /// The heights of its bars in the radio.
     levels: Rc<VecModel<i32>>,
     /// The same for the small one, which all outputs share.
@@ -2324,6 +2351,16 @@ impl Panel {
             picker.draw(&self.qh)?;
         }
         for dashboard in &mut self.dashboards {
+            if let Some(size) = dashboard.surface.logical_size {
+                let reserved = self
+                    .bars
+                    .iter()
+                    .find(|bar| bar.output_name == dashboard.monitor)
+                    .map_or(0, Bar::reserved_height);
+                dashboard
+                    .ui
+                    .set_top_inset(reserved as f32 / dashboard::zoom(size));
+            }
             dashboard.surface.draw(&mut dashboard.pool, &self.qh)?;
         }
         Ok(())
@@ -3080,6 +3117,12 @@ impl Panel {
             }
         }
         self.watch_system();
+        self.watch_output_audio();
+    }
+
+    fn watch_output_audio(&self) {
+        let source = (!self.dashboards.is_empty()).then_some(visualizer::Source::DefaultOutput);
+        let _ = self.output_visualizer.send(source);
     }
 
     fn new_dashboard(&self, bar: &Bar) -> Result<Dashboard, Box<dyn Error>> {
@@ -3087,15 +3130,18 @@ impl Panel {
         dashboard::show_platform(&ui);
         dashboard::show_time(&ui, &self.status);
         dashboard::show_media(&ui, self.players.current());
+        ui.set_spectrum_maximum(visualizer::MAX_LEVEL);
+        ui.set_spectrum(ModelRc::from(self.output_levels.clone()));
         self.show_measurements(&ui.global::<SystemState>());
         let layer = self.layer_shell.create_layer_surface(
             &self.qh,
             self.compositor.create_surface(&self.qh),
-            Layer::Bottom,
+            Layer::Background,
             Some("rillway-dashboard"),
             Some(&bar.output),
         );
         layer.set_anchor(Anchor::all());
+        layer.set_exclusive_zone(-1);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         // Clicks reach what is behind it.
         let nothing = Region::new(&self.compositor)?;
@@ -3105,6 +3151,9 @@ impl Panel {
         layer.commit();
         let mut surface = SlintSurface::new(layer, window);
         surface.zoom = dashboard::zoom;
+        // A rounded fractional scale can leave the last row or column untouched by Slint.
+        // Publish the dashboard as opaque across the whole Wayland buffer.
+        surface.format = wl_shm::Format::Xrgb8888;
         surface.scale = bar.surface.scale;
         Ok(Dashboard {
             monitor: bar.output_name.clone(),
@@ -3751,7 +3800,7 @@ impl Panel {
             bar: bar_settings,
             // Applied together with the colors.
             font: _,
-            dashboard: _,
+            dashboard,
             tray,
             notifications,
             // Read when the screen is locked.
@@ -3775,7 +3824,7 @@ impl Panel {
             self.hidden_tray = tray.hidden;
             self.show_tray_items();
         }
-        let wallpapers = Wallpapers::new(&wallpaper);
+        let wallpapers = Wallpapers::new(&wallpaper).excluding_dashboards(&dashboard.monitors);
         if wallpapers != self.shown_wallpapers {
             if self.wallpapers.send(wallpapers.clone()).is_err() {
                 eprintln!("rillway: wallpapers are unavailable");
@@ -5089,6 +5138,7 @@ impl LayerShellHandler for Panel {
         } else if let Some(index) = self.dashboard_of(surface) {
             self.dashboards.remove(index);
             self.watch_system();
+            self.watch_output_audio();
         } else {
             self.preview
                 .take_if(|preview| preview.surface.layer.wl_surface() == surface);
@@ -5791,11 +5841,15 @@ mod tests {
         let ui = Ui::new()?;
         let (dashboard, window) = ui.new_dashboard(&Look::read(&ui.system.global::<Theme>()))?;
         let state = dashboard.global::<SystemState>();
+        dashboard.set_spectrum_maximum(visualizer::MAX_LEVEL);
+        let spectrum = Rc::new(VecModel::from(vec![0; visualizer::BARS]));
+        dashboard.set_spectrum(ModelRc::from(spectrum.clone()));
         dashboard::show_time(&dashboard, &Status::default());
         monitor_ui::show_status(&state, &Status::default());
         let shown = |report: &Report, (width, height)| {
             monitor_ui::show(&state, report, &Snapshot::default());
             let scale_factor = dashboard::zoom((width, height));
+            dashboard.set_top_inset(BAR_HEIGHT as f32 / scale_factor);
             window
                 .window
                 .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
@@ -5812,9 +5866,23 @@ mod tests {
             programs: (0..40).map(program).collect(),
             ..Report::default()
         };
-        for size in [(1024, 600), (3840, 2160), (1080, 1920), (320, 200)] {
+        for size in [
+            (800, 480),
+            (1024, 600),
+            (3840, 2160),
+            (1080, 1920),
+            (320, 200),
+        ] {
             let empty = shown(&Report::default(), size);
-            assert!(empty.iter().all(|pixel| pixel.alpha > 200), "{size:?}");
+            assert!(
+                empty
+                    .chunks_exact(size.0 as usize)
+                    .take(size.1 as usize - 1)
+                    .all(|row| row[..size.0 as usize - 1]
+                        .iter()
+                        .all(|pixel| pixel.alpha == 255)),
+                "{size:?}"
+            );
             // The list of programs reaches the lower edge, and nothing is below it.
             let busy = shown(&report, size);
             let changed = busy
@@ -5824,6 +5892,16 @@ mod tests {
             let last_row = changed.unwrap_or_default() / size.0 as usize;
             let share = last_row as f32 / size.1 as f32;
             assert!((0.5..0.99).contains(&share), "{size:?}: {share}");
+            show_levels(&spectrum, &[65; visualizer::BARS]);
+            let playing = shown(&report, size);
+            assert!(
+                playing
+                    .iter()
+                    .zip(&busy)
+                    .any(|(new, old)| argb8888(*new) != argb8888(*old)),
+                "{size:?}"
+            );
+            show_levels(&spectrum, &[0; visualizer::BARS]);
         }
         Ok(())
     }

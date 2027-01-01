@@ -132,7 +132,7 @@ impl Players {
     /// Returns whose sound to visualize, or `None` while the current player is silent.
     pub(crate) fn audible(&self) -> Option<Source> {
         let current = self.current().filter(|media| media.playing)?;
-        Some(Source {
+        Some(Source::Player {
             player: current.process?,
             players: self.list.iter().filter_map(|media| media.process).collect(),
         })
@@ -816,7 +816,7 @@ pub(crate) mod tests {
             ],
             selected: 1,
         };
-        let source = Source {
+        let source = Source::Player {
             player: 2,
             players: vec![1, 2, 3],
         };

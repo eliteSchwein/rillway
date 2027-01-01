@@ -564,8 +564,9 @@ impl Photographer<'_> {
 
     /// The desktop without any windows, for monitors that are connected later.
     pub(crate) fn wallpaper(&mut self, monitor: &str) -> Desktop {
-        let wallpapers = Wallpapers::new(&self.settings.wallpaper);
-        let texture = wallpapers.image_for(monitor).and_then(|path| {
+        let wallpapers = Wallpapers::new(&self.settings.wallpaper)
+            .excluding_dashboards(&self.settings.dashboard.monitors);
+        let texture = wallpapers.background_for(monitor).and_then(|path| {
             let load = || {
                 let texture = self
                     .renderer

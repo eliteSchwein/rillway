@@ -1,11 +1,11 @@
-//! Reads the levels of the sound that a media player makes from `cava`.
+//! Reads the audio spectrum from `cava`.
 
 use std::{
     collections::HashMap,
     io::{self, BufRead, BufReader, Write},
     process::{Child, ChildStdout, Command, Stdio},
     sync::mpsc::{self, RecvTimeoutError, Sender},
-    thread,
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -17,7 +17,7 @@ use crate::{
 /// Fills the space next to the cover in `radio.slint`, at four pixels for each bar.
 pub(crate) const BARS: usize = 66;
 /// The height of the highest bar there in pixels, which makes finer steps useless.
-const MAX_LEVEL: i32 = 130;
+pub(crate) const MAX_LEVEL: i32 = 130;
 /// The same for the small visualizer in `top-bar.slint`.
 pub(crate) const SMALL_BARS: usize = 10;
 const MAX_SMALL_LEVEL: i32 = 18;
@@ -39,13 +39,15 @@ const INTERVAL: Duration = Duration::from_secs(2);
 const START_TIME: Duration = Duration::from_secs(2);
 const START_STEP: Duration = Duration::from_millis(50);
 
-/// The media player to listen to.
+/// What to listen to.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Source {
-    /// Its process.
-    pub(crate) player: u32,
-    /// The processes of all players, because one may have started another.
-    pub(crate) players: Vec<u32>,
+pub(crate) enum Source {
+    Player {
+        player: u32,
+        /// The processes of all players, because one may have started another.
+        players: Vec<u32>,
+    },
+    DefaultOutput,
 }
 
 #[derive(Debug, PartialEq)]
@@ -56,7 +58,7 @@ pub(crate) enum Update {
     Unavailable,
 }
 
-/// The returned channel chooses the player, or stops the visualizer with `None`. It ends once
+/// The returned channel chooses the source, or stops the visualizer with `None`. It ends once
 /// that is dropped.
 pub(crate) fn start(
     publish: impl Fn(Update) -> bool + Clone + Send + 'static,
@@ -65,7 +67,7 @@ pub(crate) fn start(
     thread::Builder::new()
         .name("visualizer".into())
         .spawn(move || {
-            let mut cava: Option<Child> = None;
+            let mut cava: Option<Capture> = None;
             let mut source: Option<Source> = None;
             let mut next_look = Instant::now();
             let mut has_failed = false;
@@ -83,45 +85,47 @@ pub(crate) fn start(
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
                 let Some(source) = &source else {
-                    if let Some(child) = cava.take() {
-                        stop(child);
+                    if let Some(capture) = cava.take() {
+                        capture.stop();
                     }
                     continue;
                 };
-                let child = match cava.take().map_or_else(|| spawn(publish.clone()), Ok) {
-                    Ok(child) => cava.insert(child),
+                let capture = match cava.take().map_or_else(|| spawn(publish.clone()), Ok) {
+                    Ok(capture) => cava.insert(capture),
                     Err(error) => {
                         eprintln!("rillway: the visualizer needs cava: {error}");
                         publish(Update::Unavailable);
                         return;
                     }
                 };
-                if let Err(error) = connect(child.id(), source)
+                if let Err(error) = connect(&mut capture.child, source)
                     && !std::mem::replace(&mut has_failed, true)
                 {
                     eprintln!("rillway: could not connect the visualizer: {error}");
                 }
+                if matches!(capture.child.try_wait(), Ok(Some(_))) {
+                    break;
+                }
                 next_look = Instant::now() + INTERVAL;
             }
-            if let Some(child) = cava {
-                stop(child);
+            if let Some(capture) = cava {
+                capture.stop();
+                publish(Update::Unavailable);
             }
         })?;
     Ok(sender)
 }
 
-/// Lets `cava` hear all streams of the player and nothing else.
-fn connect(cava: u32, source: &Source) -> io::Result<()> {
+/// Connects `cava` to the selected playback streams or the default output's monitor ports.
+fn connect(cava: &mut Child, source: &Source) -> io::Result<()> {
     let started = Instant::now();
     let changes = loop {
         let objects = pipewire::read()?;
-        let changes = find_changes(&objects, cava, |process| {
-            streams::player_of(process, &source.players) == Some(source.player)
-        });
+        let changes = find_changes(&objects, cava.id(), source);
         if let Some(changes) = changes {
             break changes;
         }
-        if started.elapsed() > START_TIME {
+        if cava.try_wait()?.is_some() || started.elapsed() > START_TIME {
             return Err(io::Error::other("cava does not use PipeWire"));
         }
         thread::sleep(START_STEP);
@@ -131,7 +135,13 @@ fn connect(cava: u32, source: &Source) -> io::Result<()> {
         link_ports(&["-d", &link.to_string()])?;
     }
     for (output, input) in changes.missing {
-        link_ports(&[&output.to_string(), &input.to_string()])?;
+        let output = output.to_string();
+        let input = input.to_string();
+        match source {
+            Source::Player { .. } => link_ports(&[&output, &input])?,
+            // Monitoring a sink must not keep an idle audio device awake.
+            Source::DefaultOutput => link_ports(&["-P", &output, &input])?,
+        }
     }
     Ok(())
 }
@@ -155,7 +165,7 @@ struct Changes {
 }
 
 /// Returns `None` if `cava` is not ready yet.
-fn find_changes(objects: &[Object], cava: u32, is_wanted: impl Fn(u32) -> bool) -> Option<Changes> {
+fn find_changes(objects: &[Object], cava: u32, source: &Source) -> Option<Changes> {
     let clients: HashMap<u32, &Info> = of_type(objects, "Client").collect();
     let nodes: HashMap<u32, &Info> = of_type(objects, "Node").collect();
     let process_of = |node: &Info| {
@@ -164,25 +174,38 @@ fn find_changes(objects: &[Object], cava: u32, is_wanted: impl Fn(u32) -> bool) 
             .number("application.process.id")
     };
     // The ports of all nodes that match, with their channels.
-    let ports = |direction: &str, matches: &dyn Fn(&Info) -> bool| -> Vec<(u32, Option<&str>)> {
-        of_type(objects, "Port")
-            .filter(|(_, port)| {
-                port.text("port.direction") == Some(direction)
-                    && port
-                        .number("node.id")
-                        .and_then(|node| nodes.get(&node))
-                        .is_some_and(|node| matches(node))
-            })
-            .map(|(id, port)| (id, port.text("audio.channel")))
-            .collect()
-    };
-    let inputs = ports("in", &|node| process_of(node) == Some(cava));
+    let ports =
+        |direction: &str, matches: &dyn Fn(&Info, &Info) -> bool| -> Vec<(u32, Option<&str>)> {
+            of_type(objects, "Port")
+                .filter(|(_, port)| {
+                    port.text("port.direction") == Some(direction)
+                        && port
+                            .number("node.id")
+                            .and_then(|node| nodes.get(&node))
+                            .is_some_and(|node| matches(node, port))
+                })
+                .map(|(id, port)| (id, port.text("audio.channel")))
+                .collect()
+        };
+    let inputs = ports("in", &|node, _| process_of(node) == Some(cava));
     if inputs.is_empty() {
         return None;
     }
-    let outputs = ports("out", &|node| {
-        node.text("media.class") == Some("Stream/Output/Audio")
-            && process_of(node).is_some_and(&is_wanted)
+    let default_sink = match source {
+        Source::DefaultOutput => pipewire::default_sink(objects),
+        Source::Player { .. } => None,
+    };
+    let outputs = ports("out", &|node, port| match source {
+        Source::Player { player, players } => {
+            node.text("media.class") == Some("Stream/Output/Audio")
+                && process_of(node)
+                    .is_some_and(|process| streams::player_of(process, players) == Some(*player))
+        }
+        Source::DefaultOutput => {
+            default_sink.is_some_and(|name| node.text("node.name") == Some(name))
+                && node.text("media.class") == Some("Audio/Sink")
+                && port.is_monitor_port()
+        }
     });
     let mut missing = Vec::new();
     for (output, channel) in outputs {
@@ -211,7 +234,19 @@ fn find_changes(objects: &[Object], cava: u32, is_wanted: impl Fn(u32) -> bool) 
     Some(Changes { missing, outdated })
 }
 
-fn spawn(publish: impl Fn(Update) -> bool + Send + 'static) -> io::Result<Child> {
+struct Capture {
+    child: Child,
+    reader: JoinHandle<()>,
+}
+
+impl Capture {
+    fn stop(self) {
+        stop(self.child);
+        let _ = self.reader.join();
+    }
+}
+
+fn spawn(publish: impl Fn(Update) -> bool + Send + 'static) -> io::Result<Capture> {
     let mut child = Command::new("cava")
         .args(["-p", "/dev/stdin"])
         // PipeWire would connect it to the speakers, or even to a microphone.
@@ -237,11 +272,13 @@ fn spawn(publish: impl Fn(Update) -> bool + Send + 'static) -> io::Result<Child>
                 .name("visualizer-levels".into())
                 .spawn(move || read(output, publish))
         });
-    if let Err(error) = result {
-        stop(child);
-        return Err(error);
+    match result {
+        Ok(reader) => Ok(Capture { child, reader }),
+        Err(error) => {
+            stop(child);
+            Err(error)
+        }
     }
-    Ok(child)
 }
 
 fn stop(mut child: Child) {
@@ -255,6 +292,7 @@ fn stop(mut child: Child) {
 fn configuration() -> String {
     format!(
         "[general]\nbars = {BARS}\nframerate = {FRAME_RATE}\n\
+         [input]\nmethod = pipewire\n\
          [output]\nmethod = raw\nraw_target = /dev/stdout\ndata_format = ascii\n\
          ascii_max_range = {MAX_LEVEL}\nchannels = mono\n"
     )
@@ -274,7 +312,9 @@ fn read(output: ChildStdout, publish: impl Fn(Update) -> bool) {
             }
         }
     }
-    publish(Update::Levels(Box::new([0; BARS])));
+    if shown.is_some_and(|levels| levels != [0; BARS]) {
+        publish(Update::Levels(Box::new([0; BARS])));
+    }
 }
 
 fn parse(line: &str) -> Option<[i32; BARS]> {
@@ -314,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn cava_only_hears_the_streams_of_the_player() -> serde_json::Result<()> {
+    fn cava_links_follow_the_selected_source() -> serde_json::Result<()> {
         use serde_json::{Value, json};
 
         let object = |id: u32, kind: &str, props: Value| json!({"id": id, "type": format!("PipeWire:Interface:{kind}"), "info": {"props": props}});
@@ -355,11 +395,19 @@ mod tests {
             // Cava.
             node(50, 3, recording),
         ];
-        let changes = |objects: &[Value]| -> serde_json::Result<Option<Changes>> {
+        let changes = |objects: &[Value], source: &Source| -> serde_json::Result<Option<Changes>> {
             let objects: Vec<Object> = serde_json::from_value(objects.into())?;
-            Ok(find_changes(&objects, 300, |process| process == 100))
+            let mut found = find_changes(&objects, 300, source);
+            if let Some(changes) = &mut found {
+                changes.missing.sort_unstable();
+            }
+            Ok(found)
         };
-        assert_eq!(changes(&objects)?, None);
+        let player = Source::Player {
+            player: 100,
+            players: vec![100],
+        };
+        assert_eq!(changes(&objects, &player)?, None);
 
         objects.extend([
             port(51, 50, "in", "FL"),
@@ -373,11 +421,37 @@ mod tests {
             missing: vec![(12, 52), (21, 51), (21, 52)],
             outdated: vec![61],
         };
-        let mut found = changes(&objects)?;
-        if let Some(changes) = &mut found {
-            changes.missing.sort_unstable();
+        assert_eq!(changes(&objects, &player)?, Some(expected));
+
+        for (id, name) in [(70, "speakers"), (80, "headphones")] {
+            objects.push(object(
+                id,
+                "Node",
+                json!({"media.class": "Audio/Sink", "node.name": name}),
+            ));
+            objects.push(object(id + 1, "Port", json!({
+                "node.id": id, "port.direction": "out", "audio.channel": "FL", "port.monitor": true
+            })));
+            objects.push(port(id + 2, id, "out", "FR"));
         }
-        assert_eq!(found, Some(expected));
+        let default = |name| {
+            json!({
+                "id": 90, "type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "default"},
+                "metadata": [
+                    {"subject": 0, "key": "default.configured.audio.sink", "value": {"name": "speakers"}},
+                    {"subject": 0, "key": "default.audio.sink", "value": {"name": name}}
+                ]
+            })
+        };
+        for (name, port) in [("speakers", 71), ("headphones", 81)] {
+            objects.push(default(name));
+            let expected = Changes {
+                missing: vec![(port, 51)],
+                outdated: vec![60, 61],
+            };
+            assert_eq!(changes(&objects, &Source::DefaultOutput)?, Some(expected));
+            objects.pop();
+        }
         Ok(())
     }
 }

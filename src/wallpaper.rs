@@ -50,6 +50,7 @@ pub(crate) struct Wallpapers {
     /// `None` leaves the background to other programs.
     image: Option<PathBuf>,
     monitors: BTreeMap<String, PathBuf>,
+    dashboards: Vec<String>,
     /// `None` changes them at once.
     transition: Option<Duration>,
 }
@@ -64,12 +65,25 @@ impl Wallpapers {
                 .iter()
                 .filter_map(|(monitor, path)| Some((monitor.clone(), read(path)?)))
                 .collect(),
+            dashboards: Vec::new(),
             transition: match settings.transition {
                 Transition::Glitch => Some(Duration::from_millis(settings.duration.into())),
                 Transition::None => None,
             }
             .filter(|duration| !duration.is_zero()),
         }
+    }
+
+    pub(crate) fn excluding_dashboards(mut self, monitors: &[String]) -> Self {
+        self.dashboards = monitors.to_vec();
+        self
+    }
+
+    pub(crate) fn background_for(&self, monitor: &str) -> Option<&Path> {
+        if self.dashboards.iter().any(|name| name == monitor) {
+            return None;
+        }
+        self.image_for(monitor)
     }
 
     /// The one that decides about the colors.
@@ -186,7 +200,7 @@ impl Engine {
                 .info(&output)
                 .and_then(|info| info.name)
                 .unwrap_or_default();
-            let path = self.wallpapers.image_for(&name).map(Path::to_path_buf);
+            let path = self.wallpapers.background_for(&name).map(Path::to_path_buf);
             if let Err(error) = self.update_output(&output, path.as_deref()) {
                 let path = path.unwrap_or_default();
                 eprintln!("rillway: could not show {}: {error}", path.display());
@@ -515,6 +529,13 @@ mod tests {
         assert_eq!(Wallpapers::new(&settings).transition, None);
         assert_eq!(Wallpapers::default().image_for("DP-1"), None);
         assert_eq!(wallpapers.main_image(), Some(Path::new("/all.png")));
+        let dashboard = wallpapers.excluding_dashboards(&["DP-1".into()]);
+        assert_eq!(dashboard.background_for("DP-1"), None);
+        assert_eq!(
+            dashboard.background_for("DP-2"),
+            Some(Path::new("/all.png"))
+        );
+        assert_eq!(dashboard.image_for("DP-1"), Some(Path::new("/one.png")));
         settings.image.clear();
         assert_eq!(
             Wallpapers::new(&settings).main_image(),

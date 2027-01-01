@@ -371,19 +371,18 @@ export component DashboardWindow inherits Window {
     in property <bool> has-media;
     in property <bool> media-playing;
     in property <string> media;
+    in property <[int]> spectrum;
+    in property <int> spectrum-maximum;
+    in property <length> top-inset;
     // The operating system and its kernel.
     in property <string> platform;
 
     private property <length> margin: 12px;
-    private property <length> header: 76px;
+    private property <length> header: root.top-inset + 76px;
     private property <length> footer: 24px;
 
     title: "Rillway dashboard";
-    background: transparent;
-
-    Rectangle {
-        background: Theme.ink.with-alpha(94%);
-    }
+    background: Theme.ink.with-alpha(100%);
 
     for line in ceil(root.height / 4px): Rectangle {
         y: line * 4px;
@@ -399,9 +398,9 @@ export component DashboardWindow inherits Window {
 
     HorizontalLayout {
         x: 0px;
-        y: 0px;
+        y: root.top-inset;
         width: root.width - root.margin - 4px;
-        height: root.header;
+        height: root.header - root.top-inset;
         spacing: 16px;
 
         Clock {
@@ -592,6 +591,16 @@ export component DashboardWindow inherits Window {
                         percent: gpu.memory-percent;
                         detail: gpu.memory;
                     }
+                }
+            }
+
+            if root.spectrum.length > 0: Section {
+                title: "AUDIO OUTPUT";
+
+                NeonGraph {
+                    height: 52px;
+                    values: root.spectrum;
+                    top: root.spectrum-maximum;
                 }
             }
 

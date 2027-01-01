@@ -184,7 +184,7 @@ The page `Font` in the settings lists the installed fonts, and typing filters th
 
 ## Dashboard
 
-The page `Dashboard` in the settings turns a whole screen into a system monitor, for example a small one that is otherwise unused. It shows what the system window does, with the time, the date and what is playing at the top. It lies between the wallpaper and the windows, takes no clicks, and leaves room for the bar if there is one. The contents grow with the screen.
+The page `Dashboard` in the settings turns a screen into a system monitor. It replaces that screen's wallpaper with a three-column layout for the processor, memory, graphics, programs, network, battery and drives. The clock, date and current track sit across the top. It takes no clicks and leaves room for the bar. With `cava` and PipeWire's `pw-dump` and `pw-link`, the audio spectrum follows the default output and shows playback from all apps routed to it.
 
 In the configuration, it is a list of connectors:
 
