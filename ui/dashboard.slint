@@ -1,6 +1,14 @@
 import { BarText, ClockText, Theme } from "common.slint";
 import { BatteryReadings, Levels, Speed, SystemProgram, SystemState } from "system.slint";
 
+// How long the picture is still disturbed, in steps. The clock counts it down, and everything that
+// is disturbed follows it.
+global Glitch {
+    in-out property <int> left;
+    // Jumps from side to side.
+    out property <length> offset: root.left == 0 ? 0px : (mod(root.left * 7, 5) - 2) * 3px;
+}
+
 // Slanted cells that light up from the left.
 component CellBar inherits Rectangle {
     in property <int> percent;
@@ -70,7 +78,7 @@ component Meter inherits VerticalLayout {
     }
 }
 
-// One bar for each of the last seconds, dim with a bright end.
+// One bar for each of the last seconds. Its end glows, and the rest fades away from it.
 component NeonGraph inherits Rectangle {
     in property <[int]> values;
     // The value that reaches the full height.
@@ -89,7 +97,18 @@ component NeonGraph inherits Rectangle {
         y: root.hanging ? 0px : parent.height - self.height;
         width: max(1px, floor(root.pitch / 1px) * 1px - 2px);
         height: max(2px, min(1, percent / root.top) * parent.height);
-        background: self.color-now.with-alpha(32%);
+        background: root.hanging
+            ? @linear-gradient(0deg, self.color-now.with-alpha(60%) 0%, self.color-now.with-alpha(8%) 100%)
+            : @linear-gradient(180deg, self.color-now.with-alpha(60%) 0%, self.color-now.with-alpha(8%) 100%);
+
+        // The halo reaches into the gaps between the bars.
+        Rectangle {
+            x: -1px;
+            y: root.hanging ? parent.height - 4px : -2px;
+            width: parent.width + 2px;
+            height: 6px;
+            background: parent.color-now.with-alpha(28%);
+        }
 
         Rectangle {
             y: root.hanging ? parent.height - 2px : 0px;
@@ -108,6 +127,19 @@ component Ring inherits Rectangle {
 
     width: 128px;
     height: 128px;
+
+    // The glow behind the lit ticks.
+    if root.lit > 0: Path {
+        private property <angle> end: 135deg + (root.lit - 1) * 270deg / (root.ticks - 1);
+
+        width: 100%;
+        height: 100%;
+        viewbox-width: 128;
+        viewbox-height: 128;
+        commands: "M " + (64 + 53.5 * cos(135deg)) + " " + (64 + 53.5 * sin(135deg)) + " A 53.5 53.5 0 " + (root.lit > 30 ? 1 : 0) + " 1 " + (64 + 53.5 * cos(self.end)) + " " + (64 + 53.5 * sin(self.end));
+        stroke: Levels.tint(root.percent).with-alpha(22%);
+        stroke-width: 15px;
+    }
 
     for tick in root.ticks: Path {
         private property <angle> turn: 135deg + tick * 270deg / (root.ticks - 1);
@@ -156,51 +188,123 @@ component Ring inherits Rectangle {
     }
 }
 
-// A frame with a title tab and a cut corner. Its height follows the contents.
+// A glowing frame with a title tab, brackets and a cut corner. Its height follows the contents.
 component Section inherits Rectangle {
     in property <string> title;
     in property <string> note;
+    // Something in it is overloaded.
+    in property <bool> alert;
 
     private property <float> w: self.width / 1px - 1;
     private property <float> h: self.height / 1px - 1;
     private property <float> tab: name.preferred-width / 1px + 34;
+    private property <color> accent: root.alert ? Theme.yellow : Theme.red;
+    private property <int> slashes: root.alert ? 6 : 3;
+    // The lower edge has a step on the left, and the corner on the right is cut.
+    private property <string> outline: "M 0 0 L " + root.w + " 0 L " + root.w + " " + (root.h - 14) + " L " + (root.w - 14) + " " + root.h + " L 76 " + root.h + " L 71 " + (root.h - 4) + " L 0 " + (root.h - 4) + " Z";
 
+    // The glow around the frame.
     Path {
         width: 100%;
         height: 100%;
         viewbox-width: root.w;
         viewbox-height: root.h;
-        commands: "M 0 0 L " + root.w + " 0 L " + root.w + " " + (root.h - 11) + " L " + (root.w - 11) + " " + root.h + " L 0 " + root.h + " Z";
-        fill: Theme.surface;
-        stroke: Theme.red-muted;
+        commands: root.outline;
+        stroke: root.accent.with-alpha(16%);
+        stroke-width: 6px;
+    }
+
+    // The grid behind it shines through.
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: root.w;
+        viewbox-height: root.h;
+        commands: root.outline;
+        fill: Theme.surface.with-alpha(82%);
+        stroke: root.alert ? Theme.yellow.with-alpha(70%) : Theme.red-muted;
         stroke-width: 1px;
+    }
+
+    // Light that falls from the upper edge.
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: root.width - 2px;
+        height: min(root.height - 20px, 64px);
+        background: @linear-gradient(180deg, root.accent.with-alpha(18%) 0%, root.accent.with-alpha(0%) 100%);
+    }
+
+    // A bracket in the upper corner.
+    Path {
+        x: root.width - 18px;
+        y: 0px;
+        width: 18px;
+        height: 18px;
+        viewbox-width: 18;
+        viewbox-height: 18;
+        commands: "M 0 0 L 18 0 L 18 18 L 16 18 L 16 2 L 0 2 Z";
+        fill: root.alert ? Theme.yellow : Theme.cyan;
     }
 
     // The heavy edge along the cut corner.
     Path {
-        x: root.width - 16px;
-        y: root.height - 16px;
-        width: 16px;
-        height: 16px;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        commands: "M 16 0 L 16 5 L 5 16 L 0 16 Z";
-        fill: Theme.red;
+        x: root.width - 20px;
+        y: root.height - 20px;
+        width: 20px;
+        height: 20px;
+        viewbox-width: 20;
+        viewbox-height: 20;
+        commands: "M 20 0 L 20 6 L 6 20 L 0 20 Z";
+        fill: root.accent;
+    }
+
+    // The heavy edge along the step.
+    Rectangle {
+        x: 0px;
+        y: root.height - 6px;
+        width: 70px;
+        height: 2px;
+        background: root.accent;
+    }
+
+    // What the disturbance leaves behind the tab.
+    if Glitch.left > 0: Path {
+        x: -Glitch.offset;
+        y: 2px;
+        width: root.tab * 1px;
+        height: 22px;
+        viewbox-width: root.tab;
+        viewbox-height: 22;
+        commands: "M 0 0 L " + root.tab + " 0 L " + (root.tab - 14) + " 22 L 0 22 Z";
+        fill: Theme.cyan;
     }
 
     Path {
-        x: 0px;
+        x: Glitch.offset;
         y: 0px;
         width: root.tab * 1px;
         height: 22px;
         viewbox-width: root.tab;
         viewbox-height: 22;
         commands: "M 0 0 L " + root.tab + " 0 L " + (root.tab - 14) + " 22 L 0 22 Z";
-        fill: Theme.red;
+        fill: root.accent;
+    }
+
+    for slash in root.slashes: Path {
+        x: root.tab * 1px - 9px + slash * 9px;
+        y: 0px;
+        width: 18px;
+        height: 22px;
+        viewbox-width: 18;
+        viewbox-height: 22;
+        commands: "M 14 0 L 18 0 L 4 22 L 0 22 Z";
+        // Hazard stripes stay bright, and the usual ones fade out.
+        fill: root.alert ? root.accent : root.accent.with-alpha(70% - slash * 22%);
     }
 
     name := BarText {
-        x: 10px;
+        x: 10px + Glitch.offset;
         y: 0px;
         width: self.preferred-width;
         height: 22px;
@@ -211,9 +315,9 @@ component Section inherits Rectangle {
     }
 
     BarText {
-        x: root.tab * 1px + 4px;
-        y: 0px;
-        width: root.width - self.x - 10px;
+        x: root.tab * 1px + root.slashes * 9px + 6px;
+        y: 2px;
+        width: root.width - self.x - 22px;
         height: 22px;
         horizontal-alignment: right;
         text: root.note;
@@ -226,6 +330,7 @@ component Section inherits Rectangle {
     VerticalLayout {
         padding: 10px;
         padding-top: 28px;
+        padding-bottom: 12px;
 
         @children
     }
@@ -295,19 +400,15 @@ component Clock inherits Rectangle {
     in property <string> minutes;
     in property <string> seconds;
 
-    // Counts down while it is disturbed.
-    private property <int> disturbance;
-    private property <length> offset: root.disturbance == 0 ? 0px : (mod(root.disturbance * 7, 5) - 2) * 3px;
-
     width: time.preferred-width + small.preferred-width + 62px;
     clip: true;
 
-    changed minutes => { root.disturbance = 9; }
+    changed minutes => { Glitch.left = 9; }
 
     Timer {
         interval: 50ms;
-        running: root.disturbance > 0;
-        triggered => { root.disturbance -= 1; }
+        running: Glitch.left > 0;
+        triggered => { Glitch.left -= 1; }
     }
 
     Path {
@@ -319,8 +420,8 @@ component Clock inherits Rectangle {
         fill: Theme.red;
     }
 
-    if root.disturbance > 0: ClockDigits {
-        x: 16px - root.offset;
+    if Glitch.left > 0: ClockDigits {
+        x: 16px - Glitch.offset;
         y: 0px;
         width: self.preferred-width;
         height: 100%;
@@ -330,7 +431,7 @@ component Clock inherits Rectangle {
     }
 
     time := ClockDigits {
-        x: 16px + root.offset;
+        x: 16px + Glitch.offset;
         y: 0px;
         width: self.preferred-width;
         height: 100%;
@@ -351,9 +452,9 @@ component Clock inherits Rectangle {
     }
 
     // Strips that are torn out of the picture.
-    for strip in root.disturbance > 0 ? 3 : 0: Rectangle {
+    for strip in Glitch.left > 0 ? 3 : 0: Rectangle {
         x: 0px;
-        y: mod(root.disturbance * 13 + strip * 29, 70) * 1px;
+        y: mod(Glitch.left * 13 + strip * 29, 70) * 1px;
         width: parent.width - 30px;
         height: (2 + strip) * 1px;
         background: strip == 1 ? Theme.cyan : Theme.ink;
@@ -390,9 +491,37 @@ export component DashboardWindow inherits Window {
         background: Theme.red.with-alpha(6%);
     }
 
-    Rectangle {
-        y: root.header - 1px;
+    // A grid that the sections let through.
+    for line in ceil(root.width / 32px): Rectangle {
+        x: line * 32px;
+        y: root.header;
+        width: 1px;
+        height: root.height - root.header;
+        background: Theme.cyan.with-alpha(9%);
+    }
+
+    for line in ceil((root.height - root.header) / 32px): Rectangle {
+        y: root.header + line * 32px;
         height: 1px;
+        background: Theme.cyan.with-alpha(9%);
+    }
+
+    // The header stands on a neon tube.
+    Rectangle {
+        y: root.header - 24px;
+        height: 24px;
+        background: @linear-gradient(0deg, Theme.red.with-alpha(26%) 0%, Theme.red.with-alpha(0%) 100%);
+    }
+
+    Rectangle {
+        y: root.header;
+        height: 10px;
+        background: @linear-gradient(180deg, Theme.red.with-alpha(26%) 0%, Theme.red.with-alpha(0%) 100%);
+    }
+
+    Rectangle {
+        y: root.header - 2px;
+        height: 2px;
         background: Theme.red;
     }
 
@@ -454,6 +583,7 @@ export component DashboardWindow inherits Window {
             Section {
                 vertical-stretch: 1;
                 title: "PROCESSOR";
+                alert: Levels.is-high(SystemState.cpu-percent);
                 note: SystemState.processor;
 
                 VerticalLayout {
@@ -515,6 +645,7 @@ export component DashboardWindow inherits Window {
 
             Section {
                 title: "MEMORY";
+                alert: Levels.is-high(SystemState.memory-percent) || (SystemState.has-swap && Levels.is-high(SystemState.swap-percent));
 
                 Meter {
                     name: "RAM";
@@ -536,6 +667,7 @@ export component DashboardWindow inherits Window {
 
             if SystemState.gpus.length > 0: Section {
                 title: "GRAPHICS";
+                alert: SystemState.gpu-overloaded;
 
                 for gpu[i] in SystemState.gpus: VerticalLayout {
                     if i > 0: Rectangle {
@@ -710,12 +842,14 @@ export component DashboardWindow inherits Window {
             if SystemState.batteries.length > 0: Section {
                 title: "BATTERY";
                 note: SystemState.battery-note;
+                alert: SystemState.battery-low;
 
                 BatteryReadings { }
             }
 
             if SystemState.drives.length > 0: Section {
                 title: "DRIVES";
+                alert: SystemState.drive-full;
 
                 for drive in SystemState.drives: Meter {
                     name: drive.name;

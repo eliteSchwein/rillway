@@ -5940,6 +5940,57 @@ mod tests {
     }
 
     #[test]
+    fn dashboards_warn_from_85_percent() -> Result<(), Box<dyn Error>> {
+        use crate::{
+            battery::{State, tests::battery},
+            gpu::{Details, Power, Reading, Usage},
+            monitor::{Drive, Memory},
+        };
+
+        let ui = Ui::new()?;
+        let state = ui.system.global::<SystemState>();
+        let warnings = |usage, watts, used, charge| {
+            let memory = Memory { used, total: 100 };
+            let report = Report {
+                gpus: vec![Details {
+                    memory: Some(memory),
+                    ..Details::default()
+                }],
+                drives: vec![Drive {
+                    path: "/".into(),
+                    used,
+                    available: 100 - used,
+                }],
+                ..Report::default()
+            };
+            let snapshot = Snapshot {
+                gpus: vec![Reading {
+                    usage,
+                    power: Some(Power { watts, limit: 100 }),
+                }],
+                batteries: vec![battery("BAT0", State::Discharging, charge, 100, 1)],
+                ..Snapshot::default()
+            };
+            monitor_ui::show(&state, &report, &snapshot);
+            (
+                state.get_gpu_overloaded(),
+                state.get_drive_full(),
+                state.get_battery_low(),
+            )
+        };
+        let calm = Usage::Percent(84);
+        assert_eq!(warnings(calm, 84, 84, 21), (false, false, false));
+        assert!(warnings(Usage::Percent(85), 0, 0, 21).0);
+        assert!(warnings(Usage::Asleep, 85, 0, 21).0);
+        assert_eq!(warnings(Usage::Asleep, 0, 85, 21), (true, true, false));
+        assert_eq!(warnings(calm, 0, 0, 20), (false, false, true));
+        // Without any of them, nothing is left of the warnings.
+        monitor_ui::show(&state, &Report::default(), &Snapshot::default());
+        assert!(!state.get_gpu_overloaded() && !state.get_drive_full() && !state.get_battery_low());
+        Ok(())
+    }
+
+    #[test]
     fn calendar_can_be_turned_and_selected() -> Result<(), Box<dyn Error>> {
         let ui = Ui::new()?;
         let (sender, events) = mpsc::channel();

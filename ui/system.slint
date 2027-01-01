@@ -50,7 +50,12 @@ export struct SystemProgram {
 export global Levels {
     // Matches the usage lines of the bar.
     pure public function tint(percent: int) -> color {
-        return percent >= 85 ? Theme.yellow : Theme.cyan;
+        return root.is-high(percent) ? Theme.yellow : Theme.cyan;
+    }
+
+    // `HIGH` in `monitor_ui.rs` has to be the same.
+    pure public function is-high(percent: int) -> bool {
+        return percent >= 85;
     }
 }
 
@@ -229,7 +234,8 @@ export component Speed inherits HorizontalLayout {
     }
 
     BarText {
-        width: 66px;
+        // Keeps the columns in line, but some fonts need more room.
+        width: max(66px, self.preferred-width);
         horizontal-alignment: right;
         text: root.text;
         color: Theme.text;
@@ -259,6 +265,8 @@ export global SystemState {
     // Why the computer does not reach its full speed.
     in property <string> slowed-down;
     in property <[SystemBattery]> batteries;
+    // Whether any of them is.
+    in property <bool> battery-low;
     // How long they last, or why they do not discharge.
     in property <string> battery-note;
     in property <int> memory-percent;
@@ -267,7 +275,11 @@ export global SystemState {
     in property <int> swap-percent;
     in property <string> swap-detail;
     in property <[SystemGpu]> gpus;
+    // Whether the usage, power or memory of any card is high.
+    in property <bool> gpu-overloaded;
     in property <[SystemDrive]> drives;
+    // Whether any of them is almost full.
+    in property <bool> drive-full;
     in property <[SystemConnection]> connections;
     in property <[SystemProgram]> programs;
     in property <string> uptime;

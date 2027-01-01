@@ -22,6 +22,9 @@ pub(crate) const SIZE: (u32, u32) = (460, 1200);
 /// while almost nothing is transferred.
 const MIN_TRAFFIC: u64 = 50_000;
 
+/// From here on, a percentage is a warning. `Levels` in `system.slint` has to use the same.
+const HIGH: i32 = 85;
+
 pub(crate) fn connect(window: &SystemWindow, requests: &Sender<Request>) {
     let requests = requests.clone();
     window.on_select_profile(move |profile| {
@@ -90,6 +93,7 @@ pub(crate) fn show(state: &SystemState, report: &Report, snapshot: &Snapshot) {
             .into(),
     );
     let current_batteries = state.get_batteries();
+    state.set_battery_low(battery::visible(&snapshot.batteries).any(Battery::is_low));
     let batteries = battery::visible(&snapshot.batteries)
         .enumerate()
         .map(|(index, battery)| {
@@ -166,7 +170,12 @@ pub(crate) fn show(state: &SystemState, report: &Report, snapshot: &Snapshot) {
                 memory: details.memory.map(of_total).unwrap_or_default(),
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
+    state.set_gpu_overloaded(gpus.iter().any(|gpu| {
+        [gpu.percent, gpu.power_percent, gpu.memory_percent]
+            .iter()
+            .any(|percent| *percent >= HIGH)
+    }));
     state.set_gpus(models::update(state.get_gpus(), gpus));
 
     let drives = report
@@ -180,7 +189,8 @@ pub(crate) fn show(state: &SystemState, report: &Report, snapshot: &Snapshot) {
             }),
             free: format!("{} FREE", decimal(drive.available)).into(),
         })
-        .collect();
+        .collect::<Vec<_>>();
+    state.set_drive_full(drives.iter().any(|drive| drive.percent >= HIGH));
     state.set_drives(models::update(state.get_drives(), drives));
 
     let programs = report

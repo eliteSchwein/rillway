@@ -186,7 +186,7 @@ The page `Font` in the settings lists the installed fonts, and typing filters th
 
 ## Dashboard
 
-The page `Dashboard` in the settings turns a screen into a system monitor. It replaces that screen's wallpaper with a three-column layout for the processor, memory, graphics, programs, network, battery and drives. The clock, date and current track sit across the top. It takes no clicks and leaves room for the bar. With `cava` and PipeWire's `pw-dump` and `pw-link`, the audio spectrum follows the default output and shows playback from all apps routed to it.
+The page `Dashboard` in the settings turns a screen into a system monitor. It replaces that screen's wallpaper with a three-column layout for the processor, memory, graphics, programs, network, battery and drives. The clock, date and current track sit across the top. The frame of a section turns yellow with hazard stripes when something in it reaches 85 %, or when a battery is low. It takes no clicks and leaves room for the bar. With `cava` and PipeWire's `pw-dump` and `pw-link`, the audio spectrum follows the default output and shows playback from all apps routed to it.
 
 In the configuration, it is a list of connectors:
 
