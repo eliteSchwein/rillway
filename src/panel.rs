@@ -6662,7 +6662,7 @@ mod tests {
             render(window, width, height)
         };
         render_menu(height);
-        click(window, 342.0, 136.0);
+        click(window, 382.0, 145.0);
         let UiEvent::Center(event @ CenterEvent::ShareRow(1)) = events.try_recv()? else {
             panic!("the Share button should open the share view");
         };
@@ -6777,15 +6777,19 @@ mod tests {
         view.show(&ui.center);
         render(window, width, height);
         settle(window);
-        let heading = 94.0 + 2.0 * 42.0 + 11.0;
+        let heading = 94.0 + 2.0 * 42.0 + 4.0 + 11.0;
         assert_eq!(clicked(100.0, heading), None);
         assert_eq!(
             clicked(width as f32 - 40.0, heading),
             center(CenterEvent::ClickRow(2))
         );
+        // There is space between it and the rows around it.
+        for y in [heading - 13.0, heading + 14.0] {
+            assert_eq!(clicked(width as f32 - 40.0, y), None);
+        }
 
         // The button at the end of a row does not click the row.
-        let (x, y) = (width as f32 - 53.0, 94.0 + 19.0);
+        let (x, y) = (width as f32 - 38.0, 94.0 + 19.0);
         assert_eq!(clicked(x, y), center(CenterEvent::ForgetRow(0)));
         assert_eq!(clicked(200.0, y), center(CenterEvent::ClickRow(0)));
         view.handle(CenterEvent::ForgetRow(0));

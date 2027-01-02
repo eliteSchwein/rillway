@@ -91,7 +91,7 @@ Click the status section or run `rillway control-center`:
 
 Networks need NetworkManager and Bluetooth needs BlueZ.
 
-Open **Control Center → Network → Share** on a saved Wi-Fi network to display its QR code or copy the name, password, and connection details. Profiles outside the scan results appear under **Saved Wi-Fi**. Sharing supports open networks and WPA/WPA2/WPA3 Personal. NetworkManager must be able to return the saved password for a protected network. Rillway keeps copied Wi-Fi details out of its clipboard history.
+Open **Control Center → Network** and click the share symbol of a saved Wi-Fi network to display its QR code or copy the name, password, and connection details. Profiles outside the scan results appear under **Saved Wi-Fi**. Sharing supports open networks and WPA/WPA2/WPA3 Personal. NetworkManager must be able to return the saved password for a protected network. Rillway keeps copied Wi-Fi details out of its clipboard history.
 
 ## Lock screen
 

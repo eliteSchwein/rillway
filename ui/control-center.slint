@@ -234,6 +234,66 @@ component VolumeRow inherits Rectangle {
     }
 }
 
+// A piece at the end of a row, which is split like the buttons that open the menus.
+component RowAction inherits Rectangle {
+    // Also used as the accessible name of an icon.
+    in property <string> text;
+    in property <string> icon;
+    // Belongs to something that is in use.
+    in property <bool> active;
+    // Waits for a second click.
+    in property <bool> armed;
+    // Has the cut corner of the row.
+    in property <bool> last;
+    callback clicked;
+
+    private property <bool> hovered: touch.has-hover && !root.armed;
+    private property <color> tint: root.armed || root.hovered ? Theme.ink : root.active ? Theme.cyan : Theme.text;
+    private property <float> w: self.width / 1px - 1;
+    private property <string> right-edge: root.last ? " L " + root.w + " 25 L " + (root.w - 12) + " 37" : " L " + (root.w - 8) + " 37";
+    private property <string> outline: "M 8 0 L " + root.w + " 0" + root.right-edge + " L 0 37 Z";
+
+    width: root.armed ? label.preferred-width + 32px : 44px;
+    height: 38px;
+    animate tint { duration: Theme.hover-time; }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: root.w;
+        viewbox-height: 37;
+        commands: root.outline;
+        fill: root.armed ? Theme.yellow : root.active ? Theme.cyan.transparentize(0.85) : Theme.ink;
+        stroke: root.armed ? Theme.yellow : root.hovered ? Theme.red : root.active ? Theme.cyan : Theme.outline;
+        stroke-width: 1px;
+        animate fill { duration: Theme.hover-time; }
+    }
+
+    Sweep {
+        lit: root.hovered;
+        outline: root.outline;
+    }
+
+    if !root.armed: Icon {
+        commands: root.icon;
+        stroke: root.tint;
+    }
+
+    label := BarText {
+        visible: root.armed;
+        text: root.text;
+        horizontal-alignment: center;
+        color: root.tint;
+        font-size: 13px;
+        letter-spacing: 1px;
+    }
+
+    touch := ClickArea {
+        accessible-label: root.text;
+        clicked => { root.clicked(); }
+    }
+}
+
 component ListRow inherits Rectangle {
     in property <CenterRow> entry;
     callback clicked;
@@ -243,11 +303,16 @@ component ListRow inherits Rectangle {
     callback toggle-mute;
 
     private property <bool> is-heading: root.entry.kind == RowKind.heading;
-    private property <float> w: self.width / 1px - 1;
+    private property <bool> has-actions: root.entry.can-share || root.entry.can-forget;
+    // Up to the actions, with a slanted gap in between.
+    private property <length> plate-width: root.width - (root.has-actions ? actions.preferred-width - 4px : 0px);
+    private property <float> w: root.plate-width / 1px - 1;
     // Without the space below it.
     private property <length> plate-height: root.is-heading ? 22px : root.entry.has-volume ? 56px : 38px;
     private property <float> h: root.plate-height / 1px - 1;
-    private property <string> outline: "M 0 0 L " + root.w + " 0 L " + root.w + " " + (root.h - 12) + " L " + (root.w - 12) + " " + root.h + " L 0 " + root.h + " Z";
+    private property <string> right-edge: root.has-actions ? " L " + (root.w - 8) + " " + root.h
+        : " L " + root.w + " " + (root.h - 12) + " L " + (root.w - 12) + " " + root.h;
+    private property <string> outline: "M 0 0 L " + root.w + " 0" + root.right-edge + " L 0 " + root.h + " Z";
 
     private property <bool> hovered: touch.has-hover && touch.enabled;
     // For the text, which changes with the sweep.
@@ -257,9 +322,15 @@ component ListRow inherits Rectangle {
 
     animate strong, weak, marked { duration: Theme.hover-time; }
 
-    height: root.plate-height + (root.is-heading ? 0px : 4px);
+    // Keeps the button of a heading away from the rows around it.
+    private property <length> space-above: root.is-heading ? 4px : 0px;
+    private property <length> space-below: root.is-heading ? 6px : 4px;
+
+    height: root.space-above + root.plate-height + root.space-below;
 
     if root.is-heading: HorizontalLayout {
+        y: root.space-above;
+        height: root.plate-height;
         spacing: 8px;
 
         BarText {
@@ -287,7 +358,9 @@ component ListRow inherits Rectangle {
     }
 
     if !root.is-heading: Rectangle {
+        x: 0px;
         y: 0px;
+        width: root.plate-width;
         height: root.plate-height;
 
         Path {
@@ -311,7 +384,9 @@ component ListRow inherits Rectangle {
 
     // Leaves out the slider of a sound device, which a click does not belong to.
     sweep := Sweep {
+        x: 0px;
         y: 0px;
+        width: root.plate-width;
         height: touch.height;
         lit: root.hovered;
         outline: root.entry.has-volume
@@ -320,7 +395,9 @@ component ListRow inherits Rectangle {
     }
 
     touch := ClickArea {
+        x: 0px;
         y: 0px;
+        width: root.plate-width;
         height: root.entry.has-volume ? 26px : root.plate-height;
         // Headings have a button instead.
         enabled: root.entry.clickable && !root.is-heading;
@@ -329,7 +406,9 @@ component ListRow inherits Rectangle {
     }
 
     if !root.is-heading && !root.entry.has-volume: Rectangle {
+        x: 0px;
         y: 0px;
+        width: root.plate-width;
         height: root.plate-height;
 
         Icon {
@@ -373,25 +452,32 @@ component ListRow inherits Rectangle {
                 color: root.marked;
                 font-size: 15px;
             }
+        }
+    }
 
-            if root.entry.can-share: VerticalLayout {
-                alignment: center;
+    actions := HorizontalLayout {
+        x: root.width - self.width;
+        y: 0px;
+        width: self.preferred-width;
+        height: root.plate-height;
+        // The slanted edges of neighbours fit into each other.
+        spacing: -4px;
 
-                SlantedButton {
-                    text: "SHARE";
-                    clicked => { root.share(); }
-                }
-            }
+        if root.entry.can-share: RowAction {
+            text: "SHARE";
+            icon: Icons.share;
+            active: root.entry.active;
+            last: !root.entry.can-forget;
+            clicked => { root.share(); }
+        }
 
-            if root.entry.can-forget: VerticalLayout {
-                alignment: center;
-
-                SlantedButton {
-                    text: root.entry.forgetting ? "FORGET?" : "FORGET";
-                    icon: root.entry.forgetting ? "" : Icons.trash;
-                    clicked => { root.forget(); }
-                }
-            }
+        if root.entry.can-forget: RowAction {
+            text: root.entry.forgetting ? "FORGET?" : "FORGET";
+            icon: Icons.trash;
+            active: root.entry.active;
+            armed: root.entry.forgetting;
+            last: true;
+            clicked => { root.forget(); }
         }
     }
 
